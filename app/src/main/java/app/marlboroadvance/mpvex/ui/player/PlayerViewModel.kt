@@ -213,6 +213,19 @@ class PlayerViewModel(
     _nextEpisodeOverlay.value = null
   }
 
+  // Резюме просмотра: плеер больше не перематывает сам, а показывает пилюлю «Продолжить
+  // с 12:34». null = подсказка скрыта/не нужна.
+  private val _resumePromptPosition = MutableStateFlow<Int?>(null)
+  val resumePromptPosition: StateFlow<Int?> = _resumePromptPosition.asStateFlow()
+
+  fun showResumePrompt(positionSeconds: Int) {
+    _resumePromptPosition.value = positionSeconds.coerceAtLeast(1)
+  }
+
+  fun dismissResumePrompt() {
+    _resumePromptPosition.value = null
+  }
+
   // Multi-season series (movie-series mode): distinct season numbers for the season dropdown and
   // the currently selected one. The episode dropdown shows only the active season's episodes.
   private val _animeSeasons = MutableStateFlow<List<Int>>(emptyList())

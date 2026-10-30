@@ -108,6 +108,9 @@ object AniStarResolver {
         }
 
     private fun findEpisodesInternal(attempts: List<String>, base: String): List<AniStarEpisode>? {
+        // The first query is the full requested title; derived queries must not downgrade
+        // a special/sequel to its base season.
+        val guardTitle = attempts.firstOrNull()
         for (query in attempts) {
             val articles = runCatching { searchArticles(base, query) }
                 .onFailure { KLog.w(TAG, "search failed for \"$query\": ${it.javaClass.simpleName}") }
@@ -115,7 +118,8 @@ object AniStarResolver {
             KLog.i(TAG, "anistar \"$query\" -> ${articles.size} articles")
             val picked = TitleMatching.pickBest(
                 articles.map { TitleMatching.CandidateView(it.path, "${it.label} ${TitleMatching.slugWords(it.path)}") },
-                query
+                query,
+                guardTitle = guardTitle
             ) ?: continue
             val matched = articles.first { it.path == picked }
             KLog.i(TAG, "anistar matched \"${matched.label}\" (${matched.path}) for \"$query\"")

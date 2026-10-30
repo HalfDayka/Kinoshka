@@ -1124,6 +1124,11 @@ fun AboutScreen(
     updateStatusText: String,
     isUpdateCheckRunning: Boolean,
     onCheckUpdates: () -> Unit,
+    /** Тег уже найденного обновления; null — кнопки «Скачать» нет. */
+    updateAvailableTag: String? = null,
+    onDownloadUpdate: (() -> Unit)? = null,
+    betaUpdatesEnabled: Boolean = false,
+    onBetaUpdatesChanged: ((Boolean) -> Unit)? = null,
     onOpenGithub: () -> Unit,
     onOpenTelegram: () -> Unit,
     onOpenShikimori: () -> Unit,
@@ -1225,12 +1230,62 @@ fun AboutScreen(
                             color = statusColor
                         )
                     }
-                    Button(
-                        onClick = onCheckUpdates,
-                        modifier = Modifier.fillMaxWidth(0.9f),
-                        enabled = !isUpdateCheckRunning
-                    ) {
-                        Text(if (isUpdateCheckRunning) "Проверка..." else "Проверить обновления")
+                    if (updateAvailableTag != null && onDownloadUpdate != null) {
+                        Button(
+                            onClick = onDownloadUpdate,
+                            modifier = Modifier.fillMaxWidth(0.9f),
+                            enabled = !isUpdateCheckRunning
+                        ) {
+                            Text("Скачать обновление")
+                        }
+                        TextButton(
+                            onClick = onCheckUpdates,
+                            enabled = !isUpdateCheckRunning
+                        ) {
+                            Text(if (isUpdateCheckRunning) "Проверка..." else "Проверить снова")
+                        }
+                    } else {
+                        Button(
+                            onClick = onCheckUpdates,
+                            modifier = Modifier.fillMaxWidth(0.9f),
+                            enabled = !isUpdateCheckRunning
+                        ) {
+                            Text(if (isUpdateCheckRunning) "Проверка..." else "Проверить обновления")
+                        }
+                    }
+                    if (onBetaUpdatesChanged != null) {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                                .height(1.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Получать бета-версии",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Бета-сборки выходят раньше и могут содержать ошибки. Стабильный канал их не видит.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Switch(
+                                checked = betaUpdatesEnabled,
+                                onCheckedChange = onBetaUpdatesChanged,
+                                enabled = !isUpdateCheckRunning
+                            )
+                        }
                     }
                 }
             }

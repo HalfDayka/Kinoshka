@@ -306,6 +306,10 @@ class PlayerActivity :
   // сам перевооружает окно через beginTrackedStreamLoad, Failed — показывает карточку.
   private var pendingResolveInFlight = false
   private var nextEpisodeCountdownJob: kotlinx.coroutines.Job? = null
+  // Initial resume is a prompt, not an automatic seek: remember which files already showed
+  // it (a quality-switch reload must not resurrect the pill) and when to hide it.
+  private val resumePromptShownFor = mutableSetOf<String>()
+  private var resumePromptDismissJob: kotlinx.coroutines.Job? = null
 
   // Auto-quality watchdog: while the quality selector sits on "Auto", poll mpv's demuxer cache;
   // sustained stalls step the stream down the quality ladder (best-first) preserving position.
@@ -631,6 +635,7 @@ class PlayerActivity :
       // VOD-трейлеры (HLS КП/Rutube): reconnect_streamed зацикливает конечные chunked-плейлисты —
       // естественный EOF трактуется как обрыв, демuxер вечно переподключается и «не находит поток».
       MPVLib.setPropertyString("demuxer-lavf-o", "")
+      MPVLib.setPropertyString("stream-lavf-o", "rw_timeout=15000000,reconnect=1,reconnect_delay_max=15")
       Log.d(TAG, "VOD stream transport: default lavf options (no reconnect hardening)")
     } else {
       applyAnimeTransportOptions(intent.getBooleanExtra("anime_disable_http_reuse", false))
@@ -1629,6 +1634,9 @@ class PlayerActivity :
           Log.d(TAG, "Ignoring duplicate anime episode selection: $epNum")
           return@episodeSelected
         }
+        // Manual next/previous (including the player's SkipNext button) must disarm the
+        // end-of-episode countdown; otherwise it fires later and advances one more episode.
+        cancelNextEpisodeCountdown()
         // The outgoing file keeps its media identifier only until applyAnimeStream swaps it, so
         // record whether it was watched through before starting the next episode.
         flushOutgoingEpisodeProgress()
@@ -2622,6 +2630,8 @@ class PlayerActivity :
     viewModel.onAnimeEpisodeSelected = episodeSelected@{ episodeKey ->
       val activeContext = movieSeriesContext ?: return@episodeSelected
       if (episodeKey == activeContext.currentEpisode.playerEpisodeKey) return@episodeSelected
+      // Same race as the anime path: a manual episode jump must cancel the pending auto-next.
+      cancelNextEpisodeCountdown()
       val selected = activeContext.episodes.firstOrNull { it.playerEpisodeKey == episodeKey } ?: return@episodeSelected
       // Commit the outgoing episode's watched state while its identifier still points at it.
       flushOutgoingEpisodeProgress()
@@ -2845,6 +2855,8 @@ class PlayerActivity :
     // a stale action firing on an unrelated END_FILE error reloaded an old target out of
     // nowhere. Tracked loads re-arm it right after this call.
     cancelNextEpisodeCountdown()
+    resumePromptDismissJob?.cancel()
+    viewModel.dismissResumePrompt()
     streamLoadRetryAction = null
     viewModel.setLoadingStream(true)
     pendingStreamLoadIndicator = true
@@ -3101,8 +3113,10 @@ class PlayerActivity :
 
   private fun applyAnimeTransportOptions(disableHttpReuse: Boolean) {
     val reuseOptions = if (disableHttpReuse) "http_persistent=0,http_multiple=0," else ""
-    val options = "${reuseOptions}rw_timeout=15000000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=15"
+    val options = "${reuseOptions}rw_timeout=15000000,reconnect=1,reconnect_delay_max=15"
     val result = MPVLib.setPropertyString("demuxer-lavf-o", options)
+    // Keep the stream protocol in sync: reconnect_streamed would loop a finite VOD playlist.
+    MPVLib.setPropertyString("stream-lavf-o", "rw_timeout=15000000,reconnect=1,reconnect_delay_max=15")
     Log.d(TAG, "Anime transport hardened (http reuse ${if (disableHttpReuse) "disabled" else "default"}): $options, result=$result")
   }
 
@@ -3365,6 +3379,9 @@ class PlayerActivity :
 
   /** Marks an app-issued position change so the segment-skip guard ignores the jump it causes. */
   private fun noteUserSeek() {
+    // Any deliberate position change means the "Продолжить" offer is no longer actionable.
+    resumePromptDismissJob?.cancel()
+    viewModel.dismissResumePrompt()
     viewModel.noteUserSeek()
   }
 
@@ -3903,12 +3920,18 @@ class PlayerActivity :
   /** Тикает раз в секунду и по нулю запускает следующую серию через штатный выбор эпизода. */
   private fun startNextEpisodeCountdown(nextEpisode: Int) {
     nextEpisodeCountdownJob?.cancel()
+    val sourceEpisode = viewModel.currentAnimeEpisodeNumber.value
     nextEpisodeCountdownJob = lifecycleScope.launch {
       while (viewModel.nextEpisodeCountdown.value > 0) {
         kotlinx.coroutines.delay(1000)
         if (isFinishing || isDestroyed) return@launch
         viewModel.setNextEpisodeCountdown(viewModel.nextEpisodeCountdown.value - 1)
       }
+      // The user may have switched episodes (or dismissed the overlay) while the clock ran.
+      // Never auto-advance from a stale overlay: that was the "следующая серия" double-jump.
+      if (viewModel.currentAnimeEpisodeNumber.value != sourceEpisode) return@launch
+      if (viewModel.nextEpisodeOverlay.value != nextEpisode) return@launch
+      nextEpisodeCountdownJob = null
       viewModel.hideNextEpisodeOverlay()
       viewModel.onAnimeEpisodeSelected?.invoke(nextEpisode)
     }
@@ -3916,8 +3939,9 @@ class PlayerActivity :
 
   /** Любой запуск новой загрузки гасит оверлей и отсчёт. */
   internal fun cancelNextEpisodeCountdown() {
-    nextEpisodeCountdownJob?.cancel()
+    val job = nextEpisodeCountdownJob
     nextEpisodeCountdownJob = null
+    job?.cancel()
     viewModel.hideNextEpisodeOverlay()
   }
 
@@ -4879,9 +4903,22 @@ class PlayerActivity :
     MPVLib.setPropertyDouble("video-zoom", state.videoZoom.toDouble())
     viewModel.setVideoZoom(state.videoZoom)
 
-    if (playerPreferences.savePositionOnQuit.get() && state.lastPosition != 0) {
-      noteUserSeek()
-      MPVLib.setPropertyInt("time-pos", state.lastPosition)
+    // Start every title/episode from the beginning. The saved position is offered as a
+    // dismissible pill above the timeline instead of seeking automatically — resuming a
+    // film on a cold launch used to skip the first minutes before the user could react.
+    if (playerPreferences.savePositionOnQuit.get() &&
+      state.lastPosition >= RESUME_PROMPT_MIN_SEC &&
+      state.timeRemaining >= RESUME_PROMPT_MIN_SEC &&
+      mediaIdentifier.isNotBlank() &&
+      resumePromptShownFor.add(mediaIdentifier)
+    ) {
+      Log.i(TAG, "Resume prompt for $mediaIdentifier at ${state.lastPosition}s")
+      viewModel.showResumePrompt(state.lastPosition)
+      resumePromptDismissJob?.cancel()
+      resumePromptDismissJob = lifecycleScope.launch {
+        kotlinx.coroutines.delay(RESUME_PROMPT_VISIBLE_MS)
+        viewModel.dismissResumePrompt()
+      }
     }
   }
 
@@ -5179,6 +5216,7 @@ class PlayerActivity :
     // Transport + headers for the new stream (same VOD branch as onCreate).
     if (intent.getBooleanExtra("vod_stream", false)) {
       MPVLib.setPropertyString("demuxer-lavf-o", "")
+      MPVLib.setPropertyString("stream-lavf-o", "rw_timeout=15000000,reconnect=1,reconnect_delay_max=15")
       Log.d(TAG, "VOD stream transport: default lavf options (no reconnect hardening)")
     } else {
       applyAnimeTransportOptions(intent.getBooleanExtra("anime_disable_http_reuse", false))
@@ -6223,6 +6261,12 @@ class PlayerActivity :
 
     /** Обратный отсчёт до автовключения следующей серии (секунды). */
     private const val NEXT_EPISODE_COUNTDOWN_SECONDS = 10
+
+    /** Минимальная сохранённая позиция, ради которой показываем «Продолжить». */
+    private const val RESUME_PROMPT_MIN_SEC = 15
+
+    /** Сколько висит подсказка «Продолжить», если её не трогать. */
+    private const val RESUME_PROMPT_VISIBLE_MS = 25_000L
 
     /**
      * Constant used when playback position is not set.

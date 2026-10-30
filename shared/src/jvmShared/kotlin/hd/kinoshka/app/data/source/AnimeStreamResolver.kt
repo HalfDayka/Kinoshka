@@ -1984,8 +1984,23 @@ object AnimeStreamResolver {
             queries.add(slug)
         }
 
-        // Filter out any short query to avoid broad searches
-        return queries.distinct().filter { it.length >= 3 }
+        // Derived queries must not silently downgrade a special/sequel to its base season.
+        // "Нукитаси: Спецвыпуски" expands to the bare "Нукитаси" through the ": " split;
+        // sending that to Anixart/AniStar made them open the 11-episode TV season while the
+        // picker was showing the 4-episode special. Keep only queries whose season/kind is
+        // compatible with the full requested title.
+        val reference = TitleMatching.parseSeasonKindRaw(raw)
+        return queries.distinct().filter { it.length >= 3 }.filter { query ->
+            query == raw || run {
+                val candidate = TitleMatching.parseSeasonKindRaw(query)
+                !TitleMatching.seasonKindConflict(
+                    reference.season,
+                    reference.kind,
+                    candidate.season,
+                    candidate.kind
+                )
+            }
+        }
     }
 
     /**

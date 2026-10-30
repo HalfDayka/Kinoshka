@@ -48,9 +48,11 @@ fun UpdateAvailableSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "Доступно обновление",
+                text = if (release.isPrerelease) "Доступна бета-версия" else "Доступно обновление",
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = if (release.isPrerelease) MaterialTheme.colorScheme.tertiary
+                else MaterialTheme.colorScheme.onSurface
             )
 
             Row(
@@ -82,6 +84,15 @@ fun UpdateAvailableSheet(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+            }
+
+            if (release.apkSizeBytes > 0L) {
+                Text(
+                    text = "APK · ${release.apkSizeBytes / (1024 * 1024)} МБ" +
+                        if (release.isPrerelease) " · бета-канал" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             if (release.body.isNotBlank()) {
@@ -153,7 +164,7 @@ fun UpdateAvailableSheet(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
-                        Text("Обновить")
+                        Text("Скачать")
                     }
                 }
             }

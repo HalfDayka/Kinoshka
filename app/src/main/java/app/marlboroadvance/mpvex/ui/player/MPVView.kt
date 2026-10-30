@@ -247,9 +247,13 @@ class MPVView(
     MPVLib.setOptionString("hls-bitrate", "max")
     // Retry failed/stalled network reads (HLS segments, direct mp4) instead of letting the
     // demuxer skip a whole ~10s segment after a single transport error.
+    // No reconnect_streamed for VOD HLS: a finished playlist (especially Collaps' separate
+    // audio one) would be treated as a live stream, re-opened at EOF forever and reported as
+    // "поток не найден" even though every segment is alive. Per-segment retries still come from
+    // reconnect=1 and the HLS demuxer itself.
     MPVLib.setOptionString(
       "stream-lavf-o",
-      "rw_timeout=15000000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=15",
+      "rw_timeout=15000000,reconnect=1,reconnect_delay_max=15",
     )
 
     val preciseSeek = playerPreferences.usePreciseSeeking.get()

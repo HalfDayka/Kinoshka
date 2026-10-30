@@ -33,16 +33,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -222,9 +226,58 @@ private enum class MovieStep { EPISODE, DUB, SOURCE }
 private enum class MovieSortMode(val label: String) {
     DEFAULT("По умолчанию"),
     QUALITY("По качеству"),
-    NEWEST("Новые"),
-    OLDEST("Старые"),
     EPISODES("Больше серий")
+}
+
+/** Компактная кнопка сортировки в стиле «По порядку / Сначала новые» из списка серий. */
+@Composable
+private fun MovieSortButton(
+    current: MovieSortMode,
+    onSelect: (MovieSortMode) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { expanded = true },
+            contentPadding = PaddingValues(horizontal = 8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Sort,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(current.label, style = MaterialTheme.typography.labelLarge)
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            MovieSortMode.entries.forEach { mode ->
+                DropdownMenuItem(
+                    text = { Text(mode.label) },
+                    onClick = {
+                        onSelect(mode)
+                        expanded = false
+                    },
+                    leadingIcon = {
+                        if (mode == current) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
 }
 
 private fun qualityRankLabel(label: String?): Int =
@@ -1640,12 +1693,6 @@ private fun MovieDubStep(
                     .thenByDescending { it.hasQuality }
                     .thenByDescending { it.episodeCount }
             )
-            MovieSortMode.NEWEST -> dubs.sortedWith(
-                compareByDescending<MovieDubGroup> { it.episodeCount }.thenByDescending { qualityRankLabel(it.qualityBadge) }
-            )
-            MovieSortMode.OLDEST -> dubs.sortedWith(
-                compareBy<MovieDubGroup> { it.episodeCount }.thenBy { qualityRankLabel(it.qualityBadge) }
-            )
             MovieSortMode.EPISODES -> dubs.sortedWith(
                 compareByDescending<MovieDubGroup> { it.episodeCount }
                     .thenByDescending { qualityRankLabel(it.qualityBadge) }
@@ -1657,25 +1704,21 @@ private fun MovieDubStep(
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
         item {
-            Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     "Выберите вариант озвучки:" + (selectedEpisodeKey?.let { " (С${it.first} Е${it.second})" } ?: ""),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp)
-                ) {
-                    items(MovieSortMode.entries) { mode ->
-                        FilterChip(
-                            selected = sortMode == mode,
-                            onClick = { sortMode = mode },
-                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
+                MovieSortButton(current = sortMode, onSelect = { sortMode = it })
             }
         }
         if (sortedDubs.isEmpty()) {
@@ -1770,22 +1813,12 @@ private fun MovieSourceStep(
     var sortMode by remember { mutableStateOf(MovieSortMode.DEFAULT) }
     fun optionQuality(opt: MoviePickerOption): Int =
         opt.episodes.flatMap { it.ladder.keys }.maxOfOrNull { qualityRankLabel(it) } ?: -1
-    fun optionEpisodeKey(opt: MoviePickerOption): Int =
-        opt.episodes.maxOfOrNull { it.season * 100_000 + it.number } ?: 0
     val sortedOptions = remember(options, sortMode) {
         when (sortMode) {
             MovieSortMode.DEFAULT -> options
             MovieSortMode.QUALITY -> options.sortedWith(
                 compareByDescending<MoviePickerOption> { optionQuality(it) }
                     .thenByDescending { it.episodes.size }
-            )
-            MovieSortMode.NEWEST -> options.sortedWith(
-                compareByDescending<MoviePickerOption> { optionEpisodeKey(it) }
-                    .thenByDescending { optionQuality(it) }
-            )
-            MovieSortMode.OLDEST -> options.sortedWith(
-                compareBy<MoviePickerOption> { optionEpisodeKey(it) }
-                    .thenByDescending { optionQuality(it) }
             )
             MovieSortMode.EPISODES -> options.sortedWith(
                 compareByDescending<MoviePickerOption> { it.episodes.size }
@@ -1798,25 +1831,19 @@ private fun MovieSourceStep(
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
         item {
-            Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     "Выберите источник:",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                    modifier = Modifier.weight(1f)
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp)
-                ) {
-                    items(MovieSortMode.entries) { mode ->
-                        FilterChip(
-                            selected = sortMode == mode,
-                            onClick = { sortMode = mode },
-                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
+                MovieSortButton(current = sortMode, onSelect = { sortMode = it })
             }
         }
         if (sortedOptions.isEmpty()) {

@@ -119,6 +119,7 @@ import app.marlboroadvance.mpvex.ui.player.controls.components.ControlsButton
 import app.marlboroadvance.mpvex.ui.player.controls.components.MultipleSpeedPlayerUpdate
 import app.marlboroadvance.mpvex.ui.player.controls.components.SeekPlayerUpdate
 import app.marlboroadvance.mpvex.ui.player.controls.components.SeekbarWithTimers
+import app.marlboroadvance.mpvex.ui.player.controls.components.ResumePlaybackOverlay
 import app.marlboroadvance.mpvex.ui.player.controls.components.SkipIntroOverlay
 import app.marlboroadvance.mpvex.ui.player.controls.components.rememberEpisodeSkips
 import hd.kinoshka.app.data.model.SKIP_DURATION_TOLERANCE_SEC
@@ -326,8 +327,7 @@ fun PlayerControls(
         val (warnings) = createRefs()
         val loadingOverlay = createRef()
         val pendingOverlay = createRef()
-        val nextEpisodeOverlayRef = createRef()
-        val skipIntroRef = createRef()
+        val bottomPillsRef = createRef()
 
         val isBrightnessSliderShown by viewModel.isBrightnessSliderShown.collectAsState()
         val isVolumeSliderShown by viewModel.isVolumeSliderShown.collectAsState()
@@ -435,22 +435,7 @@ fun PlayerControls(
         // Кнопки след./пред. серии (те же SkipNext/SkipPrevious) активны, когда есть выбор серий.
         val animeEpisodes by viewModel.animeEpisodes.collectAsState()
         val currentAnimeEpisodeNumber by viewModel.currentAnimeEpisodeNumber.collectAsState()
-        nextEpisode?.let { ep ->
-          Box(
-            modifier = Modifier.constrainAs(nextEpisodeOverlayRef) {
-              bottom.linkTo(seekbar.top, spacing.small)
-              start.linkTo(parent.start)
-              end.linkTo(parent.end)
-            },
-            contentAlignment = Alignment.Center
-          ) {
-            NextEpisodeOverlay(
-              countdown = nextEpisodeCountdown,
-              onPlayNext = { viewModel.onAnimeEpisodeSelected?.invoke(ep) },
-              onCancel = { activity.cancelNextEpisodeCountdown() }
-            )
-          }
-        }
+        val resumePromptPosition by viewModel.resumePromptPosition.collectAsState()
 
         // Тайминги опенинга/эндинга от AniLiberty для любого источника. Гвард хронометража:
         // чужой монтаж (расхождение с источником таймингов) гасит и пилюлю, и метки.
@@ -475,23 +460,47 @@ fun PlayerControls(
             episodeSkips?.ending?.let { add(it.startSec.toFloat() to it.endSec.toFloat()) }
           }.toImmutableList()
         }
-        if (skipShikimoriId > 0) {
-          SkipIntroOverlay(
-            viewModel = viewModel,
-            skips = episodeSkips,
-            timingsOk = skipTimingsOk,
-            position = position ?: 0,
-            modifier = Modifier.constrainAs(skipIntroRef) {
-              // По центру над таймлайном (углы заняты качеством/PiP); при видимой
-              // плашке следующей серии встаёт выше неё.
-              bottom.linkTo(
-                if (nextEpisode != null) nextEpisodeOverlayRef.top else seekbar.top,
-                spacing.small
-              )
-              start.linkTo(parent.start)
-              end.linkTo(parent.end)
-            }
-          )
+
+        // Все нижние пилюли (следующая серия, пропуск опенинга, «Продолжить») живут одним
+        // столбцом над таймлайном. Раньше у каждой был свой constraint, и новая подсказка
+        // наезжала на старую.
+        Column(
+          modifier = Modifier.constrainAs(bottomPillsRef) {
+            bottom.linkTo(seekbar.top, spacing.small)
+            start.linkTo(parent.start)
+            end.linkTo(parent.end)
+          },
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          nextEpisode?.let { ep ->
+            NextEpisodeOverlay(
+              countdown = nextEpisodeCountdown,
+              onPlayNext = {
+                activity.cancelNextEpisodeCountdown()
+                viewModel.onAnimeEpisodeSelected?.invoke(ep)
+              },
+              onCancel = { activity.cancelNextEpisodeCountdown() }
+            )
+          }
+          if (skipShikimoriId > 0) {
+            SkipIntroOverlay(
+              viewModel = viewModel,
+              skips = episodeSkips,
+              timingsOk = skipTimingsOk,
+              position = position ?: 0
+            )
+          }
+          resumePromptPosition?.let { pos ->
+            ResumePlaybackOverlay(
+              positionSeconds = pos,
+              onResume = {
+                viewModel.dismissResumePrompt()
+                viewModel.seekTo(pos)
+              },
+              onDismiss = { viewModel.dismissResumePrompt() }
+            )
+          }
         }
 
         // Пульт каста — отдельная страница (CastRemoteActivity), здесь только пилюля скипа.

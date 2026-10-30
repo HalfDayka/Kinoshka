@@ -25,19 +25,31 @@ class AppUpdateManager(private val appContext: Context) {
             .build()
     }
 
+    /**
+     * Checks GitHub Releases.
+     *
+     * [includePrereleases] = false uses `/releases/latest`, which GitHub already restricts to
+     * stable releases — beta tags are invisible to the normal update channel even if someone
+     * forgets to mark them as prerelease. When true, the release list is filtered locally and
+     * the highest version wins (stable 1.1.8 beats 1.1.8-beta.2).
+     */
     suspend fun checkForUpdate(
         releasesUrl: String,
-        currentVersionName: String
+        currentVersionName: String,
+        includePrereleases: Boolean = false
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
         val repository = parseRepositoryFromUrl(releasesUrl)
             ?: return@withContext UpdateCheckResult.Error(
                 message = "Invalid GitHub Releases URL."
             )
-        val latestReleaseApiUrl =
+        val apiUrl = if (includePrereleases) {
+            "https://api.github.com/repos/${repository.owner}/${repository.repo}/releases?per_page=30"
+        } else {
             "https://api.github.com/repos/${repository.owner}/${repository.repo}/releases/latest"
+        }
 
         val request = Request.Builder()
-            .url(latestReleaseApiUrl)
+            .url(apiUrl)
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "Kinoshka-Android/${BuildConfig.VERSION_NAME}")
             .build()
@@ -55,9 +67,38 @@ class AppUpdateManager(private val appContext: Context) {
                         message = "GitHub API returned an empty response."
                     )
                 }
-                val payload = JSONObject(body)
-                val latestTag = payload.optString("tag_name").trim()
-                val releasePageUrl = payload.optString("html_url")
+
+                val payloads = if (body.trimStart().startsWith("[")) {
+                    val array = org.json.JSONArray(body)
+                    buildList {
+                        for (index in 0 until array.length()) {
+                            array.optJSONObject(index)?.let(::add)
+                        }
+                    }
+                } else {
+                    listOf(JSONObject(body))
+                }
+
+                val eligible = payloads.filter { payload ->
+                    !payload.optBoolean("draft", false) &&
+                        (includePrereleases || !payload.optBoolean("prerelease", false))
+                }
+                if (eligible.isEmpty()) {
+                    return@use UpdateCheckResult.Error(
+                        message = "No suitable releases found."
+                    )
+                }
+
+                // GitHub sorts by creation date; version order is authoritative here.
+                val ordered = eligible.sortedWith(Comparator { a, b ->
+                    compareVersions(
+                        b.optString("tag_name"),
+                        a.optString("tag_name")
+                    )
+                })
+                val newest = ordered.first()
+                val latestTag = newest.optString("tag_name").trim()
+                val releasePageUrl = newest.optString("html_url")
                     .takeIf { it.isNotBlank() }
                     ?: releasesUrl
                 if (latestTag.isBlank()) {
@@ -66,26 +107,49 @@ class AppUpdateManager(private val appContext: Context) {
                     )
                 }
 
-                val apkAsset = pickApkAsset(payload)
+                // Prefer the newest release that actually carries an APK; a broken beta asset
+                // must not hide an older installable one.
+                val releasePayload = ordered.firstOrNull { pickApkAsset(it) != null }
                     ?: return@use UpdateCheckResult.NoApkAsset(
                         latestTag = latestTag,
                         htmlUrl = releasePageUrl
                     )
-
-                if (!isRemoteVersionNewer(latestTag, currentVersionName)) {
-                    return@use UpdateCheckResult.UpToDate(
+                val apkAsset = pickApkAsset(releasePayload)
+                    ?: return@use UpdateCheckResult.NoApkAsset(
                         latestTag = latestTag,
+                        htmlUrl = releasePageUrl
+                    )
+                val installableTag = releasePayload.optString("tag_name").trim()
+
+                if (!isRemoteVersionNewer(installableTag, currentVersionName)) {
+                    return@use UpdateCheckResult.UpToDate(
+                        latestTag = installableTag,
                         releasesUrl = releasePageUrl
                     )
                 }
 
+                var assetSize = 0L
+                releasePayload.optJSONArray("assets")?.let { assets ->
+                    for (index in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(index) ?: continue
+                        if (asset.optString("browser_download_url").trim() == apkAsset.downloadUrl) {
+                            assetSize = asset.optLong("size", 0L)
+                            break
+                        }
+                    }
+                }
+
                 UpdateCheckResult.UpdateAvailable(
                     release = AppRelease(
-                        tagName = latestTag,
+                        tagName = installableTag,
                         apkName = apkAsset.name,
                         apkDownloadUrl = apkAsset.downloadUrl,
-                        htmlUrl = releasePageUrl,
-                        body = payload.optString("body").orEmpty()
+                        htmlUrl = releasePayload.optString("html_url")
+                            .takeIf { it.isNotBlank() } ?: releasePageUrl,
+                        body = releasePayload.optString("body").orEmpty(),
+                        apkSizeBytes = assetSize,
+                        publishedAt = releasePayload.optString("published_at").orEmpty(),
+                        isPrerelease = releasePayload.optBoolean("prerelease", false)
                     )
                 )
             }
@@ -268,28 +332,78 @@ class AppUpdateManager(private val appContext: Context) {
         return selectedAsset
     }
 
-    private fun isRemoteVersionNewer(remoteTag: String, currentVersion: String): Boolean {
-        val remoteParts = parseVersionParts(remoteTag)
-        val currentParts = parseVersionParts(currentVersion)
+    private fun isRemoteVersionNewer(remoteTag: String, currentVersion: String): Boolean =
+        compareVersions(remoteTag, currentVersion) > 0
 
-        if (remoteParts.isEmpty()) return false
-        if (currentParts.isEmpty()) return true
+    private data class ParsedVersion(
+        val numbers: List<Int>,
+        val prerelease: String?
+    )
 
-        val maxLength = maxOf(remoteParts.size, currentParts.size)
+    /**
+     * Semver-ish comparison: numeric core first, then prerelease. A stable release is newer
+     * than any prerelease with the same core (`1.1.8` > `1.1.8-beta.2`), while
+     * `1.1.8-beta.2` is newer than `1.1.7`.
+     */
+    private fun compareVersions(a: String, b: String): Int {
+        val left = parseVersion(a)
+        val right = parseVersion(b)
+        if (left == null && right == null) return 0
+        if (left == null) return -1
+        if (right == null) return 1
+
+        val maxLength = maxOf(left.numbers.size, right.numbers.size)
         for (index in 0 until maxLength) {
-            val remoteValue = remoteParts.getOrElse(index) { 0 }
-            val currentValue = currentParts.getOrElse(index) { 0 }
-            if (remoteValue > currentValue) return true
-            if (remoteValue < currentValue) return false
+            val l = left.numbers.getOrElse(index) { 0 }
+            val r = right.numbers.getOrElse(index) { 0 }
+            if (l != r) return l.compareTo(r)
         }
-        return false
+
+        val leftPre = left.prerelease
+        val rightPre = right.prerelease
+        if (leftPre == null && rightPre == null) return 0
+        if (leftPre == null) return 1
+        if (rightPre == null) return -1
+        return comparePrerelease(leftPre, rightPre)
     }
 
-    private fun parseVersionParts(rawVersion: String): List<Int> {
-        return Regex("\\d+")
-            .findAll(rawVersion)
-            .mapNotNull { matchResult -> matchResult.value.toIntOrNull() }
+    private fun comparePrerelease(a: String, b: String): Int {
+        val left = a.lowercase().split('.', '-', '_')
+        val right = b.lowercase().split('.', '-', '_')
+        val maxLength = maxOf(left.size, right.size)
+        for (index in 0 until maxLength) {
+            val l = left.getOrNull(index) ?: return -1
+            val r = right.getOrNull(index) ?: return 1
+            val lNumber = l.toIntOrNull()
+            val rNumber = r.toIntOrNull()
+            when {
+                lNumber != null && rNumber != null -> {
+                    if (lNumber != rNumber) return lNumber.compareTo(rNumber)
+                }
+                lNumber != null -> return 1   // numeric identifiers rank above alphabetic
+                rNumber != null -> return -1
+                else -> {
+                    val comparison = l.compareTo(r)
+                    if (comparison != 0) return comparison
+                }
+            }
+        }
+        return 0
+    }
+
+    private fun parseVersion(rawVersion: String): ParsedVersion? {
+        val cleaned = rawVersion.trim().removePrefix("v").removePrefix("V")
+        if (cleaned.isEmpty()) return null
+        val withoutBuild = cleaned.substringBefore('+')
+        val core = withoutBuild.substringBefore('-')
+        val numbers = Regex("\\d+")
+            .findAll(core)
+            .mapNotNull { it.value.toIntOrNull() }
             .toList()
+        if (numbers.isEmpty()) return null
+        val prerelease = withoutBuild.substringAfter('-', "")
+            .takeIf { it.isNotBlank() }
+        return ParsedVersion(numbers, prerelease)
     }
 
     private fun sanitizeApkFileName(rawName: String): String {
@@ -317,7 +431,10 @@ data class AppRelease(
     val apkName: String,
     val apkDownloadUrl: String,
     val htmlUrl: String,
-    val body: String
+    val body: String,
+    val apkSizeBytes: Long = 0L,
+    val publishedAt: String = "",
+    val isPrerelease: Boolean = false
 )
 
 sealed interface UpdateCheckResult {

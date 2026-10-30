@@ -69,9 +69,58 @@ private enum class FilterMode {
 private enum class PickerSortMode(val label: String) {
     DEFAULT("По умолчанию"),
     QUALITY("По качеству"),
-    NEWEST("Новые"),
-    OLDEST("Старые"),
     EPISODES("Больше серий")
+}
+
+/** Компактная кнопка сортировки в стиле «По порядку / Сначала новые» из списка серий. */
+@Composable
+private fun PickerSortButton(
+    current: PickerSortMode,
+    onSelect: (PickerSortMode) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { expanded = true },
+            contentPadding = PaddingValues(horizontal = 8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Sort,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(current.label, style = MaterialTheme.typography.labelLarge)
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            PickerSortMode.entries.forEach { mode ->
+                DropdownMenuItem(
+                    text = { Text(mode.label) },
+                    onClick = {
+                        onSelect(mode)
+                        expanded = false
+                    },
+                    leadingIcon = {
+                        if (mode == current) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
 }
 
 private fun pickerQualityRank(label: String?): Int =
@@ -144,8 +193,6 @@ private data class DubGroup(
     val title: String,
     val voiceMode: Boolean,
     val episodeCount: Int,
-    /** Наибольший номер серии среди источников — сортировка «Новые/Старые». */
-    val latestEpisode: Int = 0,
     /** Лучший (recency, count) ранг по памяти просмотра среди вариантов имени — «любимая». */
     val favoriteRank: Pair<Long, Int> = 0L to 0,
     /** Лучшее качество по всем источникам этой озвучки (бейдж, null — подсказок нет). */
@@ -1088,7 +1135,6 @@ private fun SelectTranslationStep(
                     title = dubFamilyDisplay(key) ?: variants.first().title.trim(),
                     voiceMode = !(variants.first().type == "sub" || variants.first().type == "subtitles"),
                     episodeCount = variants.maxOf { it.episodes.size },
-                    latestEpisode = variants.flatMap { it.episodes }.maxOfOrNull { it.number } ?: 0,
                     // Лучшее качество по всем источникам озвучки — бейдж на строке озвучки.
                     qualityBadge = qualityBadgeLabel(
                         variants.flatMap { it.episodes }.maxByOrNull { qualityRank(it.maxQuality) }?.maxQuality
@@ -1114,16 +1160,6 @@ private fun SelectTranslationStep(
             PickerSortMode.QUALITY -> dubGroups.sortedWith(
                 compareByDescending<DubGroup> { pickerQualityRank(it.qualityBadge) }
                     .thenByDescending { it.episodeCount }
-            )
-            PickerSortMode.NEWEST -> dubGroups.sortedWith(
-                compareByDescending<DubGroup> { it.latestEpisode }
-                    .thenByDescending { it.episodeCount }
-                    .thenByDescending { pickerQualityRank(it.qualityBadge) }
-            )
-            PickerSortMode.OLDEST -> dubGroups.sortedWith(
-                compareBy<DubGroup> { it.latestEpisode }
-                    .thenBy { it.episodeCount }
-                    .thenBy { pickerQualityRank(it.qualityBadge) }
             )
             PickerSortMode.EPISODES -> dubGroups.sortedWith(
                 compareByDescending<DubGroup> { it.episodeCount }
@@ -1203,17 +1239,19 @@ private fun SelectTranslationStep(
             }
         }
         item {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                items(PickerSortMode.entries) { mode ->
-                    FilterChip(
-                        selected = sortMode == mode,
-                        onClick = { sortMode = mode },
-                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
-                    )
-                }
+                Text(
+                    text = if (filterMode == FilterMode.VOICE) "Озвучки" else "Субтитры",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                PickerSortButton(current = sortMode, onSelect = { sortMode = it })
             }
         }
 
@@ -1402,16 +1440,6 @@ private fun SelectSourceStep(
                 compareByDescending<FlatTranslation> { qualityRank(it.qualityForEpisode(selectedEpisode)) }
                     .thenByDescending { it.episodes.size }
             )
-            PickerSortMode.NEWEST -> variants.sortedWith(
-                compareByDescending<FlatTranslation> { it.episodes.maxOfOrNull { ep -> ep.number } ?: 0 }
-                    .thenByDescending { it.episodes.size }
-                    .thenByDescending { qualityRank(it.qualityForEpisode(selectedEpisode)) }
-            )
-            PickerSortMode.OLDEST -> variants.sortedWith(
-                compareBy<FlatTranslation> { it.episodes.maxOfOrNull { ep -> ep.number } ?: 0 }
-                    .thenBy { it.episodes.size }
-                    .thenBy { qualityRank(it.qualityForEpisode(selectedEpisode)) }
-            )
             PickerSortMode.EPISODES -> variants.sortedWith(
                 compareByDescending<FlatTranslation> { it.episodes.size }
                     .thenByDescending { qualityRank(it.qualityForEpisode(selectedEpisode)) }
@@ -1424,25 +1452,21 @@ private fun SelectSourceStep(
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
         item(key = "source-header") {
-            Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     text = "Где смотреть «${dub.title}»:",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp)
-                ) {
-                    items(PickerSortMode.entries) { mode ->
-                        FilterChip(
-                            selected = sortMode == mode,
-                            onClick = { sortMode = mode },
-                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
+                PickerSortButton(current = sortMode, onSelect = { sortMode = it })
             }
         }
         if (sortedVariants.isEmpty()) {

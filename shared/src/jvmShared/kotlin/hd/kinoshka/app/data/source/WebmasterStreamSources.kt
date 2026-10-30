@@ -426,7 +426,14 @@ object WebmasterStreamSources {
     // --- Collaps ----------------------------------------------------------------------------
 
     /** Public for unit tests. */
-    data class CollapsEpisode(val number: Int, val hls: String, val title: String?, val audioNames: List<String>)
+    data class CollapsEpisode(
+        val number: Int,
+        val hls: String,
+        val title: String?,
+        val audioNames: List<String>,
+        /** Готовый progressive MP4 с вшитым аудио (Collaps `download`). */
+        val mp4: String? = null
+    )
 
     /** Public for unit tests. */
     data class CollapsSeason(val number: Int, val episodes: List<CollapsEpisode>)
@@ -435,7 +442,9 @@ object WebmasterStreamSources {
     data class CollapsParse(
         val seasons: List<CollapsSeason>,
         val movieHls: String?,
-        val movieAudio: List<String>
+        val movieAudio: List<String>,
+        /** Progressive MP4 текущего фильма; HLS у Collaps ломается в mpv на аудио-плейлисте. */
+        val movieMp4: String? = null
     )
 
     private val MAKEPLAYER_ARG_REGEX = Regex("""seasons\s*:\s*\[""")
@@ -463,20 +472,23 @@ object WebmasterStreamSources {
             val ladders = LinkedHashMap<String, Map<String, String>>()
             for (season in parse.seasons) {
                 for (ep in season.episodes) {
-                    ladders.putIfAbsent(ep.hls, mapOf("Auto" to ep.hls))
+                    // HLS is the streaming URL; the `download` MP4 proxy is rate-limited per IP.
+                    val playable = ep.hls
+                    ladders.putIfAbsent(playable, mapOf("Auto" to playable))
                     tracks += DdbbEpisodeTrack(
                         dubId = "collaps",
                         dubTitle = ep.audioNames.firstOrNull()?.takeIf(String::isNotEmpty) ?: "Collaps",
                         seasonNumber = season.number,
                         episodeNumber = ep.number,
                         title = ep.title,
-                        playerUrl = ep.hls
+                        playerUrl = playable
                     )
                 }
             }
-            val voiceRows = if (tracks.isEmpty() && parse.movieHls != null) {
+            val movieUrl = parse.movieHls ?: parse.movieMp4
+            val voiceRows = if (tracks.isEmpty() && movieUrl != null) {
                 listOf(
-                    (parse.movieAudio.firstOrNull()?.takeIf(String::isNotEmpty) ?: "Collaps") to parse.movieHls
+                    (parse.movieAudio.firstOrNull()?.takeIf(String::isNotEmpty) ?: "Collaps") to movieUrl
                 )
             } else emptyList()
             if (tracks.isEmpty() && voiceRows.isEmpty()) return@withContext null
@@ -524,7 +536,8 @@ object WebmasterStreamSources {
                             number = e.optInt("episode"),
                             hls = hls,
                             title = e.optString("title").trim().takeIf(String::isNotEmpty),
-                            audioNames = audioNames(e)
+                            audioNames = audioNames(e),
+                            mp4 = collapsMp4(e.optString("download"))
                         )
                     }
                 }
@@ -535,8 +548,28 @@ object WebmasterStreamSources {
             ?.let { m -> balancedSpan(arg, m.range.last, '{', '}') }
             ?.let { text -> runCatching { org.json.JSONObject(text) }.getOrNull() }
         val movieHls = source?.optString("hls")?.trim()?.takeIf { it.startsWith("http") }
-        if (seasons.isEmpty() && movieHls == null) return null
-        return CollapsParse(seasons, movieHls, source?.let { audioNames(it) } ?: emptyList())
+        // Movies keep `download` in the player defaults (not inside `source`), so the first
+        // string-valued download field on the page belongs to the current title.
+        val movieMp4 = collapsMp4(source?.optString("download"))
+            ?: COLLAPS_DOWNLOAD_REGEX.find(html)?.groupValues?.get(1)?.let(::collapsMp4)
+        if (seasons.isEmpty() && movieHls == null && movieMp4 == null) return null
+        return CollapsParse(
+            seasons = seasons,
+            movieHls = movieHls,
+            movieAudio = source?.let { audioNames(it) } ?: emptyList(),
+            movieMp4 = movieMp4
+        )
+    }
+
+    private val COLLAPS_DOWNLOAD_REGEX = Regex("""download\s*:\s*"([^"]+)"""")
+
+    /** Collaps' `download` proxy returns a progressive MP4 with muxed audio and range support. */
+    private fun collapsMp4(raw: String?): String? {
+        val cleaned = raw?.trim()
+            ?.replace("\\u0026", "&")
+            ?.replace("\\/", "/")
+            ?.takeIf { it.startsWith("http") }
+        return cleaned
     }
 
     /** The `makePlayer({...})` call's argument — the config call, not the `function makePlayer(opts)`

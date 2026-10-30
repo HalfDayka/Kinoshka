@@ -133,6 +133,19 @@ object TitleMatching {
     private val KIND_TV_REGEX = Regex("\\btv\\b")
     private val KIND_TV_RU_REGEX = Regex("(^|\\s)тв(\\s|$)")
 
+    /** Кириллические «спецвыпуски/спешлы» после normalizeTitle становятся смешанной
+     *  транслитерацией, поэтому вид проверяем ещё и по исходной строке. */
+    private val RAW_SPECIAL_REGEX =
+        Regex("(^|\\s|:)(спецвыпуск[а-я]*|спешл[а-я]*|specials?)(\\s|$|:)")
+
+    /** Сигнатура названия с проверкой исходной (ненормализованной) строки. */
+    fun parseSeasonKindRaw(raw: String): SeasonKindInfo {
+        val base = parseSeasonKind(normalizeTitle(raw))
+        if (base.kind != null) return base
+        val kind = if (RAW_SPECIAL_REGEX.containsMatchIn(raw.lowercase())) "special" else null
+        return base.copy(kind = kind)
+    }
+
     /** Сигнатура одного нормализованного названия. Несколько РАЗНЫХ номеров —
      *  неоднозначность (null): не знаем — не мешаем. */
     fun parseSeasonKind(normalized: String): SeasonKindInfo {
@@ -300,10 +313,20 @@ object TitleMatching {
      * containment. Containment additionally requires the wanted phrase to be long enough
      * (≥6 latin chars or ≥3 CJK chars) so generic words can never produce a match.
      */
-    fun pickBest(items: List<CandidateView>, query: String): String? {
+    fun pickBest(
+        items: List<CandidateView>,
+        query: String,
+        /** Исходное полное название: не даёт производному запросу («Нукитаси») выбрать
+         *  базовый сезон, когда ищем спецвыпуски. */
+        guardTitle: String? = null
+    ): String? {
         val wanted = normalizeTitle(query)
         if (wanted.isEmpty()) return null
-        return pickBestNormalized(items.map { normalizeTitle(it.title) to it.key }, wanted)
+        return pickBestNormalized(
+            items.map { normalizeTitle(it.title) to it.key },
+            wanted,
+            guardTitle?.let(::parseSeasonKindRaw)
+        )
     }
 
     /**
@@ -311,7 +334,11 @@ object TitleMatching {
      * вызывающая сторона готовит список один раз на весь пул, а не нормализует
      * 873 названия на каждый из 500 релизов.
      */
-    fun pickBestNormalized(normed: List<Pair<String, String>>, query: String): String? {
+    fun pickBestNormalized(
+        normed: List<Pair<String, String>>,
+        query: String,
+        guard: SeasonKindInfo? = null
+    ): String? {
         val wanted = normalizeTitle(query)
         if (wanted.isEmpty()) return null
         val cjkWanted = wanted.any { it.code >= 0x2E80 }
@@ -330,6 +357,13 @@ object TitleMatching {
             if (seasonKindConflict(
                     wantedSeasonKind.season,
                     wantedSeasonKind.kind,
+                    candidateSeasonKind.season,
+                    candidateSeasonKind.kind
+                )
+            ) continue
+            if (guard != null && seasonKindConflict(
+                    guard.season,
+                    guard.kind,
                     candidateSeasonKind.season,
                     candidateSeasonKind.kind
                 )

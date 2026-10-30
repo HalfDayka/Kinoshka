@@ -28,6 +28,17 @@ class TitleMatchingSeasonTest {
     }
 
     @Test
+    fun `specials search queries do not downgrade to the base title`() {
+        val ru = AnimeStreamResolver.buildAnimeSearchQueries("Нукитаси: Спецвыпуски")
+        assertFalse(ru.any { it.trim().equals("Нукитаси", ignoreCase = true) })
+        assertTrue(ru.any { it.contains("Спецвыпуски", ignoreCase = true) })
+
+        val en = AnimeStreamResolver.buildAnimeSearchQueries("Nukitashi the Animation Specials")
+        assertFalse(en.any { it.trim().equals("Nukitashi the Animation", ignoreCase = true) })
+        assertTrue(en.any { it.contains("Specials", ignoreCase = true) })
+    }
+
+    @Test
     fun `anistar style picker rejects the first season for a sequel query`() {
         val items = listOf(
             TitleMatching.CandidateView("s1", "Киберпанк: Бегущие по краю"),

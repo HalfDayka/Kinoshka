@@ -236,6 +236,9 @@ fun KinoApp() {
         var availableRelease by remember { mutableStateOf<AppRelease?>(null) }
         var isDownloading by remember { mutableStateOf(false) }
         var updateDownloadProgress by remember { mutableIntStateOf(-1) } // -1 = не качаем
+        var betaUpdatesEnabled by remember(updatePrefs) {
+            mutableStateOf(updatePrefs.getBoolean(KEY_BETA_UPDATES, false))
+        }
         var updateStatusText by remember(updatePrefs) {
             mutableStateOf(
                 updatePrefs.getString(KEY_LAST_UPDATE_STATUS, "Проверка версии...")
@@ -378,10 +381,12 @@ fun KinoApp() {
                         when (
                             val checkResult = updateManager.checkForUpdate(
                                 releasesUrl = releasesUrl,
-                                currentVersionName = BuildConfig.VERSION_NAME
+                                currentVersionName = BuildConfig.VERSION_NAME,
+                                includePrereleases = betaUpdatesEnabled
                             )
                         ) {
                             is UpdateCheckResult.UpToDate -> {
+                                availableRelease = null
                                 setUpdateStatus("Установлена последняя версия")
                                 if (fromUserAction) {
                                     Toast.makeText(
@@ -423,12 +428,16 @@ fun KinoApp() {
                             }
 
                             is UpdateCheckResult.UpdateAvailable -> {
-                                setUpdateStatus("Доступна новая версия ${checkResult.release.tagName}.")
-                                if (!installIfAvailable) {
-                                    availableRelease = checkResult.release
-                                    showUpdateSheet = true
-                                } else {
-                                    performInstall(checkResult.release)
+                                val release = checkResult.release
+                                val channel = if (release.isPrerelease) " (бета)" else ""
+                                setUpdateStatus("Доступна новая версия ${release.tagName}$channel.")
+                                availableRelease = release
+                                // A manual check only opens the release card — the APK is
+                                // downloaded by the explicit «Скачать» button, never as a
+                                // side effect of checking. Auto-checks stay silent.
+                                when {
+                                    installIfAvailable -> performInstall(release)
+                                    fromUserAction -> showUpdateSheet = true
                                 }
                             }
                         }
@@ -439,7 +448,19 @@ fun KinoApp() {
             }
         }
 
-        LaunchedEffect(updatePrefs, releasesUrl) {
+        val setBetaUpdates: (Boolean) -> Unit = { enabled ->
+            if (enabled != betaUpdatesEnabled) {
+                betaUpdatesEnabled = enabled
+                updatePrefs.edit().putBoolean(KEY_BETA_UPDATES, enabled).apply()
+                availableRelease = null
+                showUpdateSheet = false
+                // Switching channel immediately re-checks, so the status card reflects the
+                // releases the user actually opted into.
+                runUpdateCheck(true, false)
+            }
+        }
+
+        LaunchedEffect(updatePrefs, releasesUrl, betaUpdatesEnabled) {
             val now = System.currentTimeMillis()
             val lastAutoCheckAt = updatePrefs.getLong(KEY_LAST_AUTO_CHECK_AT, 0L)
             if (now - lastAutoCheckAt < AUTO_UPDATE_INTERVAL_MS) return@LaunchedEffect
@@ -2116,7 +2137,13 @@ fun KinoApp() {
                                     onBack = { navController.popBackStack() },
                                     updateStatusText = updateStatusText,
                                     isUpdateCheckRunning = isUpdateFlowRunning,
-                                    onCheckUpdates = { runUpdateCheck(true, true) },
+                                    onCheckUpdates = { runUpdateCheck(true, false) },
+                                    updateAvailableTag = availableRelease?.tagName,
+                                    onDownloadUpdate = {
+                                        availableRelease?.let { showUpdateSheet = true }
+                                    },
+                                    betaUpdatesEnabled = betaUpdatesEnabled,
+                                    onBetaUpdatesChanged = setBetaUpdates,
                                     onOpenGithub = { openInBrowser("https://github.com/HalfyDay/Kinoshka") },
                                     onOpenTelegram = { openInBrowser("https://t.me/Kinoshka_HalfDay") },
                                     onOpenShikimori = { openInBrowser("https://shikimori.io") },
@@ -2247,6 +2274,7 @@ private const val GITHUB_RELEASES_URL_DEFAULT = "https://github.com/HalfyDay/Kin
 private const val UPDATE_PREFS_NAME = "update_preferences"
 private const val KEY_LAST_AUTO_CHECK_AT = "last_auto_check_at"
 private const val KEY_LAST_UPDATE_STATUS = "last_update_status"
+private const val KEY_BETA_UPDATES = "beta_updates_enabled"
 private const val KEY_PENDING_APK_PATH = "pending_apk_path"
 private const val KEY_PENDING_APK_TAG = "pending_apk_tag"
 private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L

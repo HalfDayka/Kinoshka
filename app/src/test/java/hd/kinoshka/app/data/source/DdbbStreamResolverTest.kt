@@ -65,6 +65,21 @@ class DdbbStreamResolverTest {
     }
 
     @Test
+    fun `extracts collaps hls from json style embed`() {
+        // 2026 VenomPlayer pages quote the field (`"hls":"…"`), not the old JS literal.
+        val html = """
+            <html><body><script>
+            makePlayer({playlist:{seasons:[{"season":1,"episodes":[
+              {"episode":1,"hls":"https://cdn.interkh.com/video/master.m3u8?sig=abc"}
+            ]}]}});
+            </script></body></html>
+        """.trimIndent()
+        val (headers, qualities) = DdbbStreamResolver.extractFromEmbed(html, "https://api.ortified.ws/embed/movie/255")!!
+        assertTrue(headers.isEmpty())
+        assertEquals("https://cdn.interkh.com/video/master.m3u8?sig=abc", qualities["Auto"])
+    }
+
+    @Test
     fun `extracts turbo qualities with referer header`() {
         val config = sampleConfig()
         val blob = obfuscate(config)
@@ -227,6 +242,21 @@ class DdbbStreamResolverTest {
         assertEquals(2, parse.tracks[1].episodeNumber)
         assertEquals("https://c/e1.m3u8", parse.url)
         assertTrue(parse.voiceRows.isEmpty())
+    }
+
+    @Test
+    fun `collaps parses download mp4 but streams hls`() {
+        val html = "makePlayer({title:\"Шоу\",playlist:{seasons:[{season:1,episodes:[" +
+            "{episode:1,hls:\"https://c/e1.m3u8\",download:\"https://dlr/e1.mp4\",audio:{names:[\"Дубляж\"]}}]}]}});"
+        // `download` is a rate-limited MP4 proxy; it is parsed for diagnostics/downloads but
+        // playback must stay on HLS.
+        val parsed = WebmasterStreamSources.parseCollapsMakePlayer(html)!!
+        assertEquals("https://dlr/e1.mp4", parsed.seasons.first().episodes.first().mp4)
+        val parse = DdbbStreamResolver.collapsEmbedParse(
+            "collaps", emptyMap(), mapOf("Auto" to "https://c/e1.m3u8"), html
+        )!!
+        assertEquals("https://c/e1.m3u8", parse.tracks.first().playerUrl)
+        assertEquals("https://c/e1.m3u8", parse.url)
     }
 
     @Test

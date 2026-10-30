@@ -367,23 +367,27 @@ object DdbbStreamResolver {
         val collaps = runCatching { WebmasterStreamSources.parseCollapsMakePlayer(html) }.getOrNull()
         val tracks = collaps?.seasons.orEmpty().flatMap { season ->
             season.episodes.map { ep ->
+                // The HLS master is the streaming URL. The `download` proxy is a progressive
+                // MP4 but is capped (4 downloads/IP/day), so it must not be used for playback.
+                val playable = ep.hls
                 hd.kinoshka.app.data.model.DdbbEpisodeTrack(
                     dubId = "collaps",
                     dubTitle = ep.audioNames.firstOrNull()?.takeIf { it.isNotEmpty() } ?: sourceName,
                     seasonNumber = season.number,
                     episodeNumber = ep.number,
                     title = ep.title,
-                    playerUrl = ep.hls
+                    playerUrl = playable
                 )
             }
         }
         val ladders = LinkedHashMap<String, Map<String, String>>()
         tracks.forEach { ladders.putIfAbsent(it.playerUrl, mapOf("Auto" to it.playerUrl)) }
-        val movieHls = collaps?.movieHls
+        val movieUrl = collaps?.movieHls ?: collaps?.movieMp4
         val movieAudio = collaps?.movieAudio.orEmpty()
-        val voiceRows = if (tracks.isEmpty() && movieHls != null) {
-            listOf((movieAudio.firstOrNull()?.takeIf { it.isNotEmpty() } ?: sourceName) to movieHls)
+        val voiceRows = if (tracks.isEmpty() && movieUrl != null) {
+            listOf((movieAudio.firstOrNull()?.takeIf { it.isNotEmpty() } ?: sourceName) to movieUrl)
         } else emptyList()
+        val movieHls = movieUrl
         for ((_, url) in voiceRows) ladders.putIfAbsent(url, mapOf("Auto" to url))
         if (tracks.isEmpty() && voiceRows.isEmpty()) {
             // The makePlayer shape changed or is unparsed, but a direct HLS was extracted:
@@ -970,7 +974,11 @@ object DdbbStreamResolver {
 
     // --- Extraction -------------------------------------------------------
 
-    private val COLLAPS_HLS_REGEX = Regex("""hls:\s*"([^"]+\.m3u8[^"]*)"""")
+    // Collaps' embed used to carry a JS literal (`hls: "…"`); the 2026 VenomPlayer page
+    // embeds the same field as JSON (`"hls":"…"`). The old pattern only matched the JS
+    // spelling, so every Collaps-only title (e.g. Breaking Bad, The Sopranos) silently
+    // disappeared from the movie picker even though the page held a full season playlist.
+    private val COLLAPS_HLS_REGEX = Regex("""(?:hls\s*:\s*|"hls"\s*:\s*)"([^"]+\.m3u8[^"]*)"""")
     private val TURBO_BLOB_REGEX = Regex("""new\s+Player\s*\(\s*"([A-Za-z0-9+/=\s]+)"\s*\)""")
     private val TURBO_JUNK_REGEX = Regex("""//[A-Za-z0-9+/]*=[A-Z]?""")
     // Turbo labels every stream "[240p]url,..." — and the urls are deliberately extension-less
