@@ -68,6 +68,15 @@
 # available on Android. The EL-backed filter path is not used by the app.
 -dontwarn javax.el.**
 
+# Rhino (JsSandbox via shared:jvmShared): java.beans/java.awt/javax.swing
+# отсутствуют на Android — тянутся через JavaToJSONConverters и tools.debugger/shell,
+# которые приложением не используются. Keep нужен: Rhino резолвит jsFunction_*
+# рефлексией, обфускация ломает рантайм.
+-dontwarn java.beans.**
+-dontwarn java.awt.**
+-dontwarn javax.swing.**
+-keep class org.mozilla.javascript.** { *; }
+
 # Media3 / ExoPlayer
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**

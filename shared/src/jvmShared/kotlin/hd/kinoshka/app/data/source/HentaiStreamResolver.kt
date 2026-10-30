@@ -1235,14 +1235,15 @@ object HentaiStreamResolver {
         originalTitle: String?,
         russianTitle: String?
     ): Boolean {
-        val hasAdultGenre = genreNames.any { genre ->
+        // «Эротика»/«Этти» — не хентай: такие тайтлы (Nukitashi) идут в обычный
+        // аниме-пикер, где AniLiberty/AniLib и выдают их серии. 18+ сам по себе
+        // тоже не маркер (R-фильмы аниме).
+        val hasHentaiGenre = genreNames.any { genre ->
             val n = genre.lowercase()
-            n.contains("хентай") || n.contains("hentai") || n.contains("эротик") ||
-                n.contains("для взрослых") || n.contains("18+") || n.contains("adult") ||
-                n.contains("ecchi") || n.contains("этти")
+            n.contains("хентай") || n.contains("hentai")
         }
-        return hasAdultGenre ||
-            ratingMpaa?.lowercase()?.replace("-", "") in setOf("nc17", "x", "r18+", "18+", "nr") ||
+        return hasHentaiGenre ||
+            ratingMpaa?.lowercase()?.replace("-", "") in setOf("nc17", "x", "r18+") ||
             isKnownHentai(originalTitle, russianTitle)
     }
 
@@ -1260,11 +1261,14 @@ object HentaiStreamResolver {
     ): Boolean {
         val r = rating?.lowercase().orEmpty()
         if (r.startsWith("rx") || r == "x" || r.contains("nc17")) return true
-        val hasAdultGenre = genreNames.any { genre ->
+        val hasHentaiGenre = genreNames.any { genre ->
             val n = genre.lowercase()
-            n.contains("хентай") || n.contains("hentai") || n.contains("эротик") || n.contains("ecchi")
+            n.contains("хентай") || n.contains("hentai")
         }
-        return hasAdultGenre || isKnownHentai(originalTitle, russianTitle)
+        // Каталог хентая здесь не используем: у аниме с данными Shikimori вердикт
+        // должен опираться только на его жанры/рейтинг. Иначе «эротика»/«этти»
+        // (Nukitashi) уходила в поиск по хентай-источникам из-за совпадения названия.
+        return hasHentaiGenre
     }
 
     /** Целословное вхождение [wanted] в преднормализованной строке — без регэкспов на запись. */

@@ -68,6 +68,29 @@ object TitleMatching {
     fun isContinuationTail(tail: String): Boolean =
         isSequelTail(tail) || NUMBERED_TAIL_REGEX.containsMatchIn(tail)
 
+    /**
+     * Более строгая проверка для выбора источника по названию: помимо явного конфликта
+     * сезона/вида запрещает односторонний сезонный маркер (`… 2` против голого `…`).
+     * Без этого «Cyberpunk: Edgerunners 2» матчился с первым сезоном по вхождению,
+     * а спешлы «Nukitashi» — с базовым ТВ-сезоном.
+     */
+    fun seasonKindConflict(
+        relSeason: Int?,
+        relKind: String?,
+        candSeason: Int?,
+        candKind: String?
+    ): Boolean {
+        if (seasonKindVeto(relSeason, relKind, null, candSeason, candKind, null)) return true
+        if (relSeason != null && candSeason == null && relSeason > 1) return true
+        if (relSeason == null && candSeason != null && candSeason > 1) return true
+        // Specials are separate catalogue entries even when the base title is contained
+        // verbatim («Nukitashi the Animation Specials» vs «Nukitashi the Animation»).
+        // OVA/movie markers are too noisy in ordinary titles for a one-sided veto.
+        if (relKind != null && candKind == null && relKind in setOf("special", "tv_special")) return true
+        if (relKind == null && candKind != null && candKind in setOf("special", "tv_special")) return true
+        return false
+    }
+
     private val TRAILING_TV_SEASON_REGEX = Regex("\\s+tv\\s*(\\d+)$")
     private val TRAILING_S_SEASON_REGEX = Regex("\\s+s(\\d+)$")
     private val TRAILING_BARE_SEASON_REGEX = Regex("\\s+(\\d+)$")
@@ -105,8 +128,8 @@ object TitleMatching {
     private val KIND_OVA_REGEX = Regex("\\b(ova|oad)\\b")
     private val KIND_OVA_RU_REGEX = Regex("(^|\\s)ова(\\s|$)")
     private val KIND_ONA_REGEX = Regex("\\bona\\b")
-    private val KIND_SPECIAL_REGEX = Regex("\\b(special)\\b")
-    private val KIND_SPECIAL_RU_REGEX = Regex("(^|\\s)спешл(\\s|$)")
+    private val KIND_SPECIAL_REGEX = Regex("\\b(specials?)\\b")
+    private val KIND_SPECIAL_RU_REGEX = Regex("(^|\\s)(спешл[а-я]*|спецвыпуск[а-я]*|спецвыпуски)(\\s|$)")
     private val KIND_TV_REGEX = Regex("\\btv\\b")
     private val KIND_TV_RU_REGEX = Regex("(^|\\s)тв(\\s|$)")
 
@@ -296,12 +319,21 @@ object TitleMatching {
         val containRegex =
             if (wanted.length >= minContain) Regex("(^| )${Regex.escape(wanted)}( |$)") else null
         val solidWanted = wanted.replace(" ", "")
+        val wantedSeasonKind = parseSeasonKind(wanted)
         var bestKey: String? = null
         var bestScore = 0
         var bestLength = Int.MAX_VALUE
         var bestEpisode = Int.MAX_VALUE
         for ((candidate, key) in normed) {
             if (candidate.isEmpty()) continue
+            val candidateSeasonKind = parseSeasonKind(candidate)
+            if (seasonKindConflict(
+                    wantedSeasonKind.season,
+                    wantedSeasonKind.kind,
+                    candidateSeasonKind.season,
+                    candidateSeasonKind.kind
+                )
+            ) continue
             val score = scoreCandidate(candidate, wanted, minContain, containRegex, solidWanted)
             if (score <= 0) continue
             // Equal-score ties (a whole episode list) go to the lowest trailing episode number,

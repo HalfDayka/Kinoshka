@@ -108,4 +108,18 @@ class HentaiTitleVerdictTest {
             )
         )
     }
+
+    @Test
+    fun `erotica and ecchi are not hentai routing`() {
+        // Nukitashi: Shikimori r_plus + «Эротика»/«Этти» — обычный аниме-пикер,
+        // а не поиск по хентай-источникам.
+        assertFalse(
+            HentaiStreamResolver.isHentaiShikimori(
+                rating = "r_plus",
+                genreNames = listOf("Эротика", "Этти"),
+                originalTitle = "Nukitashi the Animation",
+                russianTitle = "Нукитаси"
+            )
+        )
+    }
 }

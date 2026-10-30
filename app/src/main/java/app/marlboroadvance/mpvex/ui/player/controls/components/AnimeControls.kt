@@ -56,6 +56,18 @@ import org.koin.compose.koinInject
  * season chip row on top and the ACTIVE season's episode list below it. Season filtering is done
  * locally on [episodes], so tapping a season re-filters the list instantly and deterministically.
  */
+/** Kodik/AniStar synthesize generic labels; showing them under «Серия N» duplicates the row. */
+private fun isSyntheticEpisodeLabel(title: String?, episodeNumber: Int): Boolean {
+  val t = title?.trim().orEmpty()
+  if (t.isBlank() || t.equals("null", ignoreCase = true)) return true
+  val compact = t.lowercase().replace(Regex("""\s+"""), " ").trim()
+  val n = episodeNumber % 100_000
+  return Regex("""^(серия|эпизод|episode|special|спешл)\s*$n(\s*(из|of)\s*\d+)?$""").matches(compact) ||
+    Regex("""^$n\s*(серия|эпизод|episode)$""").matches(compact) ||
+    Regex("""^(сезон|season)\s*\d+\s*[,:\-]?\s*(серия|episode)\s*\d+$""").matches(compact) ||
+    Regex("""^s\d+e\d+$""").matches(compact)
+}
+
 @Composable
 fun AnimeSeriesDropdown(
     episodes: List<AnimeEpisode>,
@@ -225,13 +237,13 @@ fun AnimeSeriesDropdown(
                                             } else null
                                             val episodeName = ep.title?.takeIf { it.isNotBlank() }
                                             val subtitle = when {
-                                                seriesLabel != null -> episodeName ?: "Смотреть серию"
+                                                seriesLabel != null ->
+                                                    episodeName?.takeUnless { isSyntheticEpisodeLabel(it, ep.number) }
+                                                        ?: "Смотреть серию"
                                                 // Kodik auto-generates titles like "Серия 1"; repeating them
                                                 // under the same primary label reads as a duplicated row.
-                                                episodeName != null && !episodeName.equals(
-                                                    "Серия ${ep.number}",
-                                                    ignoreCase = true
-                                                ) -> "Серия ${ep.number}"
+                                                episodeName != null && !isSyntheticEpisodeLabel(episodeName, ep.number) ->
+                                                    "Серия ${ep.number % 100_000}"
                                                 else -> null
                                             }
                                             Text(
@@ -288,9 +300,17 @@ fun AnimeTranslationDropdown(
     onTranslationSelected: (String) -> Unit
 ) {
     var showDialog by remember { mutableStateOf(false) }
-    val currentTr = translations.find { it.translationId == currentTranslationId }
     // Номер текущей серии для бейджа качества (та же логика, что в пикере озвучек).
     val currentEpNum by viewModel.currentAnimeEpisodeNumber.collectAsState()
+    // Только озвучки, у которых реально есть текущая серия: каталог источника может
+    // содержать другую озвучку/сезон, которой в пикере не было. Раньше такие строки
+    // висели в плеере и вели на «недоступно».
+    val availableTranslations = remember(translations, currentEpNum) {
+        val ep = currentEpNum
+        if (ep == null) translations
+        else translations.filter { tr -> tr.episodes.isEmpty() || tr.episodes.any { it.number == ep } }
+    }
+    val currentTr = availableTranslations.find { it.translationId == currentTranslationId }
     var selectedSourceFilter by remember { mutableStateOf<AnimeSourceType?>(null) }
 
     // Global preference memory: dubs/sources the user launches rise to the top of the list.
@@ -376,7 +396,7 @@ fun AnimeTranslationDropdown(
 
                         // Source chips — тот же паттерн, что чипы сезонов в «Выберите серию»:
                         // горизонтальная прокрутка, тап фильтрует; при одном источнике ряд скрыт.
-                        val availableSources = translations.map { it.source }.distinct()
+                        val availableSources = availableTranslations.map { it.source }.distinct()
                         if (availableSources.size > 1) {
                             // "Все" first, then sources ranked by the user's own usage.
                             val filters = listOf(null) + availableSources.sortedWith(
@@ -412,9 +432,9 @@ fun AnimeTranslationDropdown(
                             }
                         }
 
-                        val filteredTranslations = remember(translations, selectedSourceFilter, playbackUsage, dubMediaKey) {
-                            val base = if (selectedSourceFilter == null) translations
-                            else translations.filter { it.source == selectedSourceFilter }
+                        val filteredTranslations = remember(availableTranslations, selectedSourceFilter, playbackUsage, dubMediaKey) {
+                            val base = if (selectedSourceFilter == null) availableTranslations
+                            else availableTranslations.filter { it.source == selectedSourceFilter }
                             // Used-first ranking (recency, then frequency); stable sort keeps the
                             // provider order for everything the user never touched. Per-title
                             // память (любимая озвучка тайтла) важнее глобальной.

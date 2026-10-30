@@ -54,6 +54,7 @@ object RutrackerResolver {
 
     private const val PREFS_USERNAME = "rutracker_username"
     private const val PREFS_COOKIES = "rutracker_cookies"
+    private const val PREFS_MIRROR = "rutracker_mirror"
 
     // ------------------------------------------------------------------
     // Куки и сессия
@@ -110,6 +111,8 @@ object RutrackerResolver {
     @Volatile private var prefs: KinoPrefs? = null
     @Volatile private var username: String? = null
     @Volatile private var lastWorkingMirror: String? = null
+    /** Выбранное пользователем зеркало (null — авто: последнее рабочее, затем список). */
+    @Volatile private var selectedMirror: String? = null
 
     private val searchCache = ConcurrentHashMap<String, Pair<Long, List<AnimeStreamResolver.TorrentLink>>>()
 
@@ -117,6 +120,8 @@ object RutrackerResolver {
     fun attachPrefs(prefs: KinoPrefs) {
         this.prefs = prefs
         username = prefs.getString(PREFS_USERNAME, null)?.takeIf { it.isNotBlank() }
+        selectedMirror = prefs.getString(PREFS_MIRROR, null)
+            ?.takeIf { it in MIRRORS }
         val raw = prefs.getString(PREFS_COOKIES, null) ?: return
         val restored = raw.lines()
             .mapNotNull { line -> restoreCookie(line) }
@@ -131,6 +136,22 @@ object RutrackerResolver {
     fun isLoggedIn(): Boolean = hasSessionCookie()
 
     fun savedUsername(): String? = username
+
+    /** Текущее выбранное зеркало; null — авто. */
+    fun preferredMirror(): String? = selectedMirror
+
+    /** Пользовательский выбор зеркала; null — вернуть авто-перебор. */
+    fun setMirror(mirror: String?) {
+        val normalized = mirror?.takeIf { it in MIRRORS }
+        selectedMirror = normalized
+        if (normalized == null) prefs?.remove(PREFS_MIRROR)?.apply()
+        else prefs?.putString(PREFS_MIRROR, normalized)?.apply()
+        lastWorkingMirror = null
+        searchCache.clear()
+    }
+
+    /** Базовый адрес для WebView-входа: выбранное зеркало или .org по умолчанию. */
+    fun loginBaseUrl(): String = selectedMirror ?: MIRRORS.first()
 
     private fun hasSessionCookie(): Boolean {
         val now = System.currentTimeMillis()
@@ -197,7 +218,7 @@ object RutrackerResolver {
         }
         var captchaSeen = false
         var networkFailures = 0
-        for (mirror in MIRRORS) {
+        for (mirror in orderedMirrors()) {
             // Чистая попытка на каждое зеркало: иначе куки одного мешают другому.
             cookieStore.clear()
             try {
@@ -358,7 +379,7 @@ object RutrackerResolver {
         val previous = StreamProxyConfig.proxyUrl
         if (proxyOverride != null) StreamProxyConfig.proxyUrl = proxyOverride.ifBlank { null }
         try {
-            for (mirror in MIRRORS) {
+            for (mirror in orderedMirrors()) {
                 val page = probe(mirror) ?: continue
                 val via = if (StreamProxyConfig.okHttpProxy(mirror) != null) "через прокси" else "напрямую"
                 val state = if (isLoginPage(page)) " — нужен вход" else " — вход выполнен"
@@ -459,8 +480,13 @@ object RutrackerResolver {
         }
 
     private fun orderedMirrors(): List<String> {
+        val preferred = selectedMirror
         val last = lastWorkingMirror
-        return if (last != null) listOf(last) + MIRRORS.filter { it != last } else MIRRORS
+        return buildList {
+            preferred?.let(::add)
+            if (last != null && last != preferred) add(last)
+            addAll(MIRRORS)
+        }.distinct()
     }
 
     /**

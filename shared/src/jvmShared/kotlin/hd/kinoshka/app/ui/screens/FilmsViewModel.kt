@@ -212,6 +212,7 @@ data class HomeUiState(
     val discoverTileSize: FilmTileSize = FilmTileSize.MEDIUM,
     val libraryTileSize: FilmTileSize = FilmTileSize.MEDIUM,
     val showFpsCounter: Boolean = false,
+    val fastEpisodeLaunch: Boolean = false,
     val filterState: SearchFilterState = SearchFilterState(),
     val availableGenres: List<FilterItem> = emptyList(),
     val availableCountries: List<FilterItem> = emptyList(),
@@ -4489,6 +4490,11 @@ class FilmsViewModel(
         uiState = uiState.copy(showFpsCounter = enabled)
     }
 
+    fun setFastEpisodeLaunch(enabled: Boolean) {
+        userStateStore.setFastEpisodeLaunchEnabled(enabled)
+        uiState = uiState.copy(fastEpisodeLaunch = enabled)
+    }
+
     fun exportLibraryJson(): String = userStateStore.exportLibraryJson()
 
     fun importLibraryJson(rawJson: String): Result<Unit> {
@@ -4665,8 +4671,15 @@ class FilmsViewModel(
                                 kinopoiskId = node.id + ANIME_ID_OFFSET,
                                 nameRu = node.name?.takeIf { it.isNotBlank() && it != "" } ?: "Аниме #${node.id}",
                                 nameOriginal = node.name,
-                                posterUrl = node.imageUrl ?: "https://smarthard.net/static/animes/${node.id}.jpeg",
-                                posterUrlPreview = node.imageUrl ?: "https://smarthard.net/static/animes/${node.id}.jpeg",
+                                // Franchise API отдаёт /assets/globals/missing_x96.jpg для новых
+                                // тайтлов (и x96 для остальных). Подставляем полноценный постер
+                                // по id, иначе в хронологии часть карточек без обложек.
+                                posterUrl = node.imageUrl
+                                    ?.takeUnless { it.contains("missing", ignoreCase = true) }
+                                    ?: "https://smarthard.net/static/animes/${node.id}.jpeg",
+                                posterUrlPreview = node.imageUrl
+                                    ?.takeUnless { it.contains("missing", ignoreCase = true) }
+                                    ?: "https://smarthard.net/static/animes/${node.id}.jpeg",
                                 relationType = node.kind,
                                 year = node.year,
                                 type = kindStr
@@ -5457,6 +5470,7 @@ class FilmsViewModel(
             discoverTileSize = preferences.discoverTileSize ?: fallbackTileSize,
             libraryTileSize = preferences.libraryTileSize ?: fallbackTileSize,
             showFpsCounter = preferences.showFpsCounter,
+            fastEpisodeLaunch = preferences.fastEpisodeLaunch,
             showHentaiInLibrary = userStateStore.isHentaiVisibleInLibrary(),
             librarySortReversed = userStateStore.isLibrarySortReversed(),
             librarySortType = userStateStore.getLibrarySortType(),
@@ -5601,6 +5615,7 @@ class FilmsViewModel(
                 discoverTileSize = preferences.discoverTileSize ?: fallbackTileSize,
                 libraryTileSize = preferences.libraryTileSize ?: fallbackTileSize,
                 showFpsCounter = preferences.showFpsCounter,
+            fastEpisodeLaunch = preferences.fastEpisodeLaunch,
                 navOrder = sanitizeNavOrder(userStateStore.getNavOrder()),
                 navHidden = userStateStore.getNavHidden(),
                 navHapticsEnabled = userStateStore.isNavHapticsEnabled(),

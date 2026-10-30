@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +64,18 @@ private enum class FilterMode {
     VOICE,
     SUBTITLES
 }
+
+/** Сортировка озвучек/источников в аниме-пикере. */
+private enum class PickerSortMode(val label: String) {
+    DEFAULT("По умолчанию"),
+    QUALITY("По качеству"),
+    NEWEST("Новые"),
+    OLDEST("Старые"),
+    EPISODES("Больше серий")
+}
+
+private fun pickerQualityRank(label: String?): Int =
+    label?.removeSuffix("p")?.substringBefore(' ')?.toIntOrNull() ?: -1
 
 /** Load lifecycle of one media source on the progressive selection page. */
 internal sealed interface SourceLoadState {
@@ -131,6 +144,8 @@ private data class DubGroup(
     val title: String,
     val voiceMode: Boolean,
     val episodeCount: Int,
+    /** Наибольший номер серии среди источников — сортировка «Новые/Старые». */
+    val latestEpisode: Int = 0,
     /** Лучший (recency, count) ранг по памяти просмотра среди вариантов имени — «любимая». */
     val favoriteRank: Pair<Long, Int> = 0L to 0,
     /** Лучшее качество по всем источникам этой озвучки (бейдж, null — подсказок нет). */
@@ -138,14 +153,25 @@ private data class DubGroup(
 )
 
 /** True if the episode carries a real (non-synthetic) title, e.g. from AniLiberty. */
-private fun hasRealTitle(ep: AnimeEpisode): Boolean {
-    val t = ep.title ?: return false
-    if (t.isBlank() || t.equals("null", ignoreCase = true)) return false
-    // Kodik synthesizes "Серия N" / "Сезон X, Серия N" — not real titles.
-    if (t == "Серия ${ep.number}") return false
-    if (t.startsWith("Сезон ") && t.endsWith("Серия ${ep.number}")) return false
-    return true
+private fun isSyntheticEpisodeTitle(title: String?, episodeNumber: Int): Boolean {
+    val t = title?.trim().orEmpty()
+    if (t.isBlank() || t.equals("null", ignoreCase = true)) return true
+    val compact = t.lowercase().replace(Regex("""\s+"""), " ").trim()
+    val n = episodeNumber % 100_000
+    return when {
+        compact == "серия $n" || compact == "$n серия" -> true
+        compact == "эпизод $n" || compact == "$n эпизод" -> true
+        compact == "episode $n" || compact == "$n episode" -> true
+        compact == "special $n" || compact == "спешл $n" -> true
+        compact == "сезон ${episodeNumber / 100_000}, серия $n" && episodeNumber >= 100_000 -> true
+        Regex("""^(сезон|season)\s*\d+\s*[,:\-]?\s*(серия|episode)\s*\d+$""").matches(compact) -> true
+        Regex("""^(серия|эпизод|episode|special|спешл)\s*\d+(\s*(из|of)\s*\d+)?$""").matches(compact) -> true
+        Regex("""^s\d+e\d+$""").matches(compact) -> true
+        else -> false
+    }
 }
+
+private fun hasRealTitle(ep: AnimeEpisode): Boolean = !isSyntheticEpisodeTitle(ep.title, ep.number)
 
 /**
  * Best advertised quality of a dub for the picker badges: the pre-selected episode's own hint
@@ -400,6 +426,14 @@ fun AnimePlaybackSelectionScreen(
     // Последняя просмотренная озвучка/источник/серия этого тайтла — для карточки «Продолжить с…».
     // Тот же per-title ключ, что пишет resolveAndPlay.
     var lastPlayback by remember { mutableStateOf<LastPlaybackPref?>(null) }
+    // Экспериментально: тап по серии сразу играет её любимой/последней озвучкой,
+    // без шагов «озвучка → источник». Настройка в «Настройки → Плеер».
+    var fastEpisodeLaunch by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        fastEpisodeLaunch = withContext(Dispatchers.IO) {
+            hd.kinoshka.app.data.local.UserStateStore(context).isFastEpisodeLaunchEnabled()
+        }
+    }
     val playbackPrefsKey = if (shikimoriId > 0) shikimoriId else kinopoiskId
     LaunchedEffect(playbackPrefsKey) {
         lastPlayback = withContext(Dispatchers.IO) {
@@ -567,6 +601,25 @@ fun AnimePlaybackSelectionScreen(
     val activeResumeSuggestion = if (currentStepIndex == 0) resumeSuggestion else null
 
     // Helper to resolve HLS stream and launch player
+    fun bestTranslationForEpisode(episodeNumber: Int): FlatTranslation? {
+        val matching = effectiveTranslations.filter { tr ->
+            tr.episodes.isEmpty() || tr.episodes.any { it.number == episodeNumber }
+        }
+        if (matching.isEmpty()) return null
+        val last = lastPlayback
+        if (last != null) {
+            matching.firstOrNull { it.source == last.source && it.translationId == last.translationId }
+                ?.let { return it }
+            matching.firstOrNull { it.source == last.source && it.title == last.translationTitle }
+                ?.let { return it }
+        }
+        return matching.sortedWith(
+            compareByDescending<FlatTranslation> { dubUsageRank(playbackUsage, dubMediaKey, it.title).first }
+                .thenByDescending { sourceUsageRank(playbackUsage, it.source).first }
+                .thenByDescending { it.episodes.size }
+        ).firstOrNull()
+    }
+
     fun resolveAndPlay(episode: AnimeEpisode, translation: FlatTranslation, source: AnimeSourceType) {
         isResolvingStream = true
         scope.launch {
@@ -910,7 +963,12 @@ fun AnimePlaybackSelectionScreen(
                                             onResumeSelected = { tr, ep -> resolveAndPlay(ep, tr, tr.source) },
                                             onEpisodeSelected = { ep ->
                                                 selectedEpisode = ep
-                                                if (currentStepIndex < playbackSequence.steps.lastIndex) {
+                                                val fastTranslation = if (fastEpisodeLaunch && currentStepIndex == 0) {
+                                                    bestTranslationForEpisode(ep.number)
+                                                } else null
+                                                if (fastTranslation != null) {
+                                                    resolveAndPlay(ep, fastTranslation, fastTranslation.source)
+                                                } else if (currentStepIndex < playbackSequence.steps.lastIndex) {
                                                     currentStepIndex++
                                                 } else {
                                                     val tr = selectedTranslation ?: return@SelectEpisodeStep
@@ -1002,6 +1060,7 @@ private fun SelectTranslationStep(
     hiddenSources: Set<String> = emptySet()
 ) {
     var filterMode by remember { mutableStateOf(FilterMode.VOICE) }
+    var sortMode by remember { mutableStateOf(PickerSortMode.DEFAULT) }
 
     // Свайп влево/вправо переключает вкладки Озвучка/Субтитры: горизонтальный drag копится
     // и на завершении жеста сравнивается с порогом — вертикальный скролл списка не мешает.
@@ -1029,6 +1088,7 @@ private fun SelectTranslationStep(
                     title = dubFamilyDisplay(key) ?: variants.first().title.trim(),
                     voiceMode = !(variants.first().type == "sub" || variants.first().type == "subtitles"),
                     episodeCount = variants.maxOf { it.episodes.size },
+                    latestEpisode = variants.flatMap { it.episodes }.maxOfOrNull { it.number } ?: 0,
                     // Лучшее качество по всем источникам озвучки — бейдж на строке озвучки.
                     qualityBadge = qualityBadgeLabel(
                         variants.flatMap { it.episodes }.maxByOrNull { qualityRank(it.maxQuality) }?.maxQuality
@@ -1047,6 +1107,29 @@ private fun SelectTranslationStep(
                     .thenByDescending { it.episodeCount }
                     .thenBy { it.title }
             )
+    }
+    val sortedDubGroups = remember(dubGroups, sortMode) {
+        when (sortMode) {
+            PickerSortMode.DEFAULT -> dubGroups
+            PickerSortMode.QUALITY -> dubGroups.sortedWith(
+                compareByDescending<DubGroup> { pickerQualityRank(it.qualityBadge) }
+                    .thenByDescending { it.episodeCount }
+            )
+            PickerSortMode.NEWEST -> dubGroups.sortedWith(
+                compareByDescending<DubGroup> { it.latestEpisode }
+                    .thenByDescending { it.episodeCount }
+                    .thenByDescending { pickerQualityRank(it.qualityBadge) }
+            )
+            PickerSortMode.OLDEST -> dubGroups.sortedWith(
+                compareBy<DubGroup> { it.latestEpisode }
+                    .thenBy { it.episodeCount }
+                    .thenBy { pickerQualityRank(it.qualityBadge) }
+            )
+            PickerSortMode.EPISODES -> dubGroups.sortedWith(
+                compareByDescending<DubGroup> { it.episodeCount }
+                    .thenByDescending { pickerQualityRank(it.qualityBadge) }
+            )
+        }
     }
 
     LazyColumn(
@@ -1119,6 +1202,20 @@ private fun SelectTranslationStep(
                 }
             }
         }
+        item {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                items(PickerSortMode.entries) { mode ->
+                    FilterChip(
+                        selected = sortMode == mode,
+                        onClick = { sortMode = mode },
+                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
 
         // Still-loading sources live only in the slim progress strip above (п. «Загрузка
         // источников… n/m»): rows on the dubs page are for failures needing a retry tap.
@@ -1133,7 +1230,7 @@ private fun SelectTranslationStep(
             }
         }
 
-        if (dubGroups.isEmpty()) {
+        if (sortedDubGroups.isEmpty()) {
             if (pendingSources.isEmpty()) {
                 item {
                     Box(
@@ -1152,10 +1249,10 @@ private fun SelectTranslationStep(
             }
         } else {
             items(
-                count = dubGroups.size,
-                key = { index -> "dub:${dubGroups[index].titleKey}" }
+                count = sortedDubGroups.size,
+                key = { index -> "dub:${sortedDubGroups[index].titleKey}" }
             ) { index ->
-                val dub = dubGroups[index]
+                val dub = sortedDubGroups[index]
                 val isSub = !dub.voiceMode
                 Surface(
                     onClick = { onDubSelected(dub) },
@@ -1283,6 +1380,7 @@ private fun SelectSourceStep(
 ) {
     // Варианты выбранной озвучки по источникам выводятся из актуального списка, поэтому источник,
     // догрузившийся после выбора озвучки, появляется здесь сам.
+    var sortMode by remember { mutableStateOf(PickerSortMode.DEFAULT) }
     val variants = remember(allTranslations, dub, selectedEpisode, playbackUsage) {
         allTranslations
             .filter { tr ->
@@ -1297,20 +1395,57 @@ private fun SelectSourceStep(
                     .thenByDescending { it.episodes.size }
             )
     }
+    val sortedVariants = remember(variants, sortMode) {
+        when (sortMode) {
+            PickerSortMode.DEFAULT -> variants
+            PickerSortMode.QUALITY -> variants.sortedWith(
+                compareByDescending<FlatTranslation> { qualityRank(it.qualityForEpisode(selectedEpisode)) }
+                    .thenByDescending { it.episodes.size }
+            )
+            PickerSortMode.NEWEST -> variants.sortedWith(
+                compareByDescending<FlatTranslation> { it.episodes.maxOfOrNull { ep -> ep.number } ?: 0 }
+                    .thenByDescending { it.episodes.size }
+                    .thenByDescending { qualityRank(it.qualityForEpisode(selectedEpisode)) }
+            )
+            PickerSortMode.OLDEST -> variants.sortedWith(
+                compareBy<FlatTranslation> { it.episodes.maxOfOrNull { ep -> ep.number } ?: 0 }
+                    .thenBy { it.episodes.size }
+                    .thenBy { qualityRank(it.qualityForEpisode(selectedEpisode)) }
+            )
+            PickerSortMode.EPISODES -> variants.sortedWith(
+                compareByDescending<FlatTranslation> { it.episodes.size }
+                    .thenByDescending { qualityRank(it.qualityForEpisode(selectedEpisode)) }
+            )
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
         item(key = "source-header") {
-            Text(
-                text = "Где смотреть «${dub.title}»:",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-            )
+            Column {
+                Text(
+                    text = "Где смотреть «${dub.title}»:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp)
+                ) {
+                    items(PickerSortMode.entries) { mode ->
+                        FilterChip(
+                            selected = sortMode == mode,
+                            onClick = { sortMode = mode },
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
         }
-        if (variants.isEmpty()) {
+        if (sortedVariants.isEmpty()) {
             item {
                 Box(
                     modifier = Modifier
@@ -1327,12 +1462,12 @@ private fun SelectSourceStep(
             }
         } else {
             items(
-                count = variants.size,
+                count = sortedVariants.size,
                 // translationId alone is not unique (the same dub studio can appear under several
                 // catalogue rows of one source), and Compose hard-crashes on duplicate keys.
-                key = { index -> "${variants[index].source.name}:${variants[index].translationId}:$index" }
+                key = { index -> "${sortedVariants[index].source.name}:${sortedVariants[index].translationId}:$index" }
             ) { index ->
-                val tr = variants[index]
+                val tr = sortedVariants[index]
                 Surface(
                     onClick = { onSourceSelected(tr) },
                     shape = RoundedCornerShape(16.dp),
@@ -1756,6 +1891,11 @@ private fun SelectEpisodeStep(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                } else {
+                                    // Keep the row height identical whether or not the source
+                                    // provides a real episode title; hiding a duplicate
+                                    // "Серия 1" must not shrink the button.
+                                    Spacer(modifier = Modifier.height(18.dp))
                                 }
                             }
                             // Кнопка скачивания серии (когда озвучка выбрана) либо пометка «скачано»

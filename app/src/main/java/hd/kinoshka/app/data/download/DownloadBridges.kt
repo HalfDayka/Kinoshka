@@ -224,6 +224,15 @@ object DownloadBridges {
      * отдаём исходный URL, а потолок всё равно едет в [MediaDownloader.MediaSource.qualityCap]
      * и давит HLS-вариант внутри мастера.
      */
+    /**
+     * Rezka/voidboost отдают качество как «…/1080.mp4:hls:manifest.m3u8»: это HLS-вариант
+     * поверх того же MP4. Скачивание HLS клало в офлайн только видеодорожку (у Rezka
+     * аудио вынесено в отдельную группу) — «Кубик в кубе» и другие озвучки играли без
+     * звука. Для загрузки берём прогрессивный MP4: аудио уже внутри файла.
+     */
+    internal fun directDownloadUrl(url: String): String =
+        url.substringBefore(":hls:manifest.m3u8").ifBlank { url }
+
     fun directCappedSource(
         request: MoviePlaybackRequest,
         url: String,
@@ -235,7 +244,12 @@ object DownloadBridges {
             ?: DdbbStreamResolver.cachedLadderFor(url)
         val key = ladder?.let { pickCappedQualityKey(it, preferredQuality) }
         val cappedUrl = key?.let { ladder!![it] } ?: url
-        return MediaDownloader.MediaSource(cappedUrl, headers, quality = key, qualityCap = preferredQuality)
+        return MediaDownloader.MediaSource(
+            directDownloadUrl(cappedUrl),
+            headers,
+            quality = key,
+            qualityCap = preferredQuality
+        )
     }
 
     /**

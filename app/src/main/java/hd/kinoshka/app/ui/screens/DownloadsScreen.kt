@@ -1,5 +1,6 @@
 package hd.kinoshka.app.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -57,9 +58,20 @@ import hd.kinoshka.app.data.download.OfflineEpisode
 import hd.kinoshka.app.data.download.downloadProgressText
 import hd.kinoshka.app.data.download.formatBytes
 import hd.kinoshka.app.data.download.progressPercent
+import hd.kinoshka.app.data.download.toPlayableUriString
 import hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+import hd.kinoshka.app.data.model.AnimeCatalogStore
+import hd.kinoshka.app.data.model.AnimeEpisode
+import hd.kinoshka.app.data.model.AnimeSourceType
+import hd.kinoshka.app.data.model.FlatTranslation
+import hd.kinoshka.app.data.model.KodikMovieCandidate
+import hd.kinoshka.app.data.model.MovieContentKind
+import hd.kinoshka.app.data.model.MovieEpisodeRef
+import hd.kinoshka.app.data.model.MoviePlaybackRequest
+import hd.kinoshka.app.data.model.MovieSeriesContextStore
+import hd.kinoshka.app.data.model.MovieSeriesPlaybackContext
+import hd.kinoshka.app.data.model.NativePlaybackMode
 import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
-import java.io.File
 
 /**
  * Офлайн-библиотека приложения: активные скачивания с прогрессом и скачанные серии
@@ -81,12 +93,8 @@ fun DownloadsScreen(
     var confirmCancelAll by remember { mutableStateOf(false) }
 
     fun play(entry: OfflineEpisode) {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            data = Uri.fromFile(File(entry.filePath))
-            setClass(context, app.marlboroadvance.mpvex.ui.player.PlayerActivity::class.java)
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra("title", "${entry.title} — ${entry.episodeLabel}")
-        }
+        val group = library.filter { it.itemKey == entry.itemKey }
+        val intent = buildOfflinePlaybackIntent(context, entry, group)
         runCatching { context.startActivity(intent) }
     }
 
@@ -405,6 +413,155 @@ fun DownloadsScreen(
             }
         )
     }
+}
+
+/**
+ * Интент запуска скачанной серии с полным офлайн-контекстом: список серий, озвучки,
+ * текущая серия и источник. Без этого PlayerActivity открывал файл как одиночное
+ * видео — не было ни переключения серий, ни галочек «просмотрено».
+ */
+private fun buildOfflinePlaybackIntent(
+    context: Context,
+    entry: OfflineEpisode,
+    group: List<OfflineEpisode>
+): Intent {
+    val playableUri = entry.toPlayableUriString()
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        data = Uri.parse(playableUri)
+        putExtra("uri", playableUri)
+        setClass(context, app.marlboroadvance.mpvex.ui.player.PlayerActivity::class.java)
+        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        putExtra("title", "${entry.title} — ${entry.episodeLabel}")
+        putExtra("anime_source_type", entry.source)
+        putExtra("anime_current_quality", "Auto")
+    }
+    val animeId = entry.itemKey.removePrefix("a").toIntOrNull()
+        ?.takeIf { entry.itemKey.startsWith("a") && it > 0 }
+    if (animeId != null) {
+        val translations = group
+            .groupBy { it.source to it.translationId }
+            .map { (key, eps) ->
+                val sorted = eps.sortedBy { it.episodeNumber }
+                FlatTranslation(
+                    source = runCatching { AnimeSourceType.valueOf(key.first) }
+                        .getOrElse { AnimeSourceType.KODIK },
+                    translationId = key.second,
+                    title = sorted.first().translationTitle.ifBlank { "Офлайн" },
+                    type = "voice",
+                    episodes = sorted.map { ep ->
+                        AnimeEpisode(
+                            number = ep.episodeNumber,
+                            title = ep.episodeLabel,
+                            link = ep.toPlayableUriString()
+                        )
+                    }
+                )
+            }
+        val episodes = group
+            .map { ep ->
+                AnimeEpisode(
+                    number = ep.episodeNumber,
+                    title = ep.episodeLabel,
+                    link = ep.toPlayableUriString()
+                )
+            }
+            .distinctBy { it.number }
+            .sortedBy { it.number }
+        val currentTranslation = translations.firstOrNull {
+            it.translationId == entry.translationId && it.source.name == entry.source
+        } ?: translations.firstOrNull()
+        val currentEpisodes = currentTranslation?.episodes?.takeIf { it.isNotEmpty() } ?: episodes
+        AnimeCatalogStore.put(animeId, 0, currentEpisodes, translations)
+        intent.putExtra("playback_mode", NativePlaybackMode.ANIME.name)
+        intent.putExtra("anime_shikimori_id", animeId)
+        intent.putExtra("movie_kinopoisk_id", 0)
+        intent.putExtra("anime_title", entry.title)
+        intent.putExtra("anime_current_episode", entry.episodeNumber)
+        intent.putExtra("anime_current_translation_id", entry.translationId)
+        intent.putExtra("anime_auto_url", playableUri)
+        return intent
+    }
+
+    val kinopoiskId = entry.itemKey.removePrefix("k").toIntOrNull()
+        ?.takeIf { entry.itemKey.startsWith("k") && it > 0 }
+        ?: return intent
+
+    // Один скачанный фильм (в т.ч. несколько озвучек одной серии) — одиночное видео
+    // с корректной отметкой просмотра. Сериал определяется упакованным сезоном
+    // (season*1000+episode) или разными номерами серий.
+    val looksLikeSeries = group.any { it.episodeNumber >= 1000 } ||
+        group.map { it.episodeNumber }.distinct().size > 1
+    if (!looksLikeSeries) {
+        intent.putExtra("playback_mode", NativePlaybackMode.QUALITY_ONLY_MOVIE.name)
+        intent.putExtra("movie_kinopoisk_id", kinopoiskId)
+        intent.putExtra("anime_title", entry.title)
+        return intent
+    }
+
+    // Сериал: собираем сезоны из упакованного номера (season*1000+episode).
+    fun positionOf(ep: OfflineEpisode): Pair<Int, Int> {
+        val n = ep.episodeNumber
+        return if (n >= 1000) (n / 1000).coerceAtLeast(1) to (n % 1000).coerceAtLeast(1)
+        else 1 to n.coerceAtLeast(1)
+    }
+
+    fun MovieEpisodeRef.toKey() = seasonNumber * 100_000 + episodeNumber
+    val groups = group.groupBy { it.source to it.translationId }
+    val candidates = groups.entries.mapIndexed { index, (key, eps) ->
+        val refs = eps.map { ep ->
+            val (s, e) = positionOf(ep)
+            MovieEpisodeRef(
+                seasonNumber = s,
+                episodeNumber = e,
+                title = ep.episodeLabel,
+                playerUrl = ep.toPlayableUriString()
+            )
+        }.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        KodikMovieCandidate(
+            sourceIndex = index,
+            kinopoiskId = kinopoiskId,
+            imdbId = null,
+            title = entry.title,
+            originalTitle = null,
+            year = null,
+            kind = MovieContentKind.SERIES,
+            translationId = key.second,
+            translationTitle = eps.first().translationTitle.ifBlank { key.first },
+            topLevelPlayerUrl = refs.firstOrNull()?.playerUrl,
+            episodes = refs
+        )
+    }
+    val currentPosition = positionOf(entry)
+    val allRefs = candidates.flatMap { it.episodes }
+        .distinctBy { it.toKey() }
+        .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+    val currentRef = allRefs.firstOrNull {
+        it.seasonNumber == currentPosition.first && it.episodeNumber == currentPosition.second
+    } ?: return intent
+    val request = MoviePlaybackRequest(
+        kinopoiskId = kinopoiskId,
+        imdbId = null,
+        titles = listOf(entry.title),
+        year = null,
+        kind = MovieContentKind.SERIES
+    )
+    val seriesContext = MovieSeriesPlaybackContext(
+        request = request,
+        candidates = candidates,
+        episodes = allRefs,
+        currentEpisode = currentRef,
+        kinopoiskId = kinopoiskId,
+        displayTitle = entry.title,
+        isDirectSource = true
+    )
+    MovieSeriesContextStore.put(seriesContext)
+    intent.putExtra("playback_mode", NativePlaybackMode.MOVIE_SERIES.name)
+    intent.putExtra("movie_series_kp_id", kinopoiskId)
+    intent.putExtra("movie_kinopoisk_id", kinopoiskId)
+    intent.putExtra("anime_title", entry.title)
+    intent.putExtra("anime_current_episode", currentRef.toKey())
+    intent.putExtra("anime_auto_url", playableUri)
+    return intent
 }
 
 /**

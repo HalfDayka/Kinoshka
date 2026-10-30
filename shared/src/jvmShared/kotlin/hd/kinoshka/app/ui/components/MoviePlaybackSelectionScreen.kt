@@ -218,6 +218,19 @@ private fun seasonEpisodeKey(season: Int, number: Int): Pair<Int, Int> = season 
 
 private enum class MovieStep { EPISODE, DUB, SOURCE }
 
+/** Сортировка списка озвучек/источников в кино-пикере. */
+private enum class MovieSortMode(val label: String) {
+    DEFAULT("По умолчанию"),
+    QUALITY("По качеству"),
+    NEWEST("Новые"),
+    OLDEST("Старые"),
+    EPISODES("Больше серий")
+}
+
+private fun qualityRankLabel(label: String?): Int =
+    label?.removeSuffix("p")?.substringBefore(' ')?.toIntOrNull() ?: -1
+
+
 private fun steps(index: Int, showEpisodes: Boolean): MovieStep {
     val order = if (showEpisodes) listOf(MovieStep.EPISODE, MovieStep.DUB, MovieStep.SOURCE)
     else listOf(MovieStep.DUB, MovieStep.SOURCE)
@@ -1618,19 +1631,54 @@ private fun MovieDubStep(
     /** ТВ-пульт: стартовый фокус шага (первая озвучка). */
     initialFocusRequester: FocusRequester? = null
 ) {
+    var sortMode by remember { mutableStateOf(MovieSortMode.DEFAULT) }
+    val sortedDubs = remember(dubs, sortMode) {
+        when (sortMode) {
+            MovieSortMode.DEFAULT -> dubs
+            MovieSortMode.QUALITY -> dubs.sortedWith(
+                compareByDescending<MovieDubGroup> { qualityRankLabel(it.qualityBadge) }
+                    .thenByDescending { it.hasQuality }
+                    .thenByDescending { it.episodeCount }
+            )
+            MovieSortMode.NEWEST -> dubs.sortedWith(
+                compareByDescending<MovieDubGroup> { it.episodeCount }.thenByDescending { qualityRankLabel(it.qualityBadge) }
+            )
+            MovieSortMode.OLDEST -> dubs.sortedWith(
+                compareBy<MovieDubGroup> { it.episodeCount }.thenBy { qualityRankLabel(it.qualityBadge) }
+            )
+            MovieSortMode.EPISODES -> dubs.sortedWith(
+                compareByDescending<MovieDubGroup> { it.episodeCount }
+                    .thenByDescending { qualityRankLabel(it.qualityBadge) }
+            )
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
         item {
-            Text(
-                "Выберите вариант озвучки:" + (selectedEpisodeKey?.let { " (С${it.first} Е${it.second})" } ?: ""),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-            )
+            Column {
+                Text(
+                    "Выберите вариант озвучки:" + (selectedEpisodeKey?.let { " (С${it.first} Е${it.second})" } ?: ""),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp)
+                ) {
+                    items(MovieSortMode.entries) { mode ->
+                        FilterChip(
+                            selected = sortMode == mode,
+                            onClick = { sortMode = mode },
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
         }
-        if (dubs.isEmpty()) {
+        if (sortedDubs.isEmpty()) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text(
@@ -1641,8 +1689,8 @@ private fun MovieDubStep(
                 }
             }
         } else {
-            items(dubs.size, key = { index -> dubs[index].key }) { index ->
-                val dub = dubs[index]
+            items(sortedDubs.size, key = { index -> sortedDubs[index].key }) { index ->
+                val dub = sortedDubs[index]
                 val downloaded = downloadedCountFor(dub)
                 Surface(
                     onClick = { onDubSelected(dub) },
@@ -1719,19 +1767,59 @@ private fun MovieSourceStep(
     /** ТВ-пульт: стартовый фокус шага (первый источник). */
     initialFocusRequester: FocusRequester? = null
 ) {
+    var sortMode by remember { mutableStateOf(MovieSortMode.DEFAULT) }
+    fun optionQuality(opt: MoviePickerOption): Int =
+        opt.episodes.flatMap { it.ladder.keys }.maxOfOrNull { qualityRankLabel(it) } ?: -1
+    fun optionEpisodeKey(opt: MoviePickerOption): Int =
+        opt.episodes.maxOfOrNull { it.season * 100_000 + it.number } ?: 0
+    val sortedOptions = remember(options, sortMode) {
+        when (sortMode) {
+            MovieSortMode.DEFAULT -> options
+            MovieSortMode.QUALITY -> options.sortedWith(
+                compareByDescending<MoviePickerOption> { optionQuality(it) }
+                    .thenByDescending { it.episodes.size }
+            )
+            MovieSortMode.NEWEST -> options.sortedWith(
+                compareByDescending<MoviePickerOption> { optionEpisodeKey(it) }
+                    .thenByDescending { optionQuality(it) }
+            )
+            MovieSortMode.OLDEST -> options.sortedWith(
+                compareBy<MoviePickerOption> { optionEpisodeKey(it) }
+                    .thenByDescending { optionQuality(it) }
+            )
+            MovieSortMode.EPISODES -> options.sortedWith(
+                compareByDescending<MoviePickerOption> { it.episodes.size }
+                    .thenByDescending { optionQuality(it) }
+            )
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
         item {
-            Text(
-                "Выберите источник:",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-            )
+            Column {
+                Text(
+                    "Выберите источник:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp)
+                ) {
+                    items(MovieSortMode.entries) { mode ->
+                        FilterChip(
+                            selected = sortMode == mode,
+                            onClick = { sortMode = mode },
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
         }
-        if (options.isEmpty()) {
+        if (sortedOptions.isEmpty()) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text(
@@ -1742,8 +1830,8 @@ private fun MovieSourceStep(
                 }
             }
         } else {
-            items(options.size, key = { index -> options[index].sourceId + "|" + options[index].translationId }) { index ->
-                val opt = options[index]
+            items(sortedOptions.size, key = { index -> sortedOptions[index].sourceId + "|" + sortedOptions[index].translationId }) { index ->
+                val opt = sortedOptions[index]
                 val info = PlaybackSources.info(opt.sourceId)
                 val ep = selectedEpisodeKey?.let { key ->
                     opt.episodes.firstOrNull { seasonEpisodeKey(it.season, it.number) == key }

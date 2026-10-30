@@ -2728,7 +2728,7 @@ private fun ProfileRutrackerLoginDialog(
         val executor = ContextCompat.getMainExecutor(context)
         val raw = StreamProxyConfig.proxyUrl?.trim().takeUnless { it.isNullOrEmpty() }
         if (raw == null) {
-            wv.loadUrl(PROFILE_RUTRACKER_LOGIN_URL)
+            wv.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
             return@LaunchedEffect
         }
         val parsed = StreamProxyConfig.parseProxy(raw)
@@ -2736,12 +2736,12 @@ private fun ProfileRutrackerLoginDialog(
         if (parsed?.type() != Proxy.Type.HTTP || addr == null) {
             proxyNote = "SOCKS-прокси WebView не поддерживает — страница может не открыться. " +
                 "Задайте HTTP-прокси или включите VPN"
-            wv.loadUrl(PROFILE_RUTRACKER_LOGIN_URL)
+            wv.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
             return@LaunchedEffect
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             proxyNote = "Этот WebView не поддерживает прокси — включите системный VPN"
-            wv.loadUrl(PROFILE_RUTRACKER_LOGIN_URL)
+            wv.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
             return@LaunchedEffect
         }
         val authNote = if ('@' in raw) " (логин/пароль прокси WebView не использует)" else ""
@@ -2753,10 +2753,10 @@ private fun ProfileRutrackerLoginDialog(
             .build()
         runCatching {
             ProxyController.getInstance().setProxyOverride(config, executor) {
-                webViewRef?.loadUrl(PROFILE_RUTRACKER_LOGIN_URL)
+                webViewRef?.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
             }
         }.onFailure {
-            wv.loadUrl(PROFILE_RUTRACKER_LOGIN_URL)
+            wv.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
         }
     }
     DisposableEffect(context) {
@@ -2917,7 +2917,6 @@ private fun ProfileRutrackerLoginDialog(
     }
 }
 
-private const val PROFILE_RUTRACKER_LOGIN_URL = "https://rutracker.org/forum/login.php"
 
 /** Хосты, которые WebView-вход гонит через прокси (reverse-bypass: только они). */
 private val PROFILE_RUTRACKER_PROXY_HOSTS = listOf(

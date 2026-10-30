@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Speed
@@ -92,6 +93,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import hd.kinoshka.app.data.local.AppThemeMode
 import hd.kinoshka.app.data.local.FilmTileSize
+import hd.kinoshka.app.data.source.RutrackerResolver
 import kotlinx.coroutines.launch
 
 /**
@@ -108,6 +110,8 @@ fun SettingsScreen(
     selectedDiscoverTileSize: FilmTileSize,
     selectedLibraryTileSize: FilmTileSize,
     selectedShowFpsCounter: Boolean,
+    fastEpisodeLaunch: Boolean = false,
+    onFastEpisodeLaunchChanged: ((Boolean) -> Unit)? = null,
     onThemeModeSelected: (AppThemeMode) -> Unit,
     onHideRussianChanged: (Boolean) -> Unit,
     onShowFpsCounterChanged: (Boolean) -> Unit,
@@ -138,10 +142,14 @@ fun SettingsScreen(
     onCheckProxy: (suspend (String) -> Pair<Boolean, String>)? = null,
     // Страница прокси в стиле Telegram («Настройки прокси» + «Прокси-сервер»).
     // Если задан — строка открывает страницу, окно-диалог больше не используется.
-    onOpenProxy: (() -> Unit)? = null
+    onOpenProxy: (() -> Unit)? = null,
+    // Зеркало Rutracker: null — авто, иначе один из RutrackerResolver.MIRRORS.
+    rutrackerMirror: String? = null,
+    onRutrackerMirrorChanged: ((String?) -> Unit)? = null
 ) {
     var showThemePicker by remember { mutableStateOf(false) }
     var showProxyDialog by remember { mutableStateOf(false) }
+    var showMirrorPicker by remember { mutableStateOf(false) }
 
     // Шапка-пилюля парит поверх контента без подложки: список уходит под неё,
     // обрезка видна только за самой пилюлей, глухих полос нет.
@@ -198,7 +206,7 @@ fun SettingsScreen(
             }
         }
         // Плеер всегда mpvEx (выбора больше нет): секция видна, пока есть хоть одна строка.
-        if (onOpenPlayerSettings != null || onOpenSources != null) {
+        if (onOpenPlayerSettings != null || onOpenSources != null || onFastEpisodeLaunchChanged != null) {
             item {
                 KinoSettingsSectionHeader("Плеер")
             }
@@ -221,31 +229,56 @@ fun SettingsScreen(
                             onClick = onOpenSources
                         )
                     }
+                    if (onFastEpisodeLaunchChanged != null) {
+                        if (onOpenPlayerSettings != null || onOpenSources != null) KinoSettingsDivider()
+                        KinoSettingsRow(
+                            title = "Быстрый запуск серий (экспериментально)",
+                            summary = "Тап по серии сразу играет её с любимой озвучкой и источником",
+                            icon = Icons.Outlined.Speed,
+                            trailing = {
+                                Switch(
+                                    checked = fastEpisodeLaunch,
+                                    onCheckedChange = onFastEpisodeLaunchChanged
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }
         // Сеть: прокси для трекеров и других блокируемых провайдером хостов.
         // onProxyUrlChanged == null — секция скрыта (desktop).
         // onOpenProxy задан — строка ведёт на страницу в стиле Telegram, окно не показываем.
-        if (onProxyUrlChanged != null || onOpenProxy != null) {
+        if (onProxyUrlChanged != null || onOpenProxy != null || onRutrackerMirrorChanged != null) {
             item {
                 KinoSettingsSectionHeader("Сеть")
             }
             item {
                 KinoSettingsCard {
-                    KinoSettingsRow(
-                        title = "Прокси",
-                        summary = if (proxyUrl.isBlank()) {
-                            "Выключен — включить, если Rutracker недоступен"
-                        } else {
-                            "Включён: ${proxyShortLabel(proxyUrl)}"
-                        },
-                        icon = Icons.Outlined.VpnKey,
-                        onClick = {
-                            if (onOpenProxy != null) onOpenProxy()
-                            else showProxyDialog = true
-                        }
-                    )
+                    if (onProxyUrlChanged != null || onOpenProxy != null) {
+                        KinoSettingsRow(
+                            title = "Прокси",
+                            summary = if (proxyUrl.isBlank()) {
+                                "Выключен — включить, если Rutracker недоступен"
+                            } else {
+                                "Включён: ${proxyShortLabel(proxyUrl)}"
+                            },
+                            icon = Icons.Outlined.VpnKey,
+                            onClick = {
+                                if (onOpenProxy != null) onOpenProxy()
+                                else showProxyDialog = true
+                            }
+                        )
+                    }
+                    if (onRutrackerMirrorChanged != null) {
+                        if (onProxyUrlChanged != null || onOpenProxy != null) KinoSettingsDivider()
+                        KinoSettingsRow(
+                            title = "Зеркало Rutracker",
+                            summary = rutrackerMirrorLabel(rutrackerMirror),
+                            icon = Icons.Outlined.Public,
+                            onClick = { showMirrorPicker = true }
+                        )
+                    }
                 }
             }
         }
@@ -323,6 +356,16 @@ fun SettingsScreen(
             onCheck = onCheckProxy
         )
     }
+    if (showMirrorPicker && onRutrackerMirrorChanged != null) {
+        RutrackerMirrorDialog(
+            selected = rutrackerMirror,
+            onSelect = { value ->
+                onRutrackerMirrorChanged(value)
+                showMirrorPicker = false
+            },
+            onDismiss = { showMirrorPicker = false }
+        )
+    }
 
 }
 
@@ -331,6 +374,57 @@ private fun proxyShortLabel(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return ""
     return trimmed.substringAfter("://", trimmed).substringAfterLast('@').substringBefore('/')
+}
+
+private fun rutrackerMirrorLabel(value: String?): String = when (value) {
+    null -> "Авто (последнее рабочее зеркало)"
+    "https://rutracker.org" -> "rutracker.org"
+    "https://rutracker.net" -> "rutracker.net"
+    "https://rutracker.nl" -> "rutracker.nl"
+    else -> value
+}
+
+@Composable
+private fun RutrackerMirrorDialog(
+    selected: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf<String?>(null) + RutrackerResolver.MIRRORS
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Зеркало Rutracker") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Если rutracker.org зависает при загрузке, выберите .net. " +
+                        "Вход и поиск раздач пойдут через выбранное зеркало.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(androidx.compose.ui.Modifier.height(8.dp))
+                options.forEach { value ->
+                    Row(
+                        modifier = androidx.compose.ui.Modifier
+                            .fillMaxWidth()
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                            .clickable { onSelect(value) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = selected == value, onClick = { onSelect(value) })
+                        Text(
+                            text = rutrackerMirrorLabel(value),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        }
+    )
 }
 
 @Composable
@@ -1001,8 +1095,10 @@ fun settingsSearchEntries(
     }
     add(SettingsSearchEntry("Скрывать российские фильмы", "Фильтр обзора и библиотеки", "скрыть российские русские фильтр", "settings"))
     add(SettingsSearchEntry("Источники", "Включение и проверка Kodik, Turbo, VideoCDN", "источники kodik turbo videocdn collaps voidboost alloha veoveo hdrezka shikimori aniliberty anilib anistar smarthard хентай фильмы сериалы мультфильмы аниме проверка вкл выкл", "sources"))
+    add(SettingsSearchEntry("Быстрый запуск серий", "Экспериментально: тап по серии сразу играет", "быстрый запуск серии серия экспериментально пикер запуск сразу play", "settings"))
     if (hasProxySettings) {
         add(SettingsSearchEntry("Прокси", "Доступ к Rutracker и Rutor при блокировке", "прокси proxy socks впн vpn блокировка рутрекер рутор rutracker rutor обход недоступен сеть", "proxy"))
+        add(SettingsSearchEntry("Зеркало Rutracker", "org/net/nl — если .org зависает", "зеркало rutracker org net nl домен зеркало rutracker.org rutracker.net", "settings"))
     }
     if (showDebugSettings) {
         add(SettingsSearchEntry("Показывать FPS", "Счётчик кадров (только debug)", "fps кадры счётчик отладка debug", "settings"))

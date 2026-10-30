@@ -56,6 +56,18 @@ class DownloadQualityCapTest {
     }
 
     @Test
+    fun `rezka hls pseudo suffix becomes progressive mp4 for download`() {
+        assertEquals(
+            "https://s1/x/1080.mp4",
+            DownloadBridges.directDownloadUrl("https://s1/x/1080.mp4:hls:manifest.m3u8")
+        )
+        assertEquals(
+            "https://s1/x/720.mp4",
+            DownloadBridges.directDownloadUrl("https://s1/x/720.mp4")
+        )
+    }
+
+    @Test
     fun `key variant mirrors url variant`() {
         assertEquals("1080p", pickCappedQualityKey(ladder, null))
         assertEquals("720p", pickCappedQualityKey(ladder, "720p"))

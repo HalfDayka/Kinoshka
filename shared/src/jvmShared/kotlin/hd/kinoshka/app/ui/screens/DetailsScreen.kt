@@ -100,20 +100,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.lerp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.Job
@@ -254,6 +248,8 @@ import hd.kinoshka.app.ui.platform.rememberKinoPlatformActions
 fun DetailsScreen(
     filmId: Int,
     state: DetailsUiState,
+    // Статусы библиотеки для хронологии: просмотренные части отмечаются галочкой.
+    chronologyStatuses: Map<Int, UserFilmStatus> = emptyMap(),
     load: (Int) -> Unit,
     onWatch: (FilmDetails) -> Unit,
     onSaveUserProfile: (
@@ -797,6 +793,7 @@ fun DetailsScreen(
                             scrollState = scrollState,
                             state = state,
                             isInteractive = isInteractive,
+                            chronologyStatuses = chronologyStatuses,
                             onWatch = animeWatchAction,
                             onOpenUrl = onOpenUrl,
                             onOpenEditor = { showProfileEditor = true },
@@ -1977,22 +1974,6 @@ private fun ActionPanel(
         null -> Icons.Default.Add
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "watch_glow")
-    val glowProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "glow"
-    )
-
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val tertiaryColor = MaterialTheme.colorScheme.tertiary
-    val animatedWatchColor = lerp(primaryColor, tertiaryColor, glowProgress)
-    val leftGradientColor = MaterialTheme.colorScheme.surfaceContainerHigh
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2004,7 +1985,7 @@ private fun ActionPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Add to List button with smooth right-gradient transition
+            // Add to List button: статичная подложка без анимации цвета.
             Surface(
                 modifier = Modifier
                     .weight(1f)
@@ -2012,19 +1993,11 @@ private fun ActionPanel(
                     .clip(RoundedCornerShape(14.dp))
                     .clickable(enabled = enabled, onClick = onOpenEditor),
                 shape = RoundedCornerShape(14.dp),
-                color = Color.Transparent
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    leftGradientColor,
-                                    animatedWatchColor.copy(alpha = 0.45f)
-                                )
-                            )
-                        )
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
@@ -2064,14 +2037,14 @@ private fun ActionPanel(
                 }
             }
 
-            // Animated Watch Button
+            // Watch Button
             Surface(
                 modifier = Modifier
                     .height(44.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .clickable(enabled = enabled, onClick = onWatch),
                 shape = RoundedCornerShape(14.dp),
-                color = animatedWatchColor
+                color = MaterialTheme.colorScheme.primary
             ) {
                 Row(
                     modifier = Modifier
@@ -3703,6 +3676,7 @@ private fun AnimeDetailsLayout(
     scrollState: LazyListState,
     state: DetailsUiState,
     isInteractive: Boolean,
+    chronologyStatuses: Map<Int, UserFilmStatus> = emptyMap(),
     onWatch: (FilmDetails) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenEditor: () -> Unit,
@@ -4008,6 +3982,7 @@ private fun AnimeDetailsLayout(
             chronology = if (state.fullChronology.isNotEmpty()) state.fullChronology else state.relations,
             franchiseResponse = state.franchiseResponse,
             animeDetails = state.animeDetails,
+            statuses = chronologyStatuses,
             onDismiss = { showChronologySheet = false },
             onOpenFilm = onOpenFilm
         )
@@ -4278,6 +4253,7 @@ private fun AnimeChronologySheet(
     chronology: List<FilmLinkItem>,
     franchiseResponse: hd.kinoshka.app.data.model.ShikimoriFranchiseResponse?,
     animeDetails: hd.kinoshka.app.data.model.ShikimoriAnimeDetails?,
+    statuses: Map<Int, UserFilmStatus> = emptyMap(),
     onDismiss: () -> Unit,
     onOpenFilm: (Int) -> Unit
 ) {
@@ -4362,6 +4338,8 @@ private fun AnimeChronologySheet(
                 ) {
                     itemsIndexed(fullTimeline) { index, item ->
                         val isCurrent = item.id == currentItem?.kinopoiskId
+                        val status = statuses[item.id]
+                        val isWatched = status == UserFilmStatus.COMPLETED
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -4419,6 +4397,15 @@ private fun AnimeChronologySheet(
                                             color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                }
+                                if (isWatched) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Просмотрено",
+                                        tint = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }
@@ -4604,7 +4591,8 @@ private fun FranchiseGraphView(
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             KinoshkaAsyncImage(
-                                model = node.imageUrl ?: "https://smarthard.net/static/animes/${node.id}.jpeg",
+                                model = node.imageUrl?.takeUnless { it.contains("missing", ignoreCase = true) }
+                                    ?: "https://smarthard.net/static/animes/${node.id}.jpeg",
                                 contentDescription = node.name,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()

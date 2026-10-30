@@ -421,7 +421,7 @@ private fun RutrackerLoginDialog(
         val executor = ContextCompat.getMainExecutor(context)
         val raw = StreamProxyConfig.proxyUrl?.trim().takeUnless { it.isNullOrEmpty() }
         if (raw == null) {
-            wv.loadUrl(RUTRACKER_LOGIN_URL)
+            wv.loadUrl(RutrackerResolver.loginBaseUrl() + "/forum/login.php")
             return@LaunchedEffect
         }
         val parsed = StreamProxyConfig.parseProxy(raw)
@@ -429,12 +429,12 @@ private fun RutrackerLoginDialog(
         if (parsed?.type() != Proxy.Type.HTTP || addr == null) {
             proxyNote = "SOCKS-прокси WebView не поддерживает — страница может не открыться. " +
                 "Задайте HTTP-прокси или включите VPN"
-            wv.loadUrl(RUTRACKER_LOGIN_URL)
+            wv.loadUrl(RutrackerResolver.loginBaseUrl() + "/forum/login.php")
             return@LaunchedEffect
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             proxyNote = "Этот WebView не поддерживает прокси — включите системный VPN"
-            wv.loadUrl(RUTRACKER_LOGIN_URL)
+            wv.loadUrl(RutrackerResolver.loginBaseUrl() + "/forum/login.php")
             return@LaunchedEffect
         }
         val authNote = if ('@' in raw) " (логин/пароль прокси WebView не использует)" else ""
@@ -446,10 +446,10 @@ private fun RutrackerLoginDialog(
             .build()
         runCatching {
             ProxyController.getInstance().setProxyOverride(config, executor) {
-                webViewRef?.loadUrl(RUTRACKER_LOGIN_URL)
+                webViewRef?.loadUrl(RutrackerResolver.loginBaseUrl() + "/forum/login.php")
             }
         }.onFailure {
-            wv.loadUrl(RUTRACKER_LOGIN_URL)
+            wv.loadUrl(RutrackerResolver.loginBaseUrl() + "/forum/login.php")
         }
     }
     DisposableEffect(context) {
@@ -614,7 +614,6 @@ private fun RutrackerLoginDialog(
     }
 }
 
-private const val RUTRACKER_LOGIN_URL = "https://rutracker.org/forum/login.php"
 
 /** Хосты, которые WebView-вход гонит через прокси (reverse-bypass: только они). */
 private val RUTRACKER_PROXY_HOSTS = listOf(

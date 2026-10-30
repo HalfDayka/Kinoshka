@@ -2012,9 +2012,20 @@ object AnimeStreamResolver {
 
         val expected = normalizeAnimeTitleForMatch(animeTitle)
         if (expected.isBlank()) return emptyList()
+        val expectedSeasonKind = TitleMatching.parseSeasonKind(expected)
 
         return results.filter { item ->
+            // Row belongs to another known Shikimori entry: never use it as a title fallback.
+            // Kodik often has no row for a special/sequel, and the first season then matched
+            // by bare title containment — Nukitashi Specials played S1, Cyberpunk S2 played S1.
             val material = item.optJSONObject("material_data")
+            val rowShikimoriId = sequenceOf(
+                item.optString("shikimori_id"),
+                material?.optString("shikimori_id")
+            ).mapNotNull { it?.toIntOrNull()?.takeIf { id -> id > 0 } }.firstOrNull()
+            if (shikimoriId > 0 && rowShikimoriId != null && rowShikimoriId != shikimoriId) {
+                return@filter false
+            }
             sequenceOf(
                 item.optString("title"),
                 item.optString("title_orig"),
@@ -2023,7 +2034,15 @@ object AnimeStreamResolver {
                 material?.optString("title_en")
             ).any { candidate ->
                 val normalized = normalizeAnimeTitleForMatch(candidate.orEmpty())
-                normalized.isNotBlank() && (normalized == expected || normalized.startsWith("$expected ") || expected.startsWith("$normalized "))
+                if (normalized.isBlank()) return@any false
+                val candidateSeasonKind = TitleMatching.parseSeasonKind(normalized)
+                (normalized == expected || normalized.startsWith("$expected ") || expected.startsWith("$normalized ")) &&
+                    !TitleMatching.seasonKindConflict(
+                        relSeason = expectedSeasonKind.season,
+                        relKind = expectedSeasonKind.kind,
+                        candSeason = candidateSeasonKind.season,
+                        candKind = candidateSeasonKind.kind
+                    )
             }
         }
     }
@@ -2238,6 +2257,16 @@ object AnimeStreamResolver {
         }
         val nExpected = normalize(expected)
         val nActual = normalize(actual)
+        if (nExpected.isEmpty() || nActual.isEmpty()) return false
+        val expectedSeasonKind = TitleMatching.parseSeasonKind(nExpected)
+        val actualSeasonKind = TitleMatching.parseSeasonKind(nActual)
+        if (TitleMatching.seasonKindConflict(
+                relSeason = expectedSeasonKind.season,
+                relKind = expectedSeasonKind.kind,
+                candSeason = actualSeasonKind.season,
+                candKind = actualSeasonKind.kind
+            )
+        ) return false
         return nExpected == nActual ||
             nExpected.contains(nActual) ||
             nActual.contains(nExpected)
@@ -2640,13 +2669,13 @@ object AnimeStreamResolver {
         if (shikimoriId > 0) {
             titles.firstOrNull { aniLibShikiId(it) == shikimoriId }?.let { return it }
         }
-        // Fuzzy fallback by name, then first (the search is fuzzy and may not contain the title).
+        // Fuzzy fallback by name. Never take an arbitrary first row: for sequels/specials the
+        // search returns the base season first, and that is exactly how S2/specials used to
+        // play S1 episodes.
         return titles.firstOrNull { t ->
             titlesMatch(expectedTitle, t.optString("rus_name")) ||
                 titlesMatch(expectedTitle, t.optString("eng_name")) ||
                 titlesMatch(expectedTitle, t.optString("name"))
-        } ?: titles.firstOrNull().also {
-            KLog.d(TAG, "[AniLib] pickAniLibTitle: no shiki/title match, taking first result id=${it?.optInt("id")}")
         }
     }
 

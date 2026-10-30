@@ -1239,6 +1239,11 @@ fun KinoApp() {
                             DetailsScreen(
                                 filmId = id,
                                 state = vm.detailsState,
+                                chronologyStatuses = remember(vm.uiState.library) {
+                                    vm.uiState.library.mapNotNull { item ->
+                                        item.status?.let { item.kinopoiskId to it }
+                                    }.toMap()
+                                },
                                 load = vm::loadDetails,
                                 onWatch = vm::onWatch,
                                 onSaveUserProfile = vm::saveUserProfile,
@@ -1417,6 +1422,9 @@ fun KinoApp() {
                                 var proxySummary by remember {
                                     mutableStateOf(proxySummaryText(loadProxyStore(settingsContext)))
                                 }
+                                var rutrackerMirror by remember {
+                                    mutableStateOf(RutrackerResolver.preferredMirror())
+                                }
                                 // Обновляем подпись при возврате со страниц прокси.
                                 LaunchedEffect(Unit) {
                                     proxySummary = proxySummaryText(loadProxyStore(settingsContext))
@@ -1428,6 +1436,8 @@ fun KinoApp() {
                                     selectedDiscoverTileSize = vm.uiState.discoverTileSize,
                                     selectedLibraryTileSize = vm.uiState.libraryTileSize,
                                     selectedShowFpsCounter = vm.uiState.showFpsCounter,
+                                    fastEpisodeLaunch = vm.uiState.fastEpisodeLaunch,
+                                    onFastEpisodeLaunchChanged = vm::setFastEpisodeLaunch,
                                     onThemeModeSelected = vm::setThemeMode,
                                     onHideRussianChanged = vm::setHideRussianContent,
                                     onShowFpsCounterChanged = vm::setShowFpsCounter,
@@ -1469,6 +1479,11 @@ fun KinoApp() {
                                         check.ok to check.message
                                     },
                                     onOpenProxy = { navController.navigate("proxy") },
+                                    rutrackerMirror = rutrackerMirror,
+                                    onRutrackerMirrorChanged = { value ->
+                                        rutrackerMirror = value
+                                        RutrackerResolver.setMirror(value)
+                                    },
                                     // Те же глифы, что в пилюле (книги/компас), а не material.
                                     overviewIconContent = {
                                         NavGlyph(

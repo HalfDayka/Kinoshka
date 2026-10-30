@@ -502,6 +502,8 @@ private fun CastRemoteScreen(
     fun currentTranslations(): List<FlatTranslation> =
         if (filmMode) filmTrs
         else source?.let { catalog[it] }.orEmpty()
+            // Плеер не должен предлагать озвучку, у которой нет текущей серии.
+            .filter { tr -> tr.episodes.isEmpty() || tr.episodes.any { it.number == episode } }
 
     fun currentEpisodes(): List<AnimeEpisode> =
         if (filmMode) filmEpisodes

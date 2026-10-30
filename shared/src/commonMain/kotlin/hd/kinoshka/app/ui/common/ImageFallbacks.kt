@@ -9,6 +9,12 @@ fun buildImageUrlFallbacks(rawUrl: String?): List<String> {
     val urls = mutableListOf<String>()
     urls.add(str)
 
+    // Shikimori's franchise endpoint uses this placeholder for not-yet-uploaded covers.
+    // The digits in "missing_x96" are not an anime id — never derive a fallback from it.
+    if (str.contains("missing_", ignoreCase = true) || str.contains("/assets/globals/", ignoreCase = true)) {
+        return urls
+    }
+
     val idRegex = Regex("""(?:animes/|animes/original/|animes/preview/|animes/x96/|animes/x48/|animes/|/static/animes/)?(\d+)(?:\.jpeg|\.jpg|\?|/|$)""")
     val match = idRegex.find(str)
     val animeId = match?.groupValues?.get(1)?.toIntOrNull()

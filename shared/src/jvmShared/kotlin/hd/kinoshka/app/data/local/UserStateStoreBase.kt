@@ -53,6 +53,7 @@ data class UserPreferences(
     val discoverTileSize: FilmTileSize? = null,
     val libraryTileSize: FilmTileSize? = null,
     val showFpsCounter: Boolean = false,
+    val fastEpisodeLaunch: Boolean = false,
     val contentType: hd.kinoshka.app.ui.screens.ContentType = hd.kinoshka.app.ui.screens.ContentType.FILMS,
     val playerMode: PlayerMode = PlayerMode.MPVEX,
     // Состояние библиотеки и фильтров: раньше в облако не ездили вовсе.
@@ -710,6 +711,17 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         prefs.putBoolean(showFpsCounterKey, enabled).apply()
     }
 
+    // ---- Экспериментальный быстрый запуск серий (пикер аниме): тап по серии сразу
+    // играет её с любимой/последней озвучкой, минуя шаги выбора озвучки и источника.
+    private val fastEpisodeLaunchKey = "fast_episode_launch"
+
+    fun isFastEpisodeLaunchEnabled(): Boolean =
+        prefs.getBoolean(fastEpisodeLaunchKey, false)
+
+    fun setFastEpisodeLaunchEnabled(enabled: Boolean) {
+        prefs.putBoolean(fastEpisodeLaunchKey, enabled).apply()
+    }
+
     // ---- Источники видео: выключатель раздельно по разделам (экран «Источники»).
     // Ключ записи — либо голый id («ANISTAR» = выключен везде, в т.ч. старые
     // записи), либо «КАТЕГОРИЯ:ID» («ADULT:ANISTAR» = выключен только в 18+).
@@ -982,6 +994,7 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
             discoverTileSize = getDiscoverTileSize(),
             libraryTileSize = getLibraryTileSize(),
             showFpsCounter = isFpsCounterEnabled(),
+            fastEpisodeLaunch = isFastEpisodeLaunchEnabled(),
             contentType = getSavedContentType(),
             playerMode = getPlayerMode(),
             librarySortType = getLibrarySortType(),
@@ -1003,6 +1016,7 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         setDiscoverTileSize(preferences.discoverTileSize ?: fallbackTileSize)
         setLibraryTileSize(preferences.libraryTileSize ?: fallbackTileSize)
         setFpsCounterEnabled(preferences.showFpsCounter)
+        setFastEpisodeLaunchEnabled(preferences.fastEpisodeLaunch)
         setLibrarySortType(runCatching { preferences.librarySortType }.getOrDefault(LibrarySortType.LAST_VIEWED))
         setLibrarySortReversed(preferences.librarySortReversed)
         setLibraryGroupType(runCatching { preferences.libraryGroupType }.getOrDefault(LibraryGroupType.NONE))
