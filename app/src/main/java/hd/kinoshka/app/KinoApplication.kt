@@ -100,6 +100,10 @@ class KinoApplication : Application(), ImageLoaderFactory {
         hd.kinoshka.app.data.source.RutrackerResolver.attachPrefs(
             hd.kinoshka.app.data.local.KinoPrefs.from(this)
         )
+        // HDRezka: user-selected mirror (or auto fallback across the known list).
+        hd.kinoshka.app.data.source.HdrezkaApi.attachPrefs(
+            hd.kinoshka.app.data.local.KinoPrefs.from(this)
+        )
 
         // Авточистка временных файлов по лимитам из «Память и хранилище» (фоном, no-op при выкл. тумблере).
         appScope.launch {

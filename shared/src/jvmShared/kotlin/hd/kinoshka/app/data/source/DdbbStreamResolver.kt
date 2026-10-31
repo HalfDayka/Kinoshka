@@ -366,18 +366,22 @@ object DdbbStreamResolver {
         val sourceName = type.replaceFirstChar { it.uppercase() }
         val collaps = runCatching { WebmasterStreamSources.parseCollapsMakePlayer(html) }.getOrNull()
         val tracks = collaps?.seasons.orEmpty().flatMap { season ->
-            season.episodes.map { ep ->
+            season.episodes.flatMap { ep ->
                 // The HLS master is the streaming URL. The `download` proxy is a progressive
                 // MP4 but is capped (4 downloads/IP/day), so it must not be used for playback.
                 val playable = ep.hls
-                hd.kinoshka.app.data.model.DdbbEpisodeTrack(
-                    dubId = "collaps",
-                    dubTitle = ep.audioNames.firstOrNull()?.takeIf { it.isNotEmpty() } ?: sourceName,
-                    seasonNumber = season.number,
-                    episodeNumber = ep.number,
-                    title = ep.title,
-                    playerUrl = playable
-                )
+                val names = ep.audioNames.ifEmpty { listOf(sourceName) }
+                names.mapIndexed { index, name ->
+                    hd.kinoshka.app.data.model.DdbbEpisodeTrack(
+                        dubId = "collaps:$index",
+                        dubTitle = name,
+                        seasonNumber = season.number,
+                        episodeNumber = ep.number,
+                        title = ep.title,
+                        playerUrl = playable,
+                        audioTrackIndex = index.takeIf { ep.audioNames.isNotEmpty() }
+                    )
+                }
             }
         }
         val ladders = LinkedHashMap<String, Map<String, String>>()
@@ -996,7 +1000,17 @@ object DdbbStreamResolver {
     fun extractFromEmbed(html: String, embedUrl: String): Pair<Map<String, String>, Map<String, String>>? {
         COLLAPS_HLS_REGEX.find(html)?.let { match ->
             val hls = match.groupValues[1].trim()
-            if (hls.startsWith("http")) return emptyMap<String, String>() to mapOf("Auto" to hls)
+            if (hls.startsWith("http")) {
+                // The CDN rejects (410) audio sub-playlists without the embed origin as
+                // Referer, even though the master URL itself opens fine.
+                val origin = runCatching { java.net.URI(embedUrl) }.getOrNull()
+                    ?.let { "${it.scheme}://${it.host}/" }
+                    ?: "https://ddbb.lol/"
+                return mapOf(
+                    "Referer" to origin,
+                    "User-Agent" to USER_AGENT
+                ) to mapOf("Auto" to hls)
+            }
         }
 
         TURBO_BLOB_REGEX.find(html)?.let { match ->

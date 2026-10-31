@@ -60,7 +60,7 @@ class DdbbStreamResolverTest {
             </script></body></html>
         """.trimIndent()
         val (headers, qualities) = DdbbStreamResolver.extractFromEmbed(html, "https://api.ortified.ws/embed/movie/165")!!
-        assertTrue(headers.isEmpty())
+        assertEquals("https://api.ortified.ws/", headers["Referer"])
         assertEquals("https://cdn.interkh.com/video/master.m3u8?sig=abc&exp=1", qualities["Auto"])
     }
 
@@ -75,7 +75,7 @@ class DdbbStreamResolverTest {
             </script></body></html>
         """.trimIndent()
         val (headers, qualities) = DdbbStreamResolver.extractFromEmbed(html, "https://api.ortified.ws/embed/movie/255")!!
-        assertTrue(headers.isEmpty())
+        assertEquals("https://api.ortified.ws/", headers["Referer"])
         assertEquals("https://cdn.interkh.com/video/master.m3u8?sig=abc", qualities["Auto"])
     }
 
@@ -257,6 +257,19 @@ class DdbbStreamResolverTest {
         )!!
         assertEquals("https://c/e1.m3u8", parse.tracks.first().playerUrl)
         assertEquals("https://c/e1.m3u8", parse.url)
+    }
+
+    @Test
+    fun `collaps multiple audio names become separate dubs with audio index`() {
+        val html = "makePlayer({title:\"Шоу\",playlist:{seasons:[{season:1,episodes:[" +
+            "{episode:1,hls:\"https://c/e1.m3u8\",audio:{names:[\"Кубик в кубе\",\"LostFilm\",\"Eng.Original\"]}}]}]}});"
+        val parse = DdbbStreamResolver.collapsEmbedParse(
+            "collaps", emptyMap(), mapOf("Auto" to "https://c/e1.m3u8"), html
+        )!!
+        assertEquals(3, parse.tracks.size)
+        assertEquals(listOf("Кубик в кубе", "LostFilm", "Eng.Original"), parse.tracks.map { it.dubTitle })
+        assertEquals(listOf(0, 1, 2), parse.tracks.map { it.audioTrackIndex })
+        assertTrue(parse.tracks.all { it.playerUrl == "https://c/e1.m3u8" })
     }
 
     @Test

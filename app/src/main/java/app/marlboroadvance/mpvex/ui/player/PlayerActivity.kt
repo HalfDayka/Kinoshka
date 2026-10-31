@@ -285,6 +285,9 @@ class PlayerActivity :
   private val playbackStateSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var wasPlayingBeforePause = false // Track if video was playing before pause
   private var pendingSeekPosition: Double? = null // Track position to seek back to after quality change
+  // Collaps exposes several audio renditions inside one HLS master; the chosen dub carries
+  // its zero-based index and we apply it once mpv has built the track list.
+  private var pendingAudioTrackIndex: Int? = null
   private var currentAnimeSourceType: AnimeSourceType = AnimeSourceType.KODIK
   private var currentAnimeStream: AnimeMediaStream? = null
   private var movieSeriesContext: MovieSeriesPlaybackContext? = null
@@ -2648,7 +2651,8 @@ class PlayerActivity :
             if (picked != null) {
               val (stream, trId) = picked
               val updatedContext = activeContext.copy(
-                currentEpisode = selected.copy(playerUrl = stream.url)
+                currentEpisode = selected.copy(playerUrl = stream.url),
+                audioTrackIndex = stream.audioTrackIndex ?: activeContext.audioTrackIndex
               )
               movieSeriesContext = updatedContext
               currentAnimeStream = stream
@@ -2737,8 +2741,10 @@ class PlayerActivity :
             if (launchGen != nativeLaunchGeneration || isFinishing || isDestroyed) return@withContext
             if (picked != null) {
               val (stream, _) = picked
+              val updatedContext = activeContext.copy(audioTrackIndex = stream.audioTrackIndex)
+              movieSeriesContext = updatedContext
               currentAnimeStream = stream
-              applyMovieSeriesStream(stream, activeContext, UserStateStore(this@PlayerActivity).getPreferredQuality(), trId)
+              applyMovieSeriesStream(stream, updatedContext, UserStateStore(this@PlayerActivity).getPreferredQuality(), trId)
             } else {
               finishStreamLoadIndicator()
               Toast.makeText(this@PlayerActivity, "Озвучка недоступна для этой серии", Toast.LENGTH_SHORT).show()
@@ -2838,11 +2844,18 @@ class PlayerActivity :
       // Per-url headers: a merged direct catalog carries dubs from several providers whose
       // urls need different headers (turbo requires its embed's Referer, VideoCDN none).
       val headers = DdbbStreamResolver.directHeaders(context.kinopoiskId, url).ifEmpty { context.directHeaders }
+      // Collaps rows are per-audio-rendition dubs ("collaps:0", "collaps:1", …); carry the
+      // index so mpv selects the matching audio track, not always the first one.
+      val audioIndex = dub.translationId
+        ?.takeIf { it.startsWith("collaps:") }
+        ?.substringAfterLast(':')
+        ?.toIntOrNull()
       val stream = AnimeMediaStream(
         url = url,
         qualities = qualities,
         headers = headers,
         quality = qualities.entries.firstOrNull { it.value == url }?.key ?: "Auto",
+        audioTrackIndex = audioIndex
       )
       return stream to dub.translationId!!
     }
@@ -3061,6 +3074,7 @@ class PlayerActivity :
     // качества после запуска сериала молча игнорировалось (поле было null до первого
     // переключения озвучки/серии), а авто-спуск рунга вообще не работал.
     currentAnimeStream = stream
+    pendingAudioTrackIndex = context.audioTrackIndex ?: stream.audioTrackIndex
     updateAutoRungHint(stream.qualities, url)
     mpvLoadFile(url, "replace")
   }
@@ -3081,6 +3095,7 @@ class PlayerActivity :
 
     currentAnimeSourceType = sourceType
     currentAnimeStream = stream
+    pendingAudioTrackIndex = stream.audioTrackIndex
     // Watchdog и no-op guard'ы качества читают currentPlayingUrl: без записи первый выбор
     // конкретного качества после загрузки серии сравнивался с null/устаревшим url и
     // бесшовно переоткрывал тот же рунг (жалоба: Auto играет 720 — выбор 720 перезапускал видео).
@@ -3153,6 +3168,15 @@ class PlayerActivity :
    * совпадал и каждое переключение по таймауту откатывалось на полную перезагрузку.
    */
   private class MpvTrackSnapshot(val type: String, val id: Int, val filename: String?, val selected: Boolean)
+
+  /** Selects the Nth audio track of the current file; false while track-list is still empty. */
+  private fun selectAudioTrackByIndex(index: Int): Boolean {
+    val ids = mpvTracks("audio").map { it.id }
+    val id = ids.getOrNull(index) ?: return false
+    MPVLib.setPropertyInt("aid", id)
+    Log.i(TAG, "Selected audio rendition #$index (track id=$id)")
+    return true
+  }
 
   private fun mpvTracks(type: String? = null): List<MpvTrackSnapshot> {
     val count = runCatching { MPVLib.getPropertyInt("track-list/count") }.getOrNull() ?: return emptyList()
@@ -4236,6 +4260,23 @@ class PlayerActivity :
     }
 
     viewModel.unpause()
+
+    // Collaps HLS: one master carries several audio renditions (Кубик в кубе, LostFilm, …).
+    // The dub row carries its index; apply it once mpv has populated track-list.
+    pendingAudioTrackIndex?.let { wanted ->
+      Log.i(TAG, "Waiting for audio rendition #$wanted")
+      lifecycleScope.launch {
+        repeat(10) {
+          kotlinx.coroutines.delay(400)
+          if (selectAudioTrackByIndex(wanted)) {
+            pendingAudioTrackIndex = null
+            return@launch
+          }
+        }
+        Log.w(TAG, "Audio rendition #$wanted was not found in track-list")
+        pendingAudioTrackIndex = null
+      }
+    }
 
     // Restore the saved position. Setting time-pos directly on a freshly loaded HLS stream
     // (before segments are buffered) forces a seek that reads as a visible "skip a few seconds".

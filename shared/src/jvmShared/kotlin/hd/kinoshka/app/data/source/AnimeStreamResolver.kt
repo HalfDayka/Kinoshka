@@ -2027,9 +2027,14 @@ object AnimeStreamResolver {
 
         val expected = normalizeAnimeTitleForMatch(animeTitle)
         if (expected.isBlank()) return emptyList()
+        // Kodik keeps TV specials in season 0 of the BASE row, while the separate Shikimori
+        // special entry has no Kodik id of its own. Allow that base row only when it really
+        // carries season 0, and then keep just season 0 — otherwise Nukitashi Specials either
+        // disappeared or played the 11-episode TV season.
+        val wantsSpecials = TitleMatching.parseSeasonKindRaw(animeTitle).kind == "special"
         val expectedSeasonKind = TitleMatching.parseSeasonKind(expected)
 
-        return results.filter { item ->
+        return results.mapNotNull { item ->
             // Row belongs to another known Shikimori entry: never use it as a title fallback.
             // Kodik often has no row for a special/sequel, and the first season then matched
             // by bare title containment — Nukitashi Specials played S1, Cyberpunk S2 played S1.
@@ -2038,10 +2043,13 @@ object AnimeStreamResolver {
                 item.optString("shikimori_id"),
                 material?.optString("shikimori_id")
             ).mapNotNull { it?.toIntOrNull()?.takeIf { id -> id > 0 } }.firstOrNull()
-            if (shikimoriId > 0 && rowShikimoriId != null && rowShikimoriId != shikimoriId) {
-                return@filter false
+            val hasSpecialsSeason = wantsSpecials && item.hasKodikSeasonZero()
+            if (shikimoriId > 0 && rowShikimoriId != null && rowShikimoriId != shikimoriId &&
+                !hasSpecialsSeason
+            ) {
+                return@mapNotNull null
             }
-            sequenceOf(
+            val titleMatches = sequenceOf(
                 item.optString("title"),
                 item.optString("title_orig"),
                 material?.optString("title"),
@@ -2051,15 +2059,40 @@ object AnimeStreamResolver {
                 val normalized = normalizeAnimeTitleForMatch(candidate.orEmpty())
                 if (normalized.isBlank()) return@any false
                 val candidateSeasonKind = TitleMatching.parseSeasonKind(normalized)
-                (normalized == expected || normalized.startsWith("$expected ") || expected.startsWith("$normalized ")) &&
-                    !TitleMatching.seasonKindConflict(
+                val matches =
+                    normalized == expected || normalized.startsWith("$expected ") ||
+                        expected.startsWith("$normalized ")
+                matches && (
+                    hasSpecialsSeason || !TitleMatching.seasonKindConflict(
                         relSeason = expectedSeasonKind.season,
                         relKind = expectedSeasonKind.kind,
                         candSeason = candidateSeasonKind.season,
                         candKind = candidateSeasonKind.kind
                     )
+                    )
+            }
+            when {
+                !titleMatches -> null
+                hasSpecialsSeason -> item.withOnlyKodikSeasonZero()
+                else -> item
             }
         }
+    }
+
+    private fun JSONObject.hasKodikSeasonZero(): Boolean {
+        val zero = optJSONObject("seasons")?.optJSONObject("0") ?: return false
+        return (zero.optJSONObject("episodes")?.length() ?: 0) > 0
+    }
+
+    /** A copy of a Kodik base row with only its season-0 episode map. */
+    private fun JSONObject.withOnlyKodikSeasonZero(): JSONObject {
+        val copy = JSONObject()
+        keys().forEach { key -> copy.put(key, get(key)) }
+        val zero = optJSONObject("seasons")?.optJSONObject("0") ?: return copy
+        copy.put("seasons", JSONObject().put("0", zero))
+        copy.remove("episodes")
+        copy.remove("specials")
+        return copy
     }
 
     /**

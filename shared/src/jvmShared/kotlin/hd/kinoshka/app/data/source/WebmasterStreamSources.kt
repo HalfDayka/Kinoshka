@@ -475,14 +475,18 @@ object WebmasterStreamSources {
                     // HLS is the streaming URL; the `download` MP4 proxy is rate-limited per IP.
                     val playable = ep.hls
                     ladders.putIfAbsent(playable, mapOf("Auto" to playable))
-                    tracks += DdbbEpisodeTrack(
-                        dubId = "collaps",
-                        dubTitle = ep.audioNames.firstOrNull()?.takeIf(String::isNotEmpty) ?: "Collaps",
-                        seasonNumber = season.number,
-                        episodeNumber = ep.number,
-                        title = ep.title,
-                        playerUrl = playable
-                    )
+                    val names = ep.audioNames.ifEmpty { listOf("Collaps") }
+                    names.forEachIndexed { index, name ->
+                        tracks += DdbbEpisodeTrack(
+                            dubId = "collaps:$index",
+                            dubTitle = name,
+                            seasonNumber = season.number,
+                            episodeNumber = ep.number,
+                            title = ep.title,
+                            playerUrl = playable,
+                            audioTrackIndex = index.takeIf { ep.audioNames.isNotEmpty() }
+                        )
+                    }
                 }
             }
             val movieUrl = parse.movieHls ?: parse.movieMp4

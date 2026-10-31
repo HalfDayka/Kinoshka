@@ -27,7 +27,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -93,6 +96,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import hd.kinoshka.app.data.local.AppThemeMode
 import hd.kinoshka.app.data.local.FilmTileSize
+import hd.kinoshka.app.data.source.HdrezkaApi
 import hd.kinoshka.app.data.source.RutrackerResolver
 import kotlinx.coroutines.launch
 
@@ -145,11 +149,16 @@ fun SettingsScreen(
     onOpenProxy: (() -> Unit)? = null,
     // Зеркало Rutracker: null — авто, иначе один из RutrackerResolver.MIRRORS.
     rutrackerMirror: String? = null,
-    onRutrackerMirrorChanged: ((String?) -> Unit)? = null
+    onRutrackerMirrorChanged: ((String?) -> Unit)? = null,
+    // Зеркало HDRezka: null — авто, иначе известное или своё зеркало.
+    hdrezkaMirror: String? = null,
+    onHdrezkaMirrorChanged: ((String?) -> Unit)? = null
 ) {
     var showThemePicker by remember { mutableStateOf(false) }
     var showProxyDialog by remember { mutableStateOf(false) }
     var showMirrorPicker by remember { mutableStateOf(false) }
+    var showHdrezkaMirrorPicker by remember { mutableStateOf(false) }
+    var showHdrezkaCustomMirror by remember { mutableStateOf(false) }
 
     // Шапка-пилюля парит поверх контента без подложки: список уходит под неё,
     // обрезка видна только за самой пилюлей, глухих полос нет.
@@ -249,7 +258,9 @@ fun SettingsScreen(
         // Сеть: прокси для трекеров и других блокируемых провайдером хостов.
         // onProxyUrlChanged == null — секция скрыта (desktop).
         // onOpenProxy задан — строка ведёт на страницу в стиле Telegram, окно не показываем.
-        if (onProxyUrlChanged != null || onOpenProxy != null || onRutrackerMirrorChanged != null) {
+        if (onProxyUrlChanged != null || onOpenProxy != null ||
+            onRutrackerMirrorChanged != null || onHdrezkaMirrorChanged != null
+        ) {
             item {
                 KinoSettingsSectionHeader("Сеть")
             }
@@ -277,6 +288,17 @@ fun SettingsScreen(
                             summary = rutrackerMirrorLabel(rutrackerMirror),
                             icon = Icons.Outlined.Public,
                             onClick = { showMirrorPicker = true }
+                        )
+                    }
+                    if (onHdrezkaMirrorChanged != null) {
+                        if (onProxyUrlChanged != null || onOpenProxy != null ||
+                            onRutrackerMirrorChanged != null
+                        ) KinoSettingsDivider()
+                        KinoSettingsRow(
+                            title = "Зеркало HDRezka",
+                            summary = hdrezkaMirrorLabel(hdrezkaMirror),
+                            icon = Icons.Outlined.Public,
+                            onClick = { showHdrezkaMirrorPicker = true }
                         )
                     }
                 }
@@ -366,7 +388,30 @@ fun SettingsScreen(
             onDismiss = { showMirrorPicker = false }
         )
     }
-
+    if (showHdrezkaMirrorPicker && onHdrezkaMirrorChanged != null) {
+        HdrezkaMirrorDialog(
+            selected = hdrezkaMirror,
+            onSelect = { value ->
+                onHdrezkaMirrorChanged(value)
+                showHdrezkaMirrorPicker = false
+            },
+            onCustom = {
+                showHdrezkaMirrorPicker = false
+                showHdrezkaCustomMirror = true
+            },
+            onDismiss = { showHdrezkaMirrorPicker = false }
+        )
+    }
+    if (showHdrezkaCustomMirror && onHdrezkaMirrorChanged != null) {
+        CustomMirrorDialog(
+            initial = hdrezkaMirror.orEmpty(),
+            onSave = { value ->
+                onHdrezkaMirrorChanged(value)
+                showHdrezkaCustomMirror = false
+            },
+            onDismiss = { showHdrezkaCustomMirror = false }
+        )
+    }
 }
 
 /** Короткая подпись прокси без кредов: `http://user:pass@host:port` → `host:port`. */
@@ -423,6 +468,113 @@ private fun RutrackerMirrorDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Закрыть") }
+        }
+    )
+}
+
+private fun hdrezkaMirrorLabel(value: String?): String =
+    if (value == null) "Авто (перебор зеркал)"
+    else value.removePrefix("https://").removePrefix("http://").trimEnd('/')
+
+@Composable
+private fun HdrezkaMirrorDialog(
+    selected: String?,
+    onSelect: (String?) -> Unit,
+    onCustom: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf<String?>(null) + HdrezkaApi.MIRRORS
+    val customSelected = selected != null && selected !in HdrezkaApi.MIRRORS
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Зеркало HDRezka") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Авто перебирает зеркала по порядку. Если ни одно не отвечает, " +
+                        "выберите рабочее или добавьте своё.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(androidx.compose.ui.Modifier.height(6.dp))
+                options.forEach { value ->
+                    Row(
+                        modifier = androidx.compose.ui.Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(value) }
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = selected == value, onClick = { onSelect(value) })
+                        Text(
+                            text = hdrezkaMirrorLabel(value),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                Row(
+                    modifier = androidx.compose.ui.Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onCustom)
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(selected = customSelected, onClick = onCustom)
+                    Text(
+                        text = if (customSelected) "Своё: ${hdrezkaMirrorLabel(selected)}"
+                        else "Своё зеркало…",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть") }
+        }
+    )
+}
+
+@Composable
+private fun CustomMirrorDialog(
+    initial: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draft by remember { mutableStateOf(initial) }
+    val valid = draft.trim().startsWith("http://") || draft.trim().startsWith("https://")
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Своё зеркало HDRezka") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Вставьте адрес зеркала, например https://hdrezka.ag",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    label = { Text("https://…") }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(draft.trim().trimEnd('/')) },
+                enabled = valid
+            ) { Text("Сохранить") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
         }
     )
 }

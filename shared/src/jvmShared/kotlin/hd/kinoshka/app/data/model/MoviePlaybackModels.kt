@@ -73,7 +73,9 @@ data class DdbbEpisodeTrack(
     /** Episode name from the t1 label ("S05E07 - …"), null when the entry carries none. */
     val title: String? = null,
     /** Best-quality direct CDN url of this dub/episode. */
-    val playerUrl: String
+    val playerUrl: String,
+    /** Zero-based audio rendition index inside a multi-audio HLS master (Collaps). */
+    val audioTrackIndex: Int? = null
 )
 
 @Serializable
@@ -91,7 +93,9 @@ data class MovieSeriesPlaybackContext(
      * DdbbStreamResolver so the intent extra stays small.
      */
     val isDirectSource: Boolean = false,
-    val directHeaders: Map<String, String> = emptyMap()
+    val directHeaders: Map<String, String> = emptyMap(),
+    /** Audio rendition selected by the dub (Collaps HLS with several audio tracks). */
+    val audioTrackIndex: Int? = null
 )
 
 /**

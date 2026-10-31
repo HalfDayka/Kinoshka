@@ -1,5 +1,6 @@
 package hd.kinoshka.app.data.source
 
+import hd.kinoshka.app.data.local.KinoPrefs
 import hd.kinoshka.app.data.model.DdbbEpisodeTrack
 import hd.kinoshka.app.data.model.MovieContentKind
 import hd.kinoshka.app.data.model.MoviePlaybackRequest
@@ -35,7 +36,55 @@ import kotlin.math.abs
 object HdrezkaApi {
     private const val TAG = "HdrezkaApi"
 
-    private val BASES = listOf("https://rezka.ag")
+    /**
+     * Known HDRezka mirrors. The registry changes constantly, so the list is only a starting
+     * point: `preferredMirror` (saved by the user) is tried first, and a custom URL is accepted.
+     */
+    val MIRRORS = listOf(
+        "https://rezka.ag",
+        "https://hdrezka.ag",
+        "https://rezka.fi",
+        "https://hdrezka.me",
+        "https://rezka.me",
+        "https://hdrezka.website",
+        "https://hdrezka.pl",
+        "https://hdrezka.ru"
+    )
+
+    private const val PREFS_MIRROR = "hdrezka_mirror"
+
+    @Volatile private var prefs: KinoPrefs? = null
+    @Volatile private var selectedMirror: String? = null
+
+    /** Restores the user's mirror selection once per process. */
+    fun attachPrefs(prefs: KinoPrefs) {
+        this.prefs = prefs
+        selectedMirror = prefs.getString(PREFS_MIRROR, null)
+            ?.trim()
+            ?.trimEnd('/')
+            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    }
+
+    /** Selected mirror or null for automatic fallback across [MIRRORS]. */
+    fun preferredMirror(): String? = selectedMirror
+
+    /** Persists a mirror. Any valid http(s) URL is accepted as a custom mirror. */
+    fun setMirror(mirror: String?) {
+        val normalized = mirror
+            ?.trim()
+            ?.trimEnd('/')
+            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        selectedMirror = normalized
+        if (normalized == null) prefs?.remove(PREFS_MIRROR)?.apply()
+        else prefs?.putString(PREFS_MIRROR, normalized)?.apply()
+        KLog.i(TAG, "mirror set to ${normalized ?: "auto"}")
+    }
+
+    private fun basesToTry(): List<String> {
+        val selected = selectedMirror
+        return if (selected == null) MIRRORS
+        else listOf(selected) + MIRRORS.filter { it != selected }
+    }
 
     /** Озвучек фильма резолвится не больше: дальше — лишние POST без пользы для старта. */
     private const val MAX_VOICES = 12
@@ -77,8 +126,8 @@ object HdrezkaApi {
             .proxySelector(StreamProxySelector())
             .proxyAuthenticator(StreamProxyConfig.okHttpProxyAuthenticator())
             .cookieJar(cookieJar)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
             .build()
     }
 
@@ -124,7 +173,7 @@ object HdrezkaApi {
             val titles = request.titles.map { KodikMovieParser.normalizeTitle(it) }
                 .filter { it.isNotBlank() }.distinct().take(3)
             if (titles.isEmpty()) return@withContext null
-            for (base in BASES) {
+            for (base in basesToTry()) {
                 // Названия ищем параллельно: последовательные 3×(поиск+таймауты)
                 // на мёртвой сети давали минуту только на этот шаг.
                 val searched: List<Pair<String, List<SearchHit>?>> = coroutineScope {
@@ -163,7 +212,7 @@ object HdrezkaApi {
 
     /** Поиск тайтлов по названию (первая страница выдачи). Public for health check. */
     suspend fun searchTitles(query: String): List<SearchHit> = withContext(Dispatchers.IO) {
-        for (base in BASES) {
+        for (base in basesToTry()) {
             val hits = search(base, query)
             if (!hits.isNullOrEmpty()) return@withContext hits
         }
@@ -587,7 +636,7 @@ object HdrezkaApi {
             val solved = solveAnubisNonce(challenge.randomData, challenge.difficulty)
                 ?: return@withContext null
             val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1)
-            val base = BASES.firstOrNull { pageUrl.startsWith(it) } ?: return@withContext null
+            val base = basesToTry().firstOrNull { pageUrl.startsWith(it) } ?: return@withContext null
             val passUrl = anubisPassUrl(
                 base, challenge.basePrefix, challenge.id,
                 solved.second, solved.first, pageUrl, elapsed

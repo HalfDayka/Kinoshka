@@ -184,7 +184,8 @@ private data class MoviePickerEpisode(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val ladder: Map<String, String> = emptyMap(),
-    val isKodik: Boolean = false
+    val isKodik: Boolean = false,
+    val audioTrackIndex: Int? = null
 )
 
 /** Один даб одного источника: набор серий (сериал) или одна строка фильма. */
@@ -1115,7 +1116,8 @@ private fun optionsFromParse(
                     MoviePickerEpisode(
                         season = it.seasonNumber, number = it.episodeNumber,
                         title = it.title, url = it.playerUrl,
-                        headers = headersFor(it.playerUrl), ladder = ladderFor(it.playerUrl)
+                        headers = headersFor(it.playerUrl), ladder = ladderFor(it.playerUrl),
+                        audioTrackIndex = it.audioTrackIndex
                     )
                 }
             )
@@ -1244,12 +1246,14 @@ private suspend fun resolveMoviePick(
             url = ladder[bestKey] ?: targetUrl,
             qualities = ladder,
             headers = headers,
-            quality = bestKey
+            quality = bestKey,
+            audioTrackIndex = pickedEp?.audioTrackIndex
         )
         if (isSeries) {
             val context = buildDirectSeriesContext(
                 request, displayTitle, directParses, season, number, profile,
-                pickedDubId = option.translationId
+                pickedDubId = option.translationId,
+                pickedAudioTrackIndex = pickedEp?.audioTrackIndex
             ) ?: return null
             if (kpId > 0) hd.kinoshka.app.data.model.MovieSeriesContextStore.put(context)
             MoviePickerResult(
@@ -1364,7 +1368,8 @@ private fun buildDirectSeriesContext(
     season: Int,
     number: Int,
     profile: UserFilmProfile?,
-    pickedDubId: String? = null
+    pickedDubId: String? = null,
+    pickedAudioTrackIndex: Int? = null
 ): MovieSeriesPlaybackContext? {
     val candidates = directSeriesCandidates(parses, displayTitle, request)
     if (candidates.isEmpty()) return null
@@ -1401,7 +1406,8 @@ private fun buildDirectSeriesContext(
         kinopoiskId = kpId,
         displayTitle = displayTitle,
         isDirectSource = true,
-        directHeaders = merged.headers
+        directHeaders = merged.headers,
+        audioTrackIndex = pickedAudioTrackIndex
     )
 }
 

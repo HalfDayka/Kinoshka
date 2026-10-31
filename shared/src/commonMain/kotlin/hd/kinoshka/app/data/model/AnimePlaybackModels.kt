@@ -143,7 +143,9 @@ data class AnimeMediaStream(
     val qualities: Map<String, String> = emptyMap(),
     val headers: Map<String, String> = emptyMap(),
     val quality: String = "Auto",
-    val title: String = ""
+    val title: String = "",
+    /** Zero-based audio rendition index to select after the file loads (Collaps HLS). */
+    val audioTrackIndex: Int? = null
 )
 
 /** Отрезок опенинга/эндинга в секундах (тайминги AniLiberty). */

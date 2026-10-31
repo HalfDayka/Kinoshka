@@ -83,6 +83,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import hd.kinoshka.app.data.api.ApiClient
+import hd.kinoshka.app.data.source.HdrezkaApi
 import hd.kinoshka.app.data.source.RutrackerResolver
 import hd.kinoshka.app.data.source.StreamProxyConfig
 import hd.kinoshka.app.data.local.AppThemeMode
@@ -1446,6 +1447,9 @@ fun KinoApp() {
                                 var rutrackerMirror by remember {
                                     mutableStateOf(RutrackerResolver.preferredMirror())
                                 }
+                                var hdrezkaMirror by remember {
+                                    mutableStateOf(HdrezkaApi.preferredMirror())
+                                }
                                 // Обновляем подпись при возврате со страниц прокси.
                                 LaunchedEffect(Unit) {
                                     proxySummary = proxySummaryText(loadProxyStore(settingsContext))
@@ -1504,6 +1508,11 @@ fun KinoApp() {
                                     onRutrackerMirrorChanged = { value ->
                                         rutrackerMirror = value
                                         RutrackerResolver.setMirror(value)
+                                    },
+                                    hdrezkaMirror = hdrezkaMirror,
+                                    onHdrezkaMirrorChanged = { value ->
+                                        hdrezkaMirror = value
+                                        HdrezkaApi.setMirror(value)
                                     },
                                     // Те же глифы, что в пилюле (книги/компас), а не material.
                                     overviewIconContent = {
