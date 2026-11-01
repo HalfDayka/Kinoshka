@@ -53,6 +53,18 @@ class AnixartVideoResolverTest {
     }
 
     @Test
+    fun `libria iframe player is not treated as a media url`() {
+        assertTrue(
+            AnixartVideoResolver.isHtmlEmbedPage(
+                "https://anixart.libria.fun/public/iframe.php?id=9161&ep=1&d=2026110112&s=x&ip=1.2.3.4"
+            )
+        )
+        assertTrue(AnixartVideoResolver.isHtmlEmbedPage("https://example.org/iframe.php?id=1"))
+        assertFalse(AnixartVideoResolver.isHtmlEmbedPage("https://cdn.example.org/video/master.m3u8"))
+        assertFalse(AnixartVideoResolver.isHtmlEmbedPage("https://kodikplayer.com/seria/1/abc/720p"))
+    }
+
+    @Test
     fun `kodik hosts resolve last`() {
         val sources = listOf(
             AnixartVideoResolver.VideoSource(7, "Kodik"),

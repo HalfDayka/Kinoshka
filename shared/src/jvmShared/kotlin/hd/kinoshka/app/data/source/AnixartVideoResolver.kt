@@ -519,6 +519,12 @@ object AnixartVideoResolver {
         val isKodik = host.contains("kodikplayer.com") || host.contains("kodik.info") ||
             host.contains("aniqit.com") || host.contains("anixis.com") || host.contains("aniqart.com")
         val isSibnet = host.contains("sibnet.ru")
+        // Anixart marks Libria's iframe.php as iframe=false, so trusting that flag alone
+        // passed an HTML player page straight to mpv. mpv then tried to parse HTML (503/404
+        // from libria.fun) and the whole title failed even though the same dub also has a
+        // working Kodik host. Treat this page as an embed, so a failed sniff falls through
+        // to the next source instead of becoming a playable URL.
+        val isHtmlPage = iframe || isHtmlEmbedPage(url)
 
         if (isKodik) {
             // Подпись Anixart (?d &s &ip) Kodik-механике мешает — чистим до path,
@@ -536,7 +542,7 @@ object AnixartVideoResolver {
             )
         }
 
-        if (!iframe && isDirectFile(url)) {
+        if (!isHtmlPage && isDirectFile(url)) {
             return AnimeMediaStream(url = url, qualities = mapOf("Auto" to url))
         }
 
@@ -557,12 +563,19 @@ object AnixartVideoResolver {
 
         // Сырая ссылка без iframe-флага — честно отдаём как есть (плеер/WebView
         // разберётся); iframe-страницы без прямого видео не играем нативом.
-        if (!iframe && !isSibnet) {
+        if (!isHtmlPage && !isSibnet) {
             KLog.w(TAG, "unresolved direct-ish url, passing through: $host")
             return AnimeMediaStream(url = url, qualities = mapOf("Auto" to url))
         }
         KLog.w(TAG, "unplayable embed without direct video: $host iframe=$iframe")
         return null
+    }
+
+    /** HTML-плеер Libria (iframe.php) — не медиафайл, mpv его не откроет. */
+    fun isHtmlEmbedPage(url: String): Boolean {
+        val host = runCatching { java.net.URI(url).host.lowercase() }.getOrDefault("")
+        return host.contains("libria.fun") ||
+            url.contains("/iframe.php", ignoreCase = true)
     }
 
     private fun isDirectFile(url: String): Boolean =
