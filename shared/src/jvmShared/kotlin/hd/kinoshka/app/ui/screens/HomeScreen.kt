@@ -209,6 +209,8 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import hd.kinoshka.app.data.local.AppThemeMode
 import hd.kinoshka.app.data.local.FilmTileSize
 import hd.kinoshka.app.data.local.LibraryGroupType
+import hd.kinoshka.app.data.local.OverviewBlock
+import hd.kinoshka.app.data.local.OverviewHeroMode
 import hd.kinoshka.app.data.local.UserFilmStatus
 import hd.kinoshka.app.data.local.UserFilmProfile
 import hd.kinoshka.app.data.model.FilmItem
@@ -2775,6 +2777,19 @@ private fun OverviewFeed(
         onUserScroll = onUserScroll
     )
     val isAnime = state.contentType == ContentType.ANIME
+    val heroMode = state.overviewHeroMode
+    val showNews = isAnime && state.topics.isNotEmpty() &&
+        heroMode != OverviewHeroMode.CONTINUE_WATCHING
+    val showHero = when {
+        !isAnime -> heroItems.isNotEmpty() && heroTitle.isNotBlank()
+        heroMode == OverviewHeroMode.NEWS -> false
+        heroMode == OverviewHeroMode.CONTINUE_WATCHING ->
+            heroItems.isNotEmpty() && heroTitle == "Продолжить просмотр"
+        else -> !showNews && heroItems.isNotEmpty() && heroTitle.isNotBlank()
+    }
+    val blockOrder = state.overviewBlockOrder.ifEmpty {
+        listOf(OverviewBlock.CALENDAR, OverviewBlock.GENRES, OverviewBlock.SECTIONS)
+    }
     when {
         // Скелетона нет сознательно: первый кадр — сразу из дискового кэша, фоном тихий
         // рефреш. Пустой экран показываем только в самом первом запуске без кэша — тихий
@@ -2792,7 +2807,7 @@ private fun OverviewFeed(
                 contentPadding = PaddingValues(bottom = FloatingBottomContentPadding),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                if (isAnime && state.topics.isNotEmpty()) {
+                if (showNews) {
                     item(key = "news_hero") {
                         OverviewNewsHeroRow(
                             topics = state.topics.take(5),
@@ -2800,7 +2815,7 @@ private fun OverviewFeed(
                             onOpenTopic = onOpenTopic
                         )
                     }
-                } else if (heroItems.isNotEmpty() && heroTitle.isNotBlank()) {
+                } else if (showHero) {
                     item(key = "hero") {
                         OverviewHeroRow(
                             title = heroTitle,
@@ -2809,33 +2824,37 @@ private fun OverviewFeed(
                         )
                     }
                 }
-                if (isAnime && state.calendarItems.isNotEmpty()) {
-                    item(key = "calendar_row") {
-                        OverviewCalendarRow(
-                            items = state.calendarItems,
-                            onOpenFilm = onOpenFilm,
-                            onOpenCalendar = onOpenCalendar
-                        )
-                    }
-                }
-                item(key = "genre_chips") {
-                    OverviewGenreChips(
-                        state = state,
-                        onSeeAll = onSeeAll
-                    )
-                }
-                sections.forEach { section ->
-                    item(key = "section_${section.id}") {
-                        OverviewSectionRow(
-                            section = section,
-                            compactText = metrics.columns >= 3,
-                            statusByFilmId = statusByFilmId,
-                            progressByFilmId = progressByFilmId,
-                            libraryById = libraryById,
-                            onSeeAll = onSeeAll,
-                            onOpenFilm = onOpenFilm,
-                            onOpenFilmEditor = onOpenFilmEditor
-                        )
+                blockOrder.forEach { block ->
+                    when (block) {
+                        OverviewBlock.CALENDAR -> if (isAnime && state.calendarItems.isNotEmpty()) {
+                            item(key = "calendar_row") {
+                                OverviewCalendarRow(
+                                    items = state.calendarItems,
+                                    onOpenFilm = onOpenFilm,
+                                    onOpenCalendar = onOpenCalendar
+                                )
+                            }
+                        }
+                        OverviewBlock.GENRES -> item(key = "genre_chips") {
+                            OverviewGenreChips(
+                                state = state,
+                                onSeeAll = onSeeAll
+                            )
+                        }
+                        OverviewBlock.SECTIONS -> sections.forEach { section ->
+                            item(key = "section_${section.id}") {
+                                OverviewSectionRow(
+                                    section = section,
+                                    compactText = metrics.columns >= 3,
+                                    statusByFilmId = statusByFilmId,
+                                    progressByFilmId = progressByFilmId,
+                                    libraryById = libraryById,
+                                    onSeeAll = onSeeAll,
+                                    onOpenFilm = onOpenFilm,
+                                    onOpenFilmEditor = onOpenFilmEditor
+                                )
+                            }
+                        }
                     }
                 }
             }

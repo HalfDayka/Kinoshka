@@ -428,6 +428,7 @@ fun main(args: Array<String>) = application {
                                 onCheckUpdates = {},
                                 onOpenGithub = { openInBrowser("https://github.com/HalfyDay/Kinoshka") },
                                 onOpenTelegram = { openInBrowser("https://t.me/Kinoshka_HalfDay") },
+                                onOpen4Pda = { openInBrowser("https://4pda.to/forum/index.php?showtopic=1125992") },
                                 onOpenShikimori = { openInBrowser("https://shikimori.io") },
                                 appVersion = DESKTOP_VERSION
                             )

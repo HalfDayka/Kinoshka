@@ -43,7 +43,10 @@ fun TileSizeSettingsScreen(
     title: String,
     subtitle: String,
     selected: FilmTileSize,
-    onSelected: (FilmTileSize) -> Unit
+    onSelected: (FilmTileSize) -> Unit,
+    // Дополнительные секции под размером плиток (страница «Обзор»: выбор верхнего
+    // блока и порядок остальных). Библиотека слот не передаёт.
+    extraContent: (@Composable () -> Unit)? = null
 ) {
     // Шапка-пилюля закреплена и парит без подложки (с тенью и градиентом),
     // как на остальных страницах настроек.
@@ -97,6 +100,9 @@ fun TileSizeSettingsScreen(
                     )
                 }
             }
+        }
+        if (extraContent != null) {
+            item { extraContent() }
         }
         }
     }

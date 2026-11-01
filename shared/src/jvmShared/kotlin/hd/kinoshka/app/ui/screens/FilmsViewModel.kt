@@ -11,6 +11,8 @@ import kotlinx.coroutines.sync.withLock
 import hd.kinoshka.app.data.local.AppThemeMode
 import hd.kinoshka.app.data.local.FilmTileSize
 import hd.kinoshka.app.data.local.HistoryRecord
+import hd.kinoshka.app.data.local.OverviewBlock
+import hd.kinoshka.app.data.local.OverviewHeroMode
 import hd.kinoshka.app.data.local.UserFilmProfile
 import hd.kinoshka.app.data.repo.anixartListToStatus
 import hd.kinoshka.app.data.repo.FilmSearchPage
@@ -211,6 +213,14 @@ data class HomeUiState(
     val libraryGroupType: hd.kinoshka.app.data.local.LibraryGroupType = hd.kinoshka.app.data.local.LibraryGroupType.NONE,
     val discoverTileSize: FilmTileSize = FilmTileSize.MEDIUM,
     val libraryTileSize: FilmTileSize = FilmTileSize.MEDIUM,
+    /** Overview hero on the anime tab: news, continue watching, or the old auto choice. */
+    val overviewHeroMode: OverviewHeroMode = OverviewHeroMode.AUTO,
+    /** Order of the blocks below the Overview hero (calendar / genres / sections). */
+    val overviewBlockOrder: List<OverviewBlock> = listOf(
+        OverviewBlock.CALENDAR,
+        OverviewBlock.GENRES,
+        OverviewBlock.SECTIONS
+    ),
     val showFpsCounter: Boolean = false,
     val fastEpisodeLaunch: Boolean = false,
     val filterState: SearchFilterState = SearchFilterState(),
@@ -4393,6 +4403,23 @@ class FilmsViewModel(
         uiState = uiState.copy(libraryTileSize = size)
     }
 
+    fun setOverviewHeroMode(mode: OverviewHeroMode) {
+        userStateStore.setOverviewHeroMode(mode)
+        uiState = uiState.copy(overviewHeroMode = mode)
+    }
+
+    /** Move one Overview block up/down; the hero block always stays pinned first. */
+    fun moveOverviewBlock(fromIndex: Int, toIndex: Int) {
+        val current = uiState.overviewBlockOrder.toMutableList()
+        if (fromIndex !in current.indices) return
+        val target = toIndex.coerceIn(0, current.lastIndex)
+        if (fromIndex == target) return
+        val block = current.removeAt(fromIndex)
+        current.add(target, block)
+        userStateStore.setOverviewBlockOrder(current)
+        uiState = uiState.copy(overviewBlockOrder = current)
+    }
+
     fun setLibrarySortType(sortType: hd.kinoshka.app.data.local.LibrarySortType) {
         userStateStore.setLibrarySortType(sortType)
         uiState = uiState.copy(librarySortType = sortType, library = resortLibrary())
@@ -5469,6 +5496,8 @@ class FilmsViewModel(
             hideRussianContent = preferences.hideRussianContent,
             discoverTileSize = preferences.discoverTileSize ?: fallbackTileSize,
             libraryTileSize = preferences.libraryTileSize ?: fallbackTileSize,
+            overviewHeroMode = userStateStore.getOverviewHeroMode(),
+            overviewBlockOrder = userStateStore.getOverviewBlockOrder(),
             showFpsCounter = preferences.showFpsCounter,
             fastEpisodeLaunch = preferences.fastEpisodeLaunch,
             showHentaiInLibrary = userStateStore.isHentaiVisibleInLibrary(),
@@ -5614,6 +5643,8 @@ class FilmsViewModel(
                 hideRussianContent = preferences.hideRussianContent,
                 discoverTileSize = preferences.discoverTileSize ?: fallbackTileSize,
                 libraryTileSize = preferences.libraryTileSize ?: fallbackTileSize,
+                overviewHeroMode = userStateStore.getOverviewHeroMode(),
+                overviewBlockOrder = userStateStore.getOverviewBlockOrder(),
                 showFpsCounter = preferences.showFpsCounter,
             fastEpisodeLaunch = preferences.fastEpisodeLaunch,
                 navOrder = sanitizeNavOrder(userStateStore.getNavOrder()),

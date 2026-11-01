@@ -1283,6 +1283,7 @@ fun AboutScreen(
     onBetaUpdatesChanged: ((Boolean) -> Unit)? = null,
     onOpenGithub: () -> Unit,
     onOpenTelegram: () -> Unit,
+    onOpen4Pda: (() -> Unit)? = null,
     onOpenShikimori: () -> Unit,
     appVersion: String,
     appPackage: String? = null,
@@ -1466,6 +1467,14 @@ fun AboutScreen(
                         subtitle = "Новые версии, обсуждение и новости",
                         onClick = onOpenTelegram
                     )
+                    if (onOpen4Pda != null) {
+                        AboutLinkRow(
+                            badge = "4P",
+                            title = "4PDA",
+                            subtitle = "Тема приложения, обсуждение и APK",
+                            onClick = onOpen4Pda
+                        )
+                    }
                     AboutLinkRow(
                         badge = "SH",
                         title = "Shikimori",

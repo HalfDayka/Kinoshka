@@ -136,6 +136,7 @@ import hd.kinoshka.app.ui.screens.buildYandexAuthorizeUrl
 import hd.kinoshka.app.ui.screens.SettingsScreen
 import hd.kinoshka.app.ui.screens.NavMenuSettingsScreen
 import hd.kinoshka.app.ui.screens.SourcesSettingsScreen
+import hd.kinoshka.app.ui.screens.OverviewBlocksSettings
 import hd.kinoshka.app.ui.screens.TileSizeSettingsScreen
 import hd.kinoshka.app.ui.screens.StorageSettingsScreen
 import hd.kinoshka.app.ui.screens.ProxyListScreen
@@ -155,6 +156,7 @@ import hd.kinoshka.app.ui.components.MovieDownloadTarget
 import hd.kinoshka.app.ui.components.ProfileEditorCoverBackdrop
 import hd.kinoshka.app.ui.components.AppSourceIcon
 import hd.kinoshka.app.ui.components.UpdateAvailableSheet
+import hd.kinoshka.app.ui.components.UpdateFallbackSheet
 import hd.kinoshka.app.ui.theme.KinoTheme
 import hd.kinoshka.app.ui.tv.TvCloudBackupState
 import hd.kinoshka.app.data.model.AnimeEpisode
@@ -223,6 +225,7 @@ fun KinoApp() {
         var isUpdateFlowRunning by remember { mutableStateOf(false) }
         var activeNativePlayerArgs by remember { mutableStateOf<NativePlayerArgs?>(null) }
         var showUpdateSheet by remember { mutableStateOf(false) }
+        var showUpdateFallback by remember { mutableStateOf(false) }
         // TV-профиль: диалоги входа в аккаунты (мобильные шиты ProfileScreen на ТВ не используются).
         var showTvShikimoriLogin by remember { mutableStateOf(false) }
         var showTvAnixartLogin by remember { mutableStateOf(false) }
@@ -417,14 +420,9 @@ fun KinoApp() {
                             }
 
                             is UpdateCheckResult.Error -> {
-                                setUpdateStatus("Ошибка проверки обновления.")
+                                setUpdateStatus("Не удалось проверить обновления через GitHub.")
                                 if (fromUserAction) {
-                                    Toast.makeText(
-                                        appContext,
-                                        checkResult.message,
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                    openInBrowser(releasesUrl)
+                                    showUpdateFallback = true
                                 }
                             }
 
@@ -1685,7 +1683,15 @@ fun KinoApp() {
                                     title = "Обзор",
                                     subtitle = "Внешний вид страницы",
                                     selected = vm.uiState.discoverTileSize,
-                                    onSelected = vm::setDiscoverTileSize
+                                    onSelected = vm::setDiscoverTileSize,
+                                    extraContent = {
+                                        OverviewBlocksSettings(
+                                            heroMode = vm.uiState.overviewHeroMode,
+                                            order = vm.uiState.overviewBlockOrder,
+                                            onHeroModeSelected = vm::setOverviewHeroMode,
+                                            onMoveBlock = vm::moveOverviewBlock
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -2154,7 +2160,8 @@ fun KinoApp() {
                                     betaUpdatesEnabled = betaUpdatesEnabled,
                                     onBetaUpdatesChanged = setBetaUpdates,
                                     onOpenGithub = { openInBrowser("https://github.com/HalfyDay/Kinoshka") },
-                                    onOpenTelegram = { openInBrowser("https://t.me/Kinoshka_HalfDay") },
+                                    onOpenTelegram = { openInBrowser(TELEGRAM_URL) },
+                                    onOpen4Pda = { openInBrowser(FOURPDA_URL) },
                                     onOpenShikimori = { openInBrowser("https://shikimori.io") },
                                     // Настоящая лаунчер-иконка: адаптивный icon нельзя отдать
                                     // painterResource, рисуем drawable в bitmap и режем круг.
@@ -2257,6 +2264,24 @@ fun KinoApp() {
                         )
                     }
 
+                    if (showUpdateFallback) {
+                        UpdateFallbackSheet(
+                            onDismiss = { showUpdateFallback = false },
+                            onRetry = {
+                                showUpdateFallback = false
+                                runUpdateCheck(true, false)
+                            },
+                            onOpenTelegram = {
+                                showUpdateFallback = false
+                                openInBrowser(TELEGRAM_URL)
+                            },
+                            onOpen4Pda = {
+                                showUpdateFallback = false
+                                openInBrowser(FOURPDA_URL)
+                            }
+                        )
+                    }
+
                     if (showUpdateSheet && availableRelease != null) {
                         val release = availableRelease!!
                         UpdateAvailableSheet(
@@ -2280,6 +2305,8 @@ fun KinoApp() {
 }
 
 private const val GITHUB_RELEASES_URL_DEFAULT = "https://github.com/HalfyDay/Kinoshka/releases"
+private const val TELEGRAM_URL = "https://t.me/Kinoshka_HalfDay"
+private const val FOURPDA_URL = "https://4pda.to/forum/index.php?showtopic=1125992"
 private const val UPDATE_PREFS_NAME = "update_preferences"
 private const val KEY_LAST_AUTO_CHECK_AT = "last_auto_check_at"
 private const val KEY_LAST_UPDATE_STATUS = "last_update_status"

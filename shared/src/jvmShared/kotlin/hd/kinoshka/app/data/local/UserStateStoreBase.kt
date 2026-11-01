@@ -37,6 +37,23 @@ enum class FilmTileSize {
     VERTICAL
 }
 
+/** Which hero block the Overview feed shows on the anime tab. */
+enum class OverviewHeroMode {
+    /** News when available, otherwise "Продолжить просмотр" / "Скоро выйдет". */
+    AUTO,
+    /** Always the Shikimori news hero; hidden when there is no news. */
+    NEWS,
+    /** Always "Продолжить просмотр"; hidden when the library has nothing in progress. */
+    CONTINUE_WATCHING
+}
+
+/** Reorderable blocks below the Overview hero (hero itself is always pinned first). */
+enum class OverviewBlock {
+    CALENDAR,
+    GENRES,
+    SECTIONS
+}
+
 // UserFilmStatus и UserFilmProfile переехали в shared (jvmShared):
 // hd.kinoshka.app.data.local.UserStateModels — пакет тот же, импорты не нужны.
 
@@ -290,6 +307,8 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
     private val tileSizeKey = "tile_size" // legacy key for backward compatibility
     private val discoverTileSizeKey = "discover_tile_size"
     private val libraryTileSizeKey = "library_tile_size"
+    private val overviewHeroModeKey = "overview_hero_mode"
+    private val overviewBlockOrderKey = "overview_block_order_csv"
     private val showFpsCounterKey = "show_fps_counter"
     private val preferredQualityKey = "preferred_quality"
     private val shikimoriAnimeCacheKey = "shikimori_anime_cache"
@@ -701,6 +720,38 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
 
     fun setLibraryTileSize(size: FilmTileSize) {
         prefs.putString(libraryTileSizeKey, size.name).apply()
+    }
+
+    /** Which Overview hero block the anime tab shows. AUTO preserves the old behaviour. */
+    fun getOverviewHeroMode(): OverviewHeroMode =
+        readEnum(overviewHeroModeKey, OverviewHeroMode.AUTO)
+
+    fun setOverviewHeroMode(mode: OverviewHeroMode) {
+        prefs.putString(overviewHeroModeKey, mode.name).apply()
+    }
+
+    fun defaultOverviewBlockOrder(): List<OverviewBlock> =
+        listOf(OverviewBlock.CALENDAR, OverviewBlock.GENRES, OverviewBlock.SECTIONS)
+
+    /**
+     * Order of the blocks below the Overview hero. Unknown/duplicate entries are dropped
+     * and newly added blocks are appended, so future enum values never disappear silently.
+     */
+    fun getOverviewBlockOrder(): List<OverviewBlock> {
+        val raw = prefs.getString(overviewBlockOrderKey, null)
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        val known = raw.mapNotNull { name ->
+            runCatching { OverviewBlock.valueOf(name) }.getOrNull()
+        }.distinct()
+        return known + defaultOverviewBlockOrder().filter { it !in known }
+    }
+
+    fun setOverviewBlockOrder(order: List<OverviewBlock>) {
+        val clean = order.distinct() + defaultOverviewBlockOrder().filter { it !in order }
+        prefs.putString(overviewBlockOrderKey, clean.joinToString(",") { it.name }).apply()
     }
 
     fun isFpsCounterEnabled(): Boolean {
