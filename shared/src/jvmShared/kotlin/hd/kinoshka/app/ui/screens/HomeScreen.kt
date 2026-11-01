@@ -2787,6 +2787,8 @@ private fun OverviewFeed(
             heroItems.isNotEmpty() && heroTitle == "Продолжить просмотр"
         else -> !showNews && heroItems.isNotEmpty() && heroTitle.isNotBlank()
     }
+    val showNewsRetry = isAnime && heroMode != OverviewHeroMode.CONTINUE_WATCHING &&
+        state.topics.isEmpty() && !state.topicsLoading && state.topicsError
     val blockOrder = state.overviewBlockOrder.ifEmpty {
         listOf(OverviewBlock.CALENDAR, OverviewBlock.GENRES, OverviewBlock.SECTIONS)
     }
@@ -2807,7 +2809,11 @@ private fun OverviewFeed(
                 contentPadding = PaddingValues(bottom = FloatingBottomContentPadding),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                if (showNews) {
+                if (showNewsRetry && !showHero) {
+                    item(key = "news_retry") {
+                        OverviewNewsRetryRow(onRetry = onRetryOverview)
+                    }
+                } else if (showNews) {
                     item(key = "news_hero") {
                         OverviewNewsHeroRow(
                             topics = state.topics.take(5),
@@ -3002,6 +3008,47 @@ private fun OverviewHeroRow(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Compact retry row instead of the news hero when Shikimori returned nothing.
+ * Unlike the full-screen error card this does not hide the rest of the Overview.
+ */
+@Composable
+private fun OverviewNewsRetryRow(onRetry: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.WifiOff,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Новости не загрузились",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Shikimori не ответил. Проверьте сеть и повторите.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            TextButton(onClick = onRetry) {
+                Text("Повторить")
             }
         }
     }

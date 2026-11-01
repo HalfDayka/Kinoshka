@@ -234,6 +234,8 @@ data class HomeUiState(
     val topics: List<hd.kinoshka.app.data.model.ShikimoriTopic> = emptyList(),
     val calendarLoading: Boolean = false,
     val topicsLoading: Boolean = false,
+    /** News request returned nothing (Shikimori outage/blocked domain) — show a retry row. */
+    val topicsError: Boolean = false,
     val playerMode: hd.kinoshka.app.data.local.PlayerMode = hd.kinoshka.app.data.local.PlayerMode.MPVEX,
     val searchHistory: List<hd.kinoshka.app.data.local.SearchHistoryRecord> = emptyList(),
     val isInstantSearch: Boolean = false,
@@ -1623,10 +1625,23 @@ class FilmsViewModel(
     }
 
     fun loadTopics() {
+        if (uiState.topicsLoading) return
         viewModelScope.launch {
-            uiState = uiState.copy(topicsLoading = true)
-            val items = animeRepository.topics()
-            uiState = uiState.copy(topics = items, topicsLoading = false)
+            uiState = uiState.copy(topicsLoading = true, topicsError = false)
+            // Shikimori sometimes resets the first request after a cold start or a DNS
+            // switch; a second immediate attempt recovers without waiting for a restart.
+            var items = animeRepository.topics()
+            if (items.isEmpty()) {
+                delay(1_200)
+                items = animeRepository.topics()
+            }
+            val kept = items.ifEmpty { uiState.topics }
+            uiState = uiState.copy(
+                topics = kept,
+                topicsLoading = false,
+                topicsError = kept.isEmpty()
+            )
+            if (kept.isEmpty()) KLog.w("Overview", "news topics are empty after retry")
         }
     }
 
@@ -1790,6 +1805,8 @@ class FilmsViewModel(
     }
 
     fun retryOverview() {
+        if (uiState.topics.isEmpty() || uiState.topicsError) loadTopics()
+        if (uiState.calendarItems.isEmpty()) loadCalendar()
         overviewJob?.cancel()
         overviewJob = null
         uiState = uiState.copy(
@@ -4126,6 +4143,10 @@ class FilmsViewModel(
             discoverCategory = DiscoverCategory.POPULAR,
             discoverTitle = null
         )
+        if (contentType == ContentType.ANIME) {
+            if (uiState.topics.isEmpty() || uiState.topicsError) loadTopics()
+            if (uiState.calendarItems.isEmpty()) loadCalendar()
+        }
         loadDiscoverFirstPage(uiState.discoverCategory)
     }
 

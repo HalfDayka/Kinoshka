@@ -66,19 +66,33 @@ object ApiClient {
 
     private val shikimoriFallbackInterceptor = Interceptor { chain ->
         val request = chain.request()
-        try {
-            chain.proceed(request)
-        } catch (e: java.io.IOException) {
-            val host = request.url.host
-            val nextHost = when (host) {
-                "shikimori.io" -> "shikimori.one"
-                "shikimori.one" -> "shikimori.me"
-                else -> "shikimori.io"
+        // .io is the canonical API host, but RU ISPs/DNS resolvers regularly block or
+        // poison it. Try every known mirror in a ring instead of one alternate: a single
+        // failed .io → .one hop used to leave news/calendar empty for the whole session.
+        val hosts = listOf("shikimori.io", "shikimori.one", "shikimori.me")
+        val start = hosts.indexOf(request.url.host).let { if (it >= 0) it else 0 }
+        var lastError: java.io.IOException? = null
+        for (offset in hosts.indices) {
+            val host = hosts[(start + offset) % hosts.size]
+            val target = if (host == request.url.host) {
+                request
+            } else {
+                request.newBuilder()
+                    .url(request.url.newBuilder().host(host).build())
+                    .build()
             }
-            val newUrl = request.url.newBuilder().host(nextHost).build()
-            val newRequest = request.newBuilder().url(newUrl).build()
-            chain.proceed(newRequest)
+            try {
+                val response = chain.proceed(target)
+                if (response.code in 500..599 && offset < hosts.lastIndex) {
+                    response.close()
+                    continue
+                }
+                return@Interceptor response
+            } catch (e: java.io.IOException) {
+                lastError = e
+            }
         }
+        throw lastError ?: java.io.IOException("Shikimori API is unreachable")
     }
 
     private val rateLimitRetryInterceptor = Interceptor { chain ->
