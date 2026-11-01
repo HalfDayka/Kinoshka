@@ -82,6 +82,11 @@ object SourceHealthChecker {
             ids.distinct().map { id ->
                 async { check(id, timeoutMs) }
             }.awaitAll().associateBy { it.id }
+                .also { result ->
+                    if (result.isNotEmpty() && result.values.none { it.ok }) {
+                        KLog.w(TAG, "all ${result.size} source health checks failed — network/VPN/DNS?")
+                    }
+                }
         }
     }
 

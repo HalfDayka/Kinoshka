@@ -509,10 +509,21 @@ fun AnimePlaybackSelectionScreen(
         customStates.values.any { it is SourceLoadState.Loading } ||
         (pickerPrefsReady && queriedPickerSources.any { sourceStates[it] == null }) ||
         (animeCustoms != null && queriedCustoms.any { customStates[it.id] == null })
+    val sourceFailures =
+        sourceStates.values.filterIsInstance<SourceLoadState.Failed>() +
+            customStates.values.filterIsInstance<SourceLoadState.Failed>()
     val errorMessage = if (allSourcesSettled && !isLoadingSources && effectiveTranslations.isEmpty()) {
         when {
             queriedPickerSources.isEmpty() && queriedCustoms.isEmpty() -> "Все источники выключены — включите их в настройках."
             allTranslations.isNotEmpty() -> "Источники скрыты в настройках — включите их отображение."
+            // Нет ни одного ответа: это не «тайтл не найден», а сеть/блокировка.
+            // На мобильной сети «LTE !» означает, что данные не работают, хотя значок
+            // LTE горит; VPN/Private DNS тоже могут резать все домены источников.
+            sourceFailures.isNotEmpty() &&
+                sourceStates.values.none { it is SourceLoadState.Ready } &&
+                customStates.values.none { it is SourceLoadState.Ready } ->
+                "Источники не ответили. Проверьте интернет: на LTE значок «!» означает, что данные не работают. Если браузер работает, разрешите мобильные данные для Киношки (Xiaomi: «Экономия трафика»), отключите VPN и Private DNS."
+            sourceFailures.isNotEmpty() -> "Не удалось найти видео: часть источников не ответила."
             else -> "Не удалось найти видео для этого аниме."
         }
     } else {
@@ -1433,14 +1444,29 @@ private fun SelectSourceStep(
                     .thenByDescending { it.episodes.size }
             )
     }
-    val sortedVariants = remember(variants, sortMode) {
+    // One row per source: Kodik/AniLib can return the same team under several catalogue
+    // rows (e.g. "AniLibria" and "AniLibria.TV") with different translation ids, which
+    // rendered as two identical "Kodik" rows. All variants here already share dub.titleKey,
+    // so pick the row that covers the most episodes (then best quality) and show the source
+    // once, regardless of the selected sort mode.
+    val uniqueVariants = remember(variants, selectedEpisode, playbackUsage) {
+        variants.groupBy { it.source }.mapNotNull { (_, rows) ->
+            rows.maxWithOrNull(
+                compareBy<FlatTranslation> { it.episodes.size }
+                    .thenBy { qualityRank(it.qualityForEpisode(selectedEpisode)) }
+                    .thenBy { sourceUsageRank(playbackUsage, it.source).first }
+                    .thenBy { sourceUsageRank(playbackUsage, it.source).second }
+            )
+        }
+    }
+    val sortedVariants = remember(uniqueVariants, sortMode) {
         when (sortMode) {
-            PickerSortMode.DEFAULT -> variants
-            PickerSortMode.QUALITY -> variants.sortedWith(
+            PickerSortMode.DEFAULT -> uniqueVariants
+            PickerSortMode.QUALITY -> uniqueVariants.sortedWith(
                 compareByDescending<FlatTranslation> { qualityRank(it.qualityForEpisode(selectedEpisode)) }
                     .thenByDescending { it.episodes.size }
             )
-            PickerSortMode.EPISODES -> variants.sortedWith(
+            PickerSortMode.EPISODES -> uniqueVariants.sortedWith(
                 compareByDescending<FlatTranslation> { it.episodes.size }
                     .thenByDescending { qualityRank(it.qualityForEpisode(selectedEpisode)) }
             )

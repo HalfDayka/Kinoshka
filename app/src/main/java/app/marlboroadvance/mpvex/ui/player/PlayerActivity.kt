@@ -19,7 +19,9 @@ import android.os.BatteryManager
 import android.os.PowerManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.view.KeyEvent
@@ -5118,6 +5120,11 @@ class PlayerActivity :
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
 
+    if (isFinishing || isDestroyed) {
+      Log.d(TAG, "onNewIntent ignored: activity is already finishing")
+      return
+    }
+
     if (isBringToFrontIntent(intent)) {
       Log.d(TAG, "onNewIntent: bring-to-front redelivery, keeping current playback")
       return
@@ -5127,7 +5134,19 @@ class PlayerActivity :
     setIntent(intent)
 
     if (intent.hasExtra("playback_mode")) {
-      switchNativeTitle(intent)
+      // PiP/freeform: switching the title inside the same Activity left the new stream
+      // inside the old tiny surface on some OEMs and could bring the whole app down.
+      // A clean instance is cheap here (new title = new mpv load anyway) and always opens
+      // fullscreen with fresh PiP state.
+      if (isWindowedPlayer()) {
+        relaunchNewTitle(intent)
+        return
+      }
+      runCatching { switchNativeTitle(intent) }.onFailure { e ->
+        Log.e(TAG, "onNewIntent: switchNativeTitle failed, relaunching clean player", e)
+        AppDiagnostics.event("player: title switch failed: ${e.javaClass.simpleName}: ${e.message?.take(120)}")
+        relaunchNewTitle(intent)
+      }
       return
     }
 
@@ -5200,6 +5219,38 @@ class PlayerActivity :
     }
   }
 
+  /** PiP or split/freeform window: in-place title switch is unsafe there. */
+  private fun isWindowedPlayer(): Boolean = isInPictureInPictureMode || isInMultiWindowMode
+
+  /**
+   * Closes the windowed player task and opens the new title in a fresh PlayerActivity.
+   * Delayed because a singleTask launch issued while the old instance is still finishing
+   * would just be delivered back to it as another onNewIntent.
+   */
+  private fun relaunchNewTitle(intent: Intent) {
+    Log.i(
+      TAG,
+      "onNewIntent: fresh instance for the new title " +
+        "(pip=${isInPictureInPictureMode}, multiWindow=${isInMultiWindowMode})"
+    )
+    AppDiagnostics.event("player: windowed title switch → fresh instance")
+    val fresh = Intent(intent).apply {
+      setClass(this@PlayerActivity, PlayerActivity::class.java)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    }
+    isUserFinishing = true
+    runCatching {
+      // PlayerActivity normally owns its own task (MpvExPlayerScreen uses NEW_TASK).
+      // When it doesn't (e.g. launched from Downloads), finishing the whole task would
+      // also drop MainActivity — finish only this activity in that case.
+      if (isTaskRoot) finishAndRemoveTask() else finish()
+    }
+    Handler(Looper.getMainLooper()).postDelayed({
+      runCatching { applicationContext.startActivity(fresh) }
+        .onFailure { Log.e(TAG, "relaunchNewTitle: startActivity failed", it) }
+    }, 400)
+  }
+
   /**
    * Opens a different Kinoshka title on top of the already-running player (singleTask
    * onNewIntent): drops the previous title's per-title state and rebuilds it from the new
@@ -5229,6 +5280,7 @@ class PlayerActivity :
     lastStreamLoadRetry = null
     pendingResolveInFlight = false
     pendingSeekPosition = null
+    pendingAudioTrackIndex = null
     currentAnimeStream = null
     qomActiveStream = null
     movieSeriesContext = null
@@ -5325,9 +5377,13 @@ class PlayerActivity :
   ) {
     super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
 
-    pipHelper.onPictureInPictureModeChanged(isInPictureInPictureMode)
+    // Some OEMs deliver a final callback while the activity is already being torn down
+    // (notably when the windowed player is replaced by a new title). Touching the binding
+    // after onDestroy there is an immediate crash.
+    if (isFinishing || isDestroyed) return
 
-    binding.controls.alpha = if (isInPictureInPictureMode) 0f else 1f
+    runCatching { pipHelper.onPictureInPictureModeChanged(isInPictureInPictureMode) }
+    runCatching { binding.controls.alpha = if (isInPictureInPictureMode) 0f else 1f }
 
     runCatching {
       if (isInPictureInPictureMode) {
@@ -5371,13 +5427,14 @@ class PlayerActivity :
    * Enters Picture-in-Picture mode and hides all overlay controls.
    */
   fun enterPipModeHidingOverlay() {
+    if (isFinishing || isDestroyed) return
     runCatching {
       enterPipUIMode()
     }.onFailure { e ->
       Log.e(TAG, "Error entering PiP mode with hidden overlay", e)
     }
 
-    binding.controls.alpha = 0f
+    runCatching { binding.controls.alpha = 0f }
 
     pipHelper.enterPipMode()
   }

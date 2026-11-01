@@ -355,6 +355,19 @@ fun SourcesSettingsScreen(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
                     )
                 }
+                // Все пробы провалились одновременно — это почти всегда сеть телефона
+                // (LTE без данных, VPN/Private DNS), а не «все источники умерли».
+                if (checkedCount > 0 && !checkingAll && okCount == 0) {
+                    Text(
+                        text = "Ни один источник не ответил. Проверьте интернет: на LTE значок «!» " +
+                            "означает, что мобильные данные не работают. Если браузер работает, " +
+                            "разрешите мобильные данные для Киношки (Xiaomi: «Экономия трафика»), " +
+                            "отключите VPN, Private DNS и блокировщики рекламы.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
             }
             // Встроенные по подразделам: Все — группировка по разделам,
             // Фильмы/Аниме/18+ — плоские списки подраздела.
