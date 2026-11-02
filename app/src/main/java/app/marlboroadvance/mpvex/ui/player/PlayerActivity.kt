@@ -833,7 +833,7 @@ class PlayerActivity :
       isReady = false
 
       // Only stop the service if we're not doing manual background playback
-      if ((isUserFinishing || isFinishing) && !isManualBackgroundPlayback) {
+      if ((isUserFinishing || isFinishing || pipExitPendingStop) && !isManualBackgroundPlayback) {
         if (serviceBound) {
           runCatching { unbindService(serviceConnection) }
           serviceBound = false
@@ -935,6 +935,7 @@ class PlayerActivity :
 
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onPause() {
+    isResumedFlag = false
     runCatching {
       val isInPip = isInPictureInPictureMode
       val shouldPause = (!audioPreferences.automaticBackgroundPlayback.get() && !isManualBackgroundPlayback) || 
@@ -1023,6 +1024,15 @@ class PlayerActivity :
       
       // Pause playback if background playback is not enabled and user is finishing
       if (!shouldAllowBackgroundPlayback && (isUserFinishing || isFinishing)) {
+        viewModel.pause()
+      }
+
+      // A dismissed PiP window is a stop command, not a background-playback request.
+      // Some OEMs report the activity as stopped without finishing, so onPause's
+      // isInPictureInPictureMode branch never paused it.
+      if (!isInPictureInPictureMode && !isChangingConfigurations && !isFinishing &&
+        !isManualBackgroundPlayback && !audioPreferences.automaticBackgroundPlayback.get()
+      ) {
         viewModel.pause()
       }
     }.onFailure { e ->
@@ -1533,8 +1543,13 @@ class PlayerActivity :
       it.isFile && it.name?.equals(name, ignoreCase = true) == true
     }
 
+  private var isResumedFlag = false
+  private var pipExitPendingStop = false
+
   override fun onResume() {
     super.onResume()
+    isResumedFlag = true
+    pipExitPendingStop = false
     updateVolume()
   }
 
@@ -5394,6 +5409,38 @@ class PlayerActivity :
     }.onFailure { e ->
       Log.e(TAG, "Error handling PiP mode change", e)
     }
+
+    if (!isInPictureInPictureMode) {
+      // Exiting PiP happens both when the user expands the window and when they dismiss
+      // it. Expansion calls onResume immediately; dismissal leaves the activity stopped
+      // and used to keep audio running. Give the expand path a moment, then stop only if
+      // the activity is still not resumed.
+      pipExitPendingStop = true
+      Handler(Looper.getMainLooper()).postDelayed({
+        if (!isFinishing && !isDestroyed && !isInPictureInPictureMode && !isResumedFlag) {
+          stopPlaybackAfterPipDismissed()
+        } else if (isResumedFlag) {
+          pipExitPendingStop = false
+        }
+      }, 900)
+    }
+  }
+
+  /** Dismissing the PiP window is a stop command; do not leave audio in the background. */
+  private fun stopPlaybackAfterPipDismissed() {
+    if (isManualBackgroundPlayback) return
+    Log.i(TAG, "PiP dismissed: stopping playback")
+    isUserFinishing = true
+    isReady = false
+    runCatching { viewModel.pause() }
+    runCatching {
+      if (serviceBound) {
+        unbindService(serviceConnection)
+        serviceBound = false
+      }
+    }
+    runCatching { stopService(Intent(this, MediaPlaybackService::class.java)) }
+    runCatching { finishAndRemoveTask() }
   }
 
   /**

@@ -3,6 +3,8 @@ package hd.kinoshka.app.ui.screens
 import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.TimeZone
@@ -267,6 +269,9 @@ fun DetailsScreen(
     onOpenFilm: (Int) -> Unit,
     onBack: () -> Unit,
     onOpenGenre: ((genreName: String, isAnime: Boolean) -> Unit)? = null,
+    // Подписка на уведомления о новых сериях (экран аниме). null — кнопка скрыта.
+    releaseNotificationsEnabled: Boolean = false,
+    onToggleReleaseNotifications: (() -> Unit)? = null,
     onOpenNativePlayer: ((
         streamUrl: String,
         headers: Map<String, String>,
@@ -810,6 +815,8 @@ fun DetailsScreen(
                             },
                             onOpenCharacter = { charId -> selectedCharacterId = charId },
                             onOpenGenre = onOpenGenre,
+                            releaseNotificationsEnabled = releaseNotificationsEnabled,
+                            onToggleReleaseNotifications = onToggleReleaseNotifications,
                             // Трейлер: прямой поток (Rutube HLS / hanime mp4) играет нативный
                             // плеер, веб-площадки (YouTube, Sibnet) открываются встроенным браузером.
                             onPlayTrailer = playTrailer
@@ -1913,6 +1920,8 @@ private fun ActionPanel(
     // без краткого объекта своего totalEpisodes нет, и «Смотрю» показывало
     // голое N вместо N/N. Для кино/сериалов не используется (там считают сезоны).
     animeTotalEpisodes: Int? = null,
+    releaseNotificationsEnabled: Boolean = false,
+    onToggleReleaseNotifications: (() -> Unit)? = null,
     onWatch: () -> Unit,
     onOpenEditor: () -> Unit
 ) {
@@ -2060,6 +2069,43 @@ private fun ActionPanel(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimary
                     )
+                }
+            }
+
+            // Release notifications: bell toggle for the currently open anime.
+            if (onToggleReleaseNotifications != null) {
+                Surface(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = enabled, onClick = onToggleReleaseNotifications),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (releaseNotificationsEnabled) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    }
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (releaseNotificationsEnabled) {
+                                Icons.Default.NotificationsActive
+                            } else {
+                                Icons.Default.Notifications
+                            },
+                            contentDescription = if (releaseNotificationsEnabled) {
+                                "Выключить уведомления о новых сериях"
+                            } else {
+                                "Уведомлять о новых сериях"
+                            },
+                            tint = if (releaseNotificationsEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -3685,6 +3731,8 @@ private fun AnimeDetailsLayout(
     onPosterClick: (Offset) -> Unit,
     onOpenCharacter: (Int) -> Unit,
     onOpenGenre: ((genreName: String, isAnime: Boolean) -> Unit)? = null,
+    releaseNotificationsEnabled: Boolean = false,
+    onToggleReleaseNotifications: (() -> Unit)? = null,
     onPlayTrailer: (hd.kinoshka.app.data.model.FilmTrailer) -> Unit = {}
 ) {
     val item = state.item ?: return
@@ -3844,6 +3892,8 @@ private fun AnimeDetailsLayout(
                     profile = state.userProfile,
                     seasons = state.seasons,
                     animeTotalEpisodes = anime?.episodes,
+                    releaseNotificationsEnabled = releaseNotificationsEnabled,
+                    onToggleReleaseNotifications = onToggleReleaseNotifications,
                     onWatch = {
                         onWatch(item)
                     },

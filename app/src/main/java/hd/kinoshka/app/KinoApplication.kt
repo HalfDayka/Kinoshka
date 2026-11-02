@@ -95,6 +95,9 @@ class KinoApplication : Application(), ImageLoaderFactory {
         // Офлайн-библиотека: подхват персистентного списка скачанных серий.
         hd.kinoshka.app.data.download.EpisodeDownloadManager.init(this)
 
+        // Уведомления о выходе серий: канал + восстановление ежедневной проверки.
+        hd.kinoshka.app.data.notifications.ReleaseNotifications.init(this)
+
         // Rutracker: восстановление сессии трекера для шита «Торренты» (без входа
         // раздачи Rutracker не ищутся; пароль не хранится — только кука сессии).
         hd.kinoshka.app.data.source.RutrackerResolver.attachPrefs(

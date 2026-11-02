@@ -199,7 +199,12 @@ class CrashActivity : ComponentActivity() {
 
     fun collectLogcat(): String {
       val process = Runtime.getRuntime()
-      val reader = BufferedReader(InputStreamReader(process.exec("logcat -d").inputStream))
+      // Current app process only: `logcat -d` alone returns the whole device buffer,
+      // including previous installs/versions and unrelated apps. That made reports huge
+      // and showed logs from 1.1.4/1.1.6 months later.
+      val reader = BufferedReader(
+        InputStreamReader(process.exec("logcat -d --pid=${android.os.Process.myPid()}").inputStream)
+      )
       val logcat = StringBuilder()
       // reader.lines() looks much nicer so why not use it on devices that support it?
       reader.lines().forEach(logcat::appendLine)

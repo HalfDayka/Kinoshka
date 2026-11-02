@@ -160,6 +160,7 @@ import hd.kinoshka.app.ui.components.UpdateFallbackSheet
 import hd.kinoshka.app.ui.theme.KinoTheme
 import hd.kinoshka.app.ui.tv.TvCloudBackupState
 import hd.kinoshka.app.data.model.AnimeEpisode
+import hd.kinoshka.app.data.notifications.ReleaseNotifications
 import hd.kinoshka.app.data.model.FilmDetails
 import hd.kinoshka.app.data.model.FlatTranslation
 import hd.kinoshka.app.data.model.MovieSeriesPlaybackContext
@@ -226,6 +227,7 @@ fun KinoApp() {
         var activeNativePlayerArgs by remember { mutableStateOf<NativePlayerArgs?>(null) }
         var showUpdateSheet by remember { mutableStateOf(false) }
         var showUpdateFallback by remember { mutableStateOf(false) }
+        var releaseNotificationsVersion by remember { mutableIntStateOf(0) }
         // TV-профиль: диалоги входа в аккаунты (мобильные шиты ProfileScreen на ТВ не используются).
         var showTvShikimoriLogin by remember { mutableStateOf(false) }
         var showTvAnixartLogin by remember { mutableStateOf(false) }
@@ -489,6 +491,13 @@ fun KinoApp() {
                 }
             )
         )
+
+        // После загрузки календаря перевооружаем будильники подписок на новые серии.
+        LaunchedEffect(vm.uiState.calendarItems) {
+            if (vm.uiState.calendarItems.isNotEmpty()) {
+                ReleaseNotifications.syncFromCalendar(appContext, vm.uiState.calendarItems)
+            }
+        }
 
         // Тестовый фид рекомендаций (TikTok-стиль): изолированная ViewModel, удаляется одним коммитом
         val feedVm: FeedViewModel = viewModel(
@@ -1252,6 +1261,14 @@ fun KinoApp() {
                                     .groupingBy { it.translationId }.eachCount()
                             }
                             val detailsContext = LocalContext.current
+                            val detailsAnimeId = vm.detailsState.animeDetails?.id ?: 0
+                            val detailsNotificationsEnabled = remember(
+                                detailsAnimeId,
+                                releaseNotificationsVersion
+                            ) {
+                                detailsAnimeId > 0 &&
+                                    ReleaseNotifications.isSubscribed(detailsContext, detailsAnimeId)
+                            }
                             // Любая кино-цель ждёт выбора качества в диалоге: прямые ссылки
                             // тоже давятся потолком (лестница даба из каталога, иначе
                             // вариант внутри HLS-мастера) — см. directCappedSource.
@@ -1301,6 +1318,29 @@ fun KinoApp() {
                                  },
                                 // Плеер всегда mpvEx (выбора в настройках больше нет).
                                 playerMode = PlayerMode.MPVEX,
+                                releaseNotificationsEnabled = detailsNotificationsEnabled,
+                                onToggleReleaseNotifications = if (isTv) null else {
+                                    {
+                                        if (detailsAnimeId > 0) {
+                                            detailsContext.tryRequestNotificationPermission()
+                                            val anime = vm.detailsState.animeDetails
+                                            val title = anime?.russian?.takeIf { it.isNotBlank() }
+                                                ?: anime?.name
+                                                ?: vm.detailsState.item?.nameRu
+                                                ?: vm.detailsState.item?.nameOriginal
+                                                ?: ""
+                                            val nextEpisode = (anime?.episodesAired ?: 0) + 1
+                                            ReleaseNotifications.toggle(
+                                                detailsContext,
+                                                detailsAnimeId,
+                                                title,
+                                                anime?.nextEpisodeAt,
+                                                nextEpisode
+                                            )
+                                            releaseNotificationsVersion++
+                                        }
+                                    }
+                                },
                                 // Платформенные слоты DetailsScreen: скачивание и выбор источника
                                 // живут в app (Android-механика), сам экран теперь общий.
                                 userStateStore = UserStateStore(LocalContext.current),

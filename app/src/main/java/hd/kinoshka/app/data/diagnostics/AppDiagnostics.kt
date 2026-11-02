@@ -3,6 +3,9 @@ package hd.kinoshka.app.data.diagnostics
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -28,6 +31,8 @@ object AppDiagnostics {
     private const val TAG = "AppDiagnostics"
     private const val MAX_EVENTS = 600
     private const val MAX_CRASH_FILES = 8
+    /** A report is about the current session: older crashes only bloat it and show old versions. */
+    private const val REPORT_CRASH_AGE_MS = 24 * 60 * 60 * 1000L
 
     private val events = ArrayDeque<String>()
     private val eventsLock = Any()
@@ -73,6 +78,24 @@ object AppDiagnostics {
         diagDir(ctx).listFiles { f -> f.name.startsWith("crash-") }?.sortedBy { it.name } ?: emptyList()
 
     /**
+     * Crashes worth putting in a fresh report: recent and from the same app version.
+     * Crash files are kept for rotation/debugging, but a report must not resurrect an
+     * old 1.1.6 crash (or another version's stack) months later.
+     */
+    private fun reportableCrashFiles(ctx: Context): List<File> {
+        val now = System.currentTimeMillis()
+        val versionMarker = "Киношка ${BuildConfig.VERSION_NAME} ("
+        return savedCrashFiles(ctx).filter { file ->
+            now - file.lastModified() <= REPORT_CRASH_AGE_MS &&
+                runCatching {
+                    file.bufferedReader().use { reader ->
+                        reader.readLine()?.contains(versionMarker) == true
+                    }
+                }.getOrDefault(false)
+        }
+    }
+
+    /**
      * Полный отчёт. [throwable] добавляет секцию текущего краша; последней инлайнится
      * содержимое последнего сохранённого crash-файла — одно отправленное сообщение несёт
      * всю картину.
@@ -85,10 +108,13 @@ object AppDiagnostics {
         appendLine("=== Устройство ===")
         appendLine(runCatching { CrashActivity.collectDeviceInfo() }.getOrDefault("(сбор информации об устройстве не удался)"))
         appendLine()
+        appendLine("=== Сеть ===")
+        appendLine(collectNetworkInfo(ctx))
+        appendLine()
         appendLine("=== События приложения и плеера (кольцевой буфер) ===")
         appendLine(snapshotEvents().ifBlank { "(нет событий)" })
         appendLine()
-        val crashes = savedCrashFiles(ctx)
+        val crashes = reportableCrashFiles(ctx)
         if (crashes.isNotEmpty()) {
             appendLine("=== Сохранённые краш-отчёты ===")
             appendLine(crashes.joinToString("\n") { it.name })
@@ -121,6 +147,38 @@ object AppDiagnostics {
         }
         return file
     }
+
+    /**
+     * Lightweight network snapshot: no DNS/HTTP probes, safe even in the crash handler.
+     * Captive portal / VPN / unvalidated Wi-Fi and the actual DNS servers explain most
+     * "works at home, fails at work" reports.
+     */
+    private fun collectNetworkInfo(ctx: Context): String = runCatching {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+            ?: return@runCatching "(ConnectivityManager недоступен)"
+        val network = cm.activeNetwork ?: return@runCatching "Активная сеть: нет"
+        val caps = cm.getNetworkCapabilities(network)
+        val link = cm.getLinkProperties(network)
+        buildString {
+            val transports = buildList {
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) add("Wi-Fi")
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) add("cellular")
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) add("ethernet")
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) add("VPN")
+            }
+            appendLine("Активная сеть: ${transports.ifEmpty { listOf("неизвестно") }.joinToString(" + ")}")
+            appendLine("Интернет: ${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true}")
+            appendLine("Проверено системой: ${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true}")
+            appendLine("Captive portal: ${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true}")
+            appendLine("Лимитный трафик: ${cm.isActiveNetworkMetered}")
+            appendLine("Интерфейс: ${link?.interfaceName ?: "?"}")
+            appendLine("DNS: ${link?.dnsServers?.joinToString { it.hostAddress ?: "?" } ?: "?"}")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                appendLine("Private DNS: ${link?.privateDnsServerName ?: if (link?.isPrivateDnsActive == true) "auto" else "off"}")
+            }
+            appendLine("HTTP-прокси: ${link?.httpProxy?.toString() ?: "нет"}")
+        }
+    }.getOrElse { "Ошибка сбора сети: ${it.javaClass.simpleName}" }
 
     /**
      * Сбор и отправка: логкат может занять сотни мс, поэтому всё в фоне; из фонового потока

@@ -147,6 +147,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- Уведомления о выходе серий: one-shot на известную дату + ежедневное
+             обновление календаря Shikimori. -->
+        <receiver
+            android:name="hd.kinoshka.app.data.notifications.ReleaseAlarmReceiver"
+            android:exported="false" />
+        <receiver
+            android:name="hd.kinoshka.app.data.notifications.ReleaseCheckReceiver"
+            android:exported="false" />
+
         <provider
             android:name="hd.kinoshka.app.data.update.UpdateFileProvider"
             android:authorities="${applicationId}.fileprovider"
