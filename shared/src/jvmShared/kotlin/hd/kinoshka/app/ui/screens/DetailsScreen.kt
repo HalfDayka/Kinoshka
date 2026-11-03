@@ -149,14 +149,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.ui.graphics.vector.VectorPainter
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Close
@@ -815,8 +816,6 @@ fun DetailsScreen(
                             },
                             onOpenCharacter = { charId -> selectedCharacterId = charId },
                             onOpenGenre = onOpenGenre,
-                            releaseNotificationsEnabled = releaseNotificationsEnabled,
-                            onToggleReleaseNotifications = onToggleReleaseNotifications,
                             // Трейлер: прямой поток (Rutube HLS / hanime mp4) играет нативный
                             // плеер, веб-площадки (YouTube, Sibnet) открываются встроенным браузером.
                             onPlayTrailer = playTrailer
@@ -1498,6 +1497,8 @@ fun DetailsScreen(
                         onBack = onBack,
                         downloadSheet = downloadSheet,
                         castButton = castButton,
+                        releaseNotificationsEnabled = releaseNotificationsEnabled,
+                        onToggleReleaseNotifications = onToggleReleaseNotifications,
                         onOpenCastPicker = {
                             if (isAnime) activeCastAnimeSelection = true
                             else activeCastMovieSelection = true
@@ -1920,8 +1921,6 @@ private fun ActionPanel(
     // без краткого объекта своего totalEpisodes нет, и «Смотрю» показывало
     // голое N вместо N/N. Для кино/сериалов не используется (там считают сезоны).
     animeTotalEpisodes: Int? = null,
-    releaseNotificationsEnabled: Boolean = false,
-    onToggleReleaseNotifications: (() -> Unit)? = null,
     onWatch: () -> Unit,
     onOpenEditor: () -> Unit
 ) {
@@ -2069,43 +2068,6 @@ private fun ActionPanel(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimary
                     )
-                }
-            }
-
-            // Release notifications: bell toggle for the currently open anime.
-            if (onToggleReleaseNotifications != null) {
-                Surface(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(enabled = enabled, onClick = onToggleReleaseNotifications),
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (releaseNotificationsEnabled) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    }
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (releaseNotificationsEnabled) {
-                                Icons.Default.NotificationsActive
-                            } else {
-                                Icons.Default.Notifications
-                            },
-                            contentDescription = if (releaseNotificationsEnabled) {
-                                "Выключить уведомления о новых сериях"
-                            } else {
-                                "Уведомлять о новых сериях"
-                            },
-                            tint = if (releaseNotificationsEnabled) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
                 }
             }
         }
@@ -3731,8 +3693,6 @@ private fun AnimeDetailsLayout(
     onPosterClick: (Offset) -> Unit,
     onOpenCharacter: (Int) -> Unit,
     onOpenGenre: ((genreName: String, isAnime: Boolean) -> Unit)? = null,
-    releaseNotificationsEnabled: Boolean = false,
-    onToggleReleaseNotifications: (() -> Unit)? = null,
     onPlayTrailer: (hd.kinoshka.app.data.model.FilmTrailer) -> Unit = {}
 ) {
     val item = state.item ?: return
@@ -3892,8 +3852,6 @@ private fun AnimeDetailsLayout(
                     profile = state.userProfile,
                     seasons = state.seasons,
                     animeTotalEpisodes = anime?.episodes,
-                    releaseNotificationsEnabled = releaseNotificationsEnabled,
-                    onToggleReleaseNotifications = onToggleReleaseNotifications,
                     onWatch = {
                         onWatch(item)
                     },
@@ -5226,11 +5184,14 @@ private fun DetailsTopBar(
     onBack: () -> Unit,
     downloadSheet: (@Composable (item: FilmDetails, isAnime: Boolean, onDismiss: () -> Unit) -> Unit)? = null,
     castButton: (@Composable (item: FilmDetails, isAnime: Boolean, onOpenCastPicker: () -> Unit) -> Unit)? = null,
+    releaseNotificationsEnabled: Boolean = false,
+    onToggleReleaseNotifications: (() -> Unit)? = null,
     onOpenCastPicker: () -> Unit = {}
 ) {
     val platformActions = rememberKinoPlatformActions()
     val density = LocalDensity.current
     var showTorrentSheet by remember { mutableStateOf(false) }
+    var showActionsMenu by remember { mutableStateOf(false) }
 
     val thresholdPx = with(density) { (if (isAnime) 380.dp else 200.dp).toPx() }
     val fadeRangePx = with(density) { 40.dp.toPx() }
@@ -5290,36 +5251,74 @@ private fun DetailsTopBar(
                     textAlign = TextAlign.Center
                 )
 
-                // Скачивание — платформенный слот: на desktop офлайн-библиотеки нет, кнопка скрыта.
-                if (downloadSheet != null) {
-                    IconButton(
-                        onClick = { showTorrentSheet = true }
-                    ) {
+                // Release notifications: bell lives in the header for anime only.
+                if (isAnime && onToggleReleaseNotifications != null) {
+                    IconButton(onClick = onToggleReleaseNotifications) {
                         Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Скачать",
-                            tint = MaterialTheme.colorScheme.onSurface
+                            imageVector = if (releaseNotificationsEnabled) {
+                                Icons.Default.NotificationsActive
+                            } else {
+                                Icons.Default.Notifications
+                            },
+                            contentDescription = if (releaseNotificationsEnabled) {
+                                "Выключить уведомления о новых сериях"
+                            } else {
+                                "Уведомлять о новых сериях"
+                            },
+                            tint = if (releaseNotificationsEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
                         )
                     }
                 }
-                // Chromecast — платформенный слот рядом со скачиванием.
-                // onOpenCastPicker открывает каст-пикер (та же страница выбора, что у «Смотреть»).
-                castButton?.invoke(item, isAnime, onOpenCastPicker)
-                IconButton(
-                    onClick = {
-                        val shareUrl = if (isAnime) {
-                            item.webUrl ?: "https://shikimori.io/animes/${item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET}"
-                        } else {
-                            item.webUrl ?: "https://www.kinopoisk.ru/film/${item.kinopoiskId}/"
-                        }
-                        platformActions.shareText(shareUrl)
+
+                // Secondary actions (download / cast / share) live in one overflow menu
+                // instead of three separate header icons.
+                Box {
+                    IconButton(onClick = { showActionsMenu = true }) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Ещё",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = "Поделиться",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
+                    DropdownMenu(
+                        expanded = showActionsMenu,
+                        onDismissRequest = { showActionsMenu = false }
+                    ) {
+                        if (downloadSheet != null) {
+                            DropdownMenuItem(
+                                text = { Text("Скачать") },
+                                onClick = {
+                                    showActionsMenu = false
+                                    showTorrentSheet = true
+                                }
+                            )
+                        }
+                        if (castButton != null) {
+                            DropdownMenuItem(
+                                text = { Text("Транслировать на ТВ") },
+                                onClick = {
+                                    showActionsMenu = false
+                                    onOpenCastPicker()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Поделиться") },
+                            onClick = {
+                                showActionsMenu = false
+                                val shareUrl = if (isAnime) {
+                                    item.webUrl ?: "https://shikimori.io/animes/${item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET}"
+                                } else {
+                                    item.webUrl ?: "https://www.kinopoisk.ru/film/${item.kinopoiskId}/"
+                                }
+                                platformActions.shareText(shareUrl)
+                            }
+                        )
+                    }
                 }
             }
         }

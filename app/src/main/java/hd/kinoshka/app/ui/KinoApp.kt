@@ -1330,13 +1330,26 @@ fun KinoApp() {
                                                 ?: vm.detailsState.item?.nameOriginal
                                                 ?: ""
                                             val nextEpisode = (anime?.episodesAired ?: 0) + 1
-                                            ReleaseNotifications.toggle(
+                                            val subscribed = ReleaseNotifications.toggle(
                                                 detailsContext,
                                                 detailsAnimeId,
                                                 title,
                                                 anime?.nextEpisodeAt,
                                                 nextEpisode
                                             )
+                                            Toast.makeText(
+                                                detailsContext,
+                                                if (subscribed) {
+                                                    if (anime?.nextEpisodeAt.isNullOrBlank()) {
+                                                        "Уведомим, когда календарь сообщит дату следующей серии"
+                                                    } else {
+                                                        "Уведомим о выходе следующей серии"
+                                                    }
+                                                } else {
+                                                    "Уведомления о сериях отключены"
+                                                },
+                                                Toast.LENGTH_SHORT
+                                            ).show()
                                             releaseNotificationsVersion++
                                         }
                                     }

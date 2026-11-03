@@ -2898,16 +2898,13 @@ class PlayerActivity :
       // даже ломают идущий resolve), а карточка ошибки выскочила бы на ровном месте.
       if (pendingResolveInFlight) return@launch
       if (pendingStreamLoadIndicator) {
-        pendingStreamLoadIndicator = false
-        viewModel.setLoadingStream(false)
-        // Файл не открылся за 15 c (лог live kp=30276: CDN отдаёт сегменты по 20 c и рвёт
-        // TLS). В Auto делаем одноразовый спуск рунга; в QOM-фильмах спуск ограничен одним
-        // шагом — второй медленный таймаут на том же мёртвом CDN отвечаем переключением
-        // на другой источник, а не прогулкой по лестнице до дна. Флаг читается ДО спуска:
-        // autoDowngradeOnSlowStart сам его ставит, и чтение после вызова делало первый же
-        // таймаут одновременными «спуск + смена источника» (лог live warp kp=5437614).
+        // Файл не открылся за 15 c. Это ещё не приговор: Collaps/медленный CDN часто
+        // отдаёт master.m3u8 только через 30–40 c (live: Гамбол — timeout 15s, FILE_LOADED
+        // на 35–40s). Держим спиннер и даём загрузке ещё 30 c; карточка ошибки появится
+        // только если mpv так и не открыл файл. Если FILE_LOADED придёт раньше,
+        // finishStreamLoadIndicator отменит этот job.
         val steppedBefore = autoSlowStartStepped
-        AppDiagnostics.event("slow-start timeout (15s), steppedBefore=$steppedBefore")
+        AppDiagnostics.event("slow-start warning (15s), steppedBefore=$steppedBefore")
         if (autoDowngradeOnSlowStart() &&
           (effectiveNativePlaybackMode != NativePlaybackMode.QUALITY_ONLY_MOVIE || !steppedBefore)
         ) return@launch
@@ -2919,6 +2916,11 @@ class PlayerActivity :
           ?.let { DdbbStreamResolver.evictResolveCache(it) }
         if (tryAlternativeQomSource()) return@launch
         if (retryQomSingleDubFreshResolve(slowStart = true)) return@launch
+        AppDiagnostics.event("slow-start grace period 30s")
+        kotlinx.coroutines.delay(30_000)
+        if (!pendingStreamLoadIndicator) return@launch
+        pendingStreamLoadIndicator = false
+        viewModel.setLoadingStream(false)
         if (lastStreamLoadRetry == null) {
           // ANIME-launch path не трекает загрузку — «Повторить» реплеит текущий url.
           lastStreamLoadRetry = {
