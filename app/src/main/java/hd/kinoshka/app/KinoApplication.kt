@@ -98,6 +98,9 @@ class KinoApplication : Application(), ImageLoaderFactory {
         // Уведомления о выходе серий: канал + восстановление ежедневной проверки.
         hd.kinoshka.app.data.notifications.ReleaseNotifications.init(this)
 
+        // Collaps: локальные переписанные master-плейлисты (быстрый старт + выбор качества).
+        hd.kinoshka.app.data.source.WebmasterStreamSources.initCacheDir(cacheDir)
+
         // Rutracker: восстановление сессии трекера для шита «Торренты» (без входа
         // раздачи Rutracker не ищутся; пароль не хранится — только кука сессии).
         hd.kinoshka.app.data.source.RutrackerResolver.attachPrefs(

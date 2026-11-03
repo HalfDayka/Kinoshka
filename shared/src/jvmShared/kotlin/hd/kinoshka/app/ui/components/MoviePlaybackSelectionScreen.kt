@@ -95,6 +95,7 @@ import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.CustomSource
 import hd.kinoshka.app.data.source.DdbbStreamResolver
+import hd.kinoshka.app.data.source.WebmasterStreamSources
 import hd.kinoshka.app.data.source.HdrezkaApi
 import hd.kinoshka.app.data.source.MovieStreamResolver
 import hd.kinoshka.app.data.source.PlaybackSources
@@ -1233,7 +1234,7 @@ private suspend fun resolveMoviePick(
             option.movieUrls.firstOrNull() ?: option.episodes.firstOrNull()?.url
         } ?: return null
         val pickedEp = option.episodes.firstOrNull { it.url == targetUrl }
-        val ladder = pickedEp?.ladder?.ifEmpty { null }
+        val rawLadder = pickedEp?.ladder?.ifEmpty { null }
             ?: directParses.flatMap { it.ladders.entries }.firstOrNull { it.key == targetUrl }?.value
             ?: mapOf("Auto" to targetUrl)
         val headers = pickedEp?.headers?.ifEmpty { null }
@@ -1241,6 +1242,15 @@ private suspend fun resolveMoviePick(
             ?: directParses.firstOrNull { it.url == targetUrl }?.headers
             ?: DdbbStreamResolver.directHeaders(kpId, targetUrl).ifEmpty { null }
             ?: DdbbStreamResolver.directHeaders(kpId)
+        val ladder = if (option.sourceId == PlaybackSources.COLLAPS) {
+            WebmasterStreamSources.collapsLocalLadder(
+                targetUrl,
+                pickedEp?.audioTrackIndex ?: 0,
+                headers
+            ) ?: rawLadder
+        } else {
+            rawLadder
+        }
         val bestKey = QUALITY_PREFERENCE_DESC.firstOrNull { ladder.containsKey(it) } ?: ladder.keys.firstOrNull() ?: "Auto"
         val stream = AnimeMediaStream(
             url = ladder[bestKey] ?: targetUrl,

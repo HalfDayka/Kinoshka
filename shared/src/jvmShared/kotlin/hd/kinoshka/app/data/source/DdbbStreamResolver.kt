@@ -559,15 +559,26 @@ object DdbbStreamResolver {
             directLadderPreference.forEach { q -> choice.ladder[q]?.let { put(q, it) } }
             choice.ladder.forEach { (q, u) -> if (!containsKey(q)) put(q, u) }
         }
+        // Collaps master lists every audio rendition twice (normal + failover) and is very
+        // slow to open in mpv. Rewrite it once into a small local playlist with one audio
+        // track and the real 720p/360p variants; this also gives the player a quality menu.
+        val finalLadder = if (winner.sourceName.equals("Collaps", ignoreCase = true)) {
+            WebmasterStreamSources.collapsLocalLadder(winner.url, 0, winner.headers) ?: chosenLadder
+        } else {
+            chosenLadder
+        }
+        val finalUrl = finalLadder[
+            qualityPreference.firstOrNull { finalLadder.containsKey(it) } ?: finalLadder.keys.firstOrNull().orEmpty()
+        ] ?: choice.url
         KLog.i(TAG, "direct catalog merged: winner=${winner.sourceName}, dubs=${merged.voiceRows.size}, " +
             "tracks=${merged.tracks.size}, ladders=${merged.ladders.size}, sources=${parses.map { it.sourceName }}")
         hd.kinoshka.app.data.diagnostics.SharedDiag.event(
             "direct sources: winner=${winner.sourceName}, dubs=${merged.voiceRows.size}, tracks=${merged.tracks.size} (${parses.joinToString { it.sourceName }})"
         )
         return DdbbStream(
-            url = choice.url,
+            url = finalUrl,
             headers = winner.headers,
-            qualities = chosenLadder,
+            qualities = finalLadder,
             sourceName = winner.sourceName,
             translations = merged.voiceRows,
             episodeTracks = merged.tracks,

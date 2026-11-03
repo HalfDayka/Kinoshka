@@ -1474,13 +1474,13 @@ fun DetailsScreen(
                             onOpenNativePlayer?.invoke(
                                 result.stream.url, result.stream.headers, result.stream.qualities,
                                 filmTitle, result.episode.playerEpisodeKey, result.episode.title.orEmpty(), 0,
-                                item.kinopoiskId, "MOVIE", emptyList(), emptyList(), "",
+                                item.kinopoiskId, result.sourceId, emptyList(), emptyList(), "",
                                 result.seriesContext
                             )
                         } else {
                             onOpenNativePlayer?.invoke(
                                 result.stream.url, result.stream.headers, result.stream.qualities,
-                                filmTitle, 1, filmTitle, 0, item.kinopoiskId, "MOVIE",
+                                filmTitle, 1, filmTitle, 0, item.kinopoiskId, result.sourceId,
                                 emptyList(), result.translations, result.currentTranslationId, null
                             )
                         }

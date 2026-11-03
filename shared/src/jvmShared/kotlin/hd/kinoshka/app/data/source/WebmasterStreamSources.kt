@@ -9,6 +9,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -69,6 +71,88 @@ object WebmasterStreamSources {
     // A movie never carries more than a dozen dubs; a season rarely exceeds ~50 episodes.
     private const val VOIDBOOST_MAX_VOICES = 12
     private const val VOIDBOOST_MAX_EPISODES = 60
+
+    /** App cache dir for rewritten Collaps master playlists (set once from KinoApplication). */
+    @Volatile private var collapsCacheDir: File? = null
+    private const val COLLAPS_LADDER_TTL_MS = 10 * 60 * 1000L
+    private data class LadderCacheEntry(val ladder: Map<String, String>, val at: Long)
+    private val collapsLadderCache = ConcurrentHashMap<String, LadderCacheEntry>()
+
+    fun initCacheDir(dir: File?) {
+        collapsCacheDir = dir
+    }
+
+    /**
+     * Collaps master carries 2 video variants and 8 audio renditions (plus failover copies).
+     * mpv spends tens of seconds opening all of them. Rewriting the master into a tiny local
+     * playlist with ONE audio track and one entry per video quality both cuts startup time
+     * and gives the player a real 720p/360p quality ladder.
+     */
+    suspend fun collapsLocalLadder(
+        masterUrl: String,
+        audioIndex: Int,
+        headers: Map<String, String>
+    ): Map<String, String>? = withContext(Dispatchers.IO) {
+        val key = "$masterUrl|$audioIndex"
+        collapsLadderCache[key]?.let { entry ->
+            if (System.currentTimeMillis() - entry.at < COLLAPS_LADDER_TTL_MS) return@withContext entry.ladder
+            collapsLadderCache.remove(key)
+        }
+        val dir = collapsCacheDir ?: return@withContext null
+        val master = fetchHtml(masterUrl, headers["Referer"]) ?: return@withContext null
+        val lines = master.lines()
+        val audioUris = lines.mapNotNull { line ->
+            if (!line.startsWith("#EXT-X-MEDIA:") || !line.contains("GROUP-ID=\"audio0\"")) return@mapNotNull null
+            Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.let { raw ->
+                runCatching { java.net.URI(masterUrl).resolve(raw).toString() }.getOrNull()
+            }
+        }
+        val audio = audioUris.getOrNull(audioIndex) ?: audioUris.firstOrNull()
+        val variants = LinkedHashMap<String, String>()
+        for (index in lines.indices) {
+            val line = lines[index]
+            if (!line.startsWith("#EXT-X-STREAM-INF:")) continue
+            val height = Regex("RESOLUTION=\\d+x(\\d+)").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: continue
+            var next = index + 1
+            while (next < lines.size && (lines[next].isBlank() || lines[next].startsWith("#"))) next++
+            val raw = lines.getOrNull(next)?.trim().takeUnless { it.isNullOrBlank() } ?: continue
+            val absolute = runCatching { java.net.URI(masterUrl).resolve(raw).toString() }.getOrNull() ?: continue
+            val label = "${height}p"
+            // Master lists cdnr first and x-bc failover second for the same resolution.
+            if (label !in variants) variants[label] = absolute
+        }
+        if (variants.isEmpty()) return@withContext null
+        val ordered = variants.entries
+            .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
+            .associateTo(LinkedHashMap()) { it.key to it.value }
+        val outDir = File(dir, "collaps_hls").apply { mkdirs() }
+        val hash = Integer.toHexString(masterUrl.hashCode())
+        val built = LinkedHashMap<String, String>()
+        for ((label, videoUrl) in ordered) {
+            val playlist = buildString {
+                appendLine("#EXTM3U")
+                appendLine("#EXT-X-VERSION:3")
+                if (!audio.isNullOrBlank()) {
+                    appendLine(
+                        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio0\",NAME=\"selected\",DEFAULT=YES," +
+                            "AUTOSELECT=YES,URI=\"$audio\""
+                    )
+                }
+                val height = label.removeSuffix("p")
+                val audioAttr = if (!audio.isNullOrBlank()) "AUDIO=\"audio0\"," else ""
+                appendLine("#EXT-X-STREAM-INF:${audioAttr}RESOLUTION=${height.toIntOrNull()?.let { it * 16 / 9 } ?: 1280}x$height")
+                appendLine(videoUrl)
+            }
+            val file = File(outDir, "collaps_${hash}_${label}_a$audioIndex.m3u8")
+            runCatching { file.writeText(playlist) }.getOrNull() ?: continue
+            built[label] = file.toURI().toString()
+        }
+        if (built.isEmpty()) return@withContext null
+        collapsLadderCache[key] = LadderCacheEntry(built, System.currentTimeMillis())
+        KLog.i(TAG, "collaps local ladder: ${built.keys} audio=$audioIndex")
+        built
+    }
 
     private fun bestOfLadder(ladder: Map<String, String>): Pair<String, String>? =
         ladder.entries.minByOrNull { LADDER_PREFERENCE.indexOf(it.key).let { i -> if (i < 0) Int.MAX_VALUE else i } }
