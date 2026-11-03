@@ -9,7 +9,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -72,23 +71,18 @@ object WebmasterStreamSources {
     private const val VOIDBOOST_MAX_VOICES = 12
     private const val VOIDBOOST_MAX_EPISODES = 60
 
-    /** App cache dir for rewritten Collaps master playlists (set once from KinoApplication). */
-    @Volatile private var collapsCacheDir: File? = null
     private const val COLLAPS_LADDER_TTL_MS = 10 * 60 * 1000L
     private data class LadderCacheEntry(val ladder: Map<String, String>, val at: Long)
     private val collapsLadderCache = ConcurrentHashMap<String, LadderCacheEntry>()
 
-    fun initCacheDir(dir: File?) {
-        collapsCacheDir = dir
-    }
-
     /**
      * Collaps master carries 2 video variants and 8 audio renditions (plus failover copies).
-     * mpv spends tens of seconds opening all of them. Rewriting the master into a tiny local
-     * playlist with ONE audio track and one entry per video quality both cuts startup time
-     * and gives the player a real 720p/360p quality ladder.
+     * Opening it in mpv parses every rendition and is very slow; the player also cannot expose
+     * the variants as qualities. Resolve the master once and hand mpv a two-stream EDL per
+     * quality: one video variant + exactly one audio rendition. mpv then opens two playlists
+     * instead of the whole master, and the quality menu gets real 720p/360p entries.
      */
-    suspend fun collapsLocalLadder(
+    suspend fun collapsQualityLadder(
         masterUrl: String,
         audioIndex: Int,
         headers: Map<String, String>
@@ -98,15 +92,23 @@ object WebmasterStreamSources {
             if (System.currentTimeMillis() - entry.at < COLLAPS_LADDER_TTL_MS) return@withContext entry.ladder
             collapsLadderCache.remove(key)
         }
-        val dir = collapsCacheDir ?: return@withContext null
         val master = fetchHtml(masterUrl, headers["Referer"]) ?: return@withContext null
         val lines = master.lines()
-        val audioUris = lines.mapNotNull { line ->
-            if (!line.startsWith("#EXT-X-MEDIA:") || !line.contains("GROUP-ID=\"audio0\"")) return@mapNotNull null
-            Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.let { raw ->
-                runCatching { java.net.URI(masterUrl).resolve(raw).toString() }.getOrNull()
-            }
+        val audioMedia = lines.mapNotNull { line ->
+            if (!line.startsWith("#EXT-X-MEDIA:") || !line.contains("TYPE=AUDIO")) return@mapNotNull null
+            val group = Regex("""GROUP-ID="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
+                ?: return@mapNotNull null
+            val raw = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
+                ?: return@mapNotNull null
+            val absolute = runCatching { java.net.URI(masterUrl).resolve(raw).toString() }.getOrNull()
+                ?: return@mapNotNull null
+            group to absolute
         }
+        // Collaps normally names the playable group "audio0"; failover copies live in a
+        // separate group and must not win when the primary group is renamed.
+        val audioUris = audioMedia.filter { it.first == "audio0" }.map { it.second }.ifEmpty {
+            audioMedia.filterNot { it.first.contains("failover", ignoreCase = true) }.map { it.second }
+        }.ifEmpty { audioMedia.map { it.second } }
         val audio = audioUris.getOrNull(audioIndex) ?: audioUris.firstOrNull()
         val variants = LinkedHashMap<String, String>()
         for (index in lines.indices) {
@@ -125,33 +127,22 @@ object WebmasterStreamSources {
         if (variants.isEmpty()) return@withContext null
         val ordered = variants.entries
             .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
-            .associateTo(LinkedHashMap()) { it.key to it.value }
-        val outDir = File(dir, "collaps_hls").apply { mkdirs() }
-        val hash = Integer.toHexString(masterUrl.hashCode())
         val built = LinkedHashMap<String, String>()
-        for ((label, videoUrl) in ordered) {
-            val playlist = buildString {
-                appendLine("#EXTM3U")
-                appendLine("#EXT-X-VERSION:3")
-                if (!audio.isNullOrBlank()) {
-                    appendLine(
-                        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio0\",NAME=\"selected\",DEFAULT=YES," +
-                            "AUTOSELECT=YES,URI=\"$audio\""
-                    )
-                }
-                val height = label.removeSuffix("p")
-                val audioAttr = if (!audio.isNullOrBlank()) "AUDIO=\"audio0\"," else ""
-                appendLine("#EXT-X-STREAM-INF:${audioAttr}RESOLUTION=${height.toIntOrNull()?.let { it * 16 / 9 } ?: 1280}x$height")
-                appendLine(videoUrl)
-            }
-            val file = File(outDir, "collaps_${hash}_${label}_a$audioIndex.m3u8")
-            runCatching { file.writeText(playlist) }.getOrNull() ?: continue
-            built[label] = file.toURI().toString()
-        }
+        for ((label, videoUrl) in ordered) built[label] = collapsEdl(videoUrl, audio)
         if (built.isEmpty()) return@withContext null
         collapsLadderCache[key] = LadderCacheEntry(built, System.currentTimeMillis())
-        KLog.i(TAG, "collaps local ladder: ${built.keys} audio=$audioIndex")
+        KLog.i(TAG, "collaps quality ladder: ${built.keys} audio=$audioIndex edl=${audio != null}")
         built
+    }
+
+    /**
+     * mpv EDL with two independent HLS streams (video-only variant + one audio rendition).
+     * The `%n%` fixed-length form keeps the signed query strings (`&`, `;`-free) intact.
+     */
+    private fun collapsEdl(videoUrl: String, audioUrl: String?): String {
+        if (audioUrl.isNullOrBlank()) return videoUrl
+        fun part(url: String) = "%${url.toByteArray(Charsets.UTF_8).size}%$url"
+        return "edl://${part(videoUrl)};!new_stream;${part(audioUrl)}"
     }
 
     private fun bestOfLadder(ladder: Map<String, String>): Pair<String, String>? =

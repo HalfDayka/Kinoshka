@@ -81,6 +81,7 @@ import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.DdbbStreamResolver
+import hd.kinoshka.app.data.source.WebmasterStreamSources
 import hd.kinoshka.app.data.source.MovieStreamResolver
 import hd.kinoshka.app.data.source.ShikimoriVideoApi
 import kotlinx.coroutines.*
@@ -1215,10 +1216,22 @@ class PlayerActivity :
     if (mpvCoreDead) reinitMpvCore()
     // Заблокированные источники (вебмастер-трио, хентай, googlevideo) идут через пользовательский
     // прокси; "" сбрасывает прокси предыдущего потока — turbo/kodik всегда напрямую.
+    // EDL wraps its real streams, so the proxy decision must look at the first inner HTTP url.
     val loadUrl = args.firstOrNull { it.startsWith("http") }
+      ?: args.firstOrNull()?.let(::firstHttpUrlIn)
     MPVLib.setPropertyString("http-proxy", hd.kinoshka.app.data.source.StreamProxyConfig.mpvProxyFor(loadUrl ?: ""))
     AppDiagnostics.event("loadfile: ${args.firstOrNull()?.take(160) ?: "?"}")
     MPVLib.command("loadfile", *args)
+  }
+
+  /** First HTTP(S) url of an mpv EDL (`edl://%n%https…;!new_stream;…`), if any. */
+  private fun firstHttpUrlIn(url: String): String? {
+    if (url.startsWith("http")) return url
+    if (!url.startsWith("edl://")) return null
+    val first = url.removePrefix("edl://").substringBefore(';')
+    return Regex("""^%\d+%(.+)$""", RegexOption.DOT_MATCHES_ALL)
+      .find(first)?.groupValues?.getOrNull(1)
+      ?.takeIf { it.startsWith("http") }
   }
 
   // ==================== Chromecast ====================
@@ -2003,16 +2016,23 @@ class PlayerActivity :
           Toast.makeText(this@PlayerActivity, "Не удалось открыть выбранную озвучку", Toast.LENGTH_SHORT).show()
           return@withContext
         }
-        val ladder = voiceoverLadderFor(url)
         fileName = intent.getStringExtra("title")?.substringBefore(" •")?.ifBlank { "Фильм" } ?: "Фильм"
         mediaIdentifier = stableKinoshkaIdentifier()
           ?: getMediaIdentifierFromUri(Uri.parse(url), fileName)
         MPVLib.setPropertyString("media-title", fileName)
         val headers = voiceoverHeadersFor(track)
         applyHttpHeaders(headers)
-        qomActiveStream = AnimeMediaStream(url = url, qualities = ladder, headers = headers)
-        currentPlayingUrl = url
-        updateAutoRungHint(ladder, url)
+        // Collaps lazy rows are a raw episode master; build the same two-stream EDL ladder as
+        // the picker instead of re-opening the slow full master on a voiceover switch.
+        val collapsLadder = if (track.source == AnimeSourceType.COLLAPS) {
+          WebmasterStreamSources.collapsQualityLadder(url, 0, headers)
+        } else null
+        val ladder = collapsLadder ?: voiceoverLadderFor(url)
+        val stream = AnimeMediaStream(url = url, qualities = ladder, headers = headers)
+        val playUrl = if (collapsLadder != null) autoQualityRungUrl(stream) else url
+        qomActiveStream = stream
+        currentPlayingUrl = playUrl
+        updateAutoRungHint(ladder, playUrl)
         viewModel.setAnimeData(
           emptyList(),
           translations,
@@ -2024,7 +2044,7 @@ class PlayerActivity :
           viewModel.currentAnimeQualityId.value.takeIf { ladder.isNotEmpty() && it != "Auto" && ladder.containsKey(it) } ?: "Auto",
         )
         startAutoQualityWatchdog()
-        mpvLoadFile(url, "replace")
+        mpvLoadFile(playUrl, "replace")
       }
     }
   }
@@ -2153,18 +2173,19 @@ class PlayerActivity :
         }
         val ladder = fresh.qualities.ifEmpty { mapOf("Auto" to url) }
         val stream = AnimeMediaStream(url = url, qualities = ladder, headers = fresh.headers)
+        val playUrl = autoPlaybackUrl(stream)
         qomActiveStream = stream
         currentAnimeStream = stream
-        currentPlayingUrl = url
+        currentPlayingUrl = playUrl
         applyHttpHeaders(fresh.headers)
         viewModel.setAnimeData(emptyList(), translations, null, track.translationId, ladder, "Auto")
-        updateAutoRungHint(ladder, url)
+        updateAutoRungHint(ladder, playUrl)
         startAutoQualityWatchdog()
         beginTrackedStreamLoad(retry = {
           applyHttpHeaders(fresh.headers)
-          mpvLoadFile(url, "replace")
+          mpvLoadFile(playUrl, "replace")
         })
-        mpvLoadFile(url, "replace")
+        mpvLoadFile(playUrl, "replace")
       }
     }
     return true
@@ -2309,14 +2330,26 @@ class PlayerActivity :
     return currentAnimeStream?.headers ?: AnimeStreamResolver.kodikPlaybackHeaders()
   }
 
+  /** True for URLs mpv can open directly: HTTP(S) streams and mpv EDL (separate video/audio). */
+  private fun isPlayableStreamUrl(url: String): Boolean =
+    url.startsWith("http") || url.startsWith("edl://")
+
   /**
    * "Auto" must mean the BEST CONCRETE rung of the active ladder, never the stream's raw
    * base url and never a literal "Auto"/master entry (turbo masters are links mpv cannot
    * open; turbo bases are raw signed tokens that intermittently 404 — live log kp=5457758).
    */
   private fun autoQualityRungUrl(stream: AnimeMediaStream): String =
-    QUALITY_PREFERENCE_DESC.firstNotNullOfOrNull { q -> stream.qualities[q]?.takeIf { it.startsWith("http") } }
+    QUALITY_PREFERENCE_DESC.firstNotNullOfOrNull { q -> stream.qualities[q]?.takeIf(::isPlayableStreamUrl) }
       ?: stream.url
+
+  /**
+   * Start URL for "Auto": providers whose ladder uses an mpv EDL (Collaps) need the concrete
+   * composite rung; everyone else keeps the resolver's verified [AnimeMediaStream.url].
+   */
+  private fun autoPlaybackUrl(stream: AnimeMediaStream): String =
+    if (stream.qualities.values.any { it.startsWith("edl://") }) autoQualityRungUrl(stream)
+    else stream.url
 
   /**
    * PENDING_MOVIE: the player opened before any stream existed. Pull the resolve request from
@@ -2471,14 +2504,15 @@ class PlayerActivity :
             if (payload.context.isDirectSource) {
               val rememberedId = rememberedDubId(seriesTranslationsFor(payload.context, payload.context.currentEpisode))
               if (rememberedId != null) {
-                pickDirectSeriesStream(payload.context, payload.context.currentEpisode, rememberedId, allowFallback = true)
-                  ?.let { picked ->
-                    seriesStream = picked.first
-                    seriesTrId = picked.second
-                    seriesContext = payload.context.copy(
-                      currentEpisode = payload.context.currentEpisode.copy(playerUrl = picked.first.url)
-                    )
-                  }
+                withContext(Dispatchers.IO) {
+                  pickDirectSeriesStream(payload.context, payload.context.currentEpisode, rememberedId, allowFallback = true)
+                }?.let { picked ->
+                  seriesStream = picked.first
+                  seriesTrId = picked.second
+                  seriesContext = payload.context.copy(
+                    currentEpisode = payload.context.currentEpisode.copy(playerUrl = picked.first.url)
+                  )
+                }
               }
             }
             // applyMovieSeriesStream issues loadfile itself; the overlay clears on FILE_LOADED.
@@ -2838,7 +2872,7 @@ class PlayerActivity :
    * On an explicit DUB switch a fallback would play a DIFFERENT voiceover than the one the user
    * tapped — the "several dubs sound the same" bug — so it is disabled there.
    */
-  private fun pickDirectSeriesStream(
+  private suspend fun pickDirectSeriesStream(
     context: MovieSeriesPlaybackContext,
     episode: MovieEpisodeRef,
     translationId: String?,
@@ -2857,7 +2891,7 @@ class PlayerActivity :
       } ?: continue
       val url = ref.playerUrl
       if (url.isBlank()) continue
-      val qualities = LinkedHashMap(DdbbStreamResolver.directQualities(context.kinopoiskId, url).orEmpty())
+      val catalogue = LinkedHashMap(DdbbStreamResolver.directQualities(context.kinopoiskId, url).orEmpty())
       // Per-url headers: a merged direct catalog carries dubs from several providers whose
       // urls need different headers (turbo requires its embed's Referer, VideoCDN none).
       val headers = DdbbStreamResolver.directHeaders(context.kinopoiskId, url).ifEmpty { context.directHeaders }
@@ -2867,11 +2901,21 @@ class PlayerActivity :
         ?.takeIf { it.startsWith("collaps:") }
         ?.substringAfterLast(':')
         ?.toIntOrNull()
+      // Same fast-start ladder as the picker: one video variant + one audio rendition per
+      // quality. Without it every episode switch fell back to the slow full master.
+      val qualities = if (audioIndex != null) {
+        WebmasterStreamSources.collapsQualityLadder(url, audioIndex, headers) ?: catalogue
+      } else {
+        catalogue
+      }
+      val bestKey = QUALITY_PREFERENCE_DESC.firstOrNull { qualities.containsKey(it) }
       val stream = AnimeMediaStream(
+        // Original provider URL stays the fallback/cast target; Auto resolves the concrete
+        // rung (Collaps EDL) from the ladder.
         url = url,
         qualities = qualities,
         headers = headers,
-        quality = qualities.entries.firstOrNull { it.value == url }?.key ?: "Auto",
+        quality = bestKey ?: "Auto",
         audioTrackIndex = audioIndex
       )
       return stream to dub.translationId!!
@@ -3049,8 +3093,8 @@ class PlayerActivity :
   ) {
     val effectiveQuality = requestedQuality.takeIf { it != "Auto" && stream.qualities.containsKey(it) } ?: "Auto"
     // Same Auto guard as setQualityOnlyMovieExtras: a literal Auto entry can be an unplayable
-    // master URL — fall back to the stream's own default instead.
-    val url = if (effectiveQuality == "Auto") stream.url
+    // master URL — Auto resolves the best concrete rung (Collaps: a two-stream EDL).
+    val url = if (effectiveQuality == "Auto") autoPlaybackUrl(stream)
       else stream.qualities[effectiveQuality] ?: stream.url
     val episode = context.currentEpisode
     fileName = "${context.displayTitle} • S${episode.seasonNumber}E${episode.episodeNumber}"
@@ -3093,7 +3137,10 @@ class PlayerActivity :
     // качества после запуска сериала молча игнорировалось (поле было null до первого
     // переключения озвучки/серии), а авто-спуск рунга вообще не работал.
     currentAnimeStream = stream
-    pendingAudioTrackIndex = context.audioTrackIndex ?: stream.audioTrackIndex
+    // An EDL carries its chosen audio rendition already; an index into the old master would
+    // point at a track that no longer exists.
+    pendingAudioTrackIndex = if (url.startsWith("edl://")) null
+      else context.audioTrackIndex ?: stream.audioTrackIndex
     updateAutoRungHint(stream.qualities, url)
     mpvLoadFile(url, "replace")
   }
@@ -3110,11 +3157,14 @@ class PlayerActivity :
   ) {
     val effectiveQuality = requestedQuality.takeIf { it != "Auto" && stream.qualities.containsKey(it) } ?: "Auto"
     // Рунг-мусор ("null" из JSON-null источника) не играется — играет текущий url стрима.
-    val url = stream.qualities[effectiveQuality]?.takeIf { it.startsWith("http") } ?: stream.url
+    val url = if (effectiveQuality == "Auto") autoPlaybackUrl(stream)
+      else stream.qualities[effectiveQuality]?.takeIf(::isPlayableStreamUrl) ?: stream.url
 
     currentAnimeSourceType = sourceType
     currentAnimeStream = stream
-    pendingAudioTrackIndex = stream.audioTrackIndex
+    // EDL already embeds exactly one audio rendition; asking mpv for audio track #N would
+    // target a track that does not exist in the composite.
+    pendingAudioTrackIndex = if (url.startsWith("edl://")) null else stream.audioTrackIndex
     // Watchdog и no-op guard'ы качества читают currentPlayingUrl: без записи первый выбор
     // конкретного качества после загрузки серии сравнивался с null/устаревшим url и
     // бесшовно переоткрывал тот же рунг (жалоба: Auto играет 720 — выбор 720 перезапускал видео).
@@ -3247,7 +3297,7 @@ class PlayerActivity :
    *  Рунг-мусор (пусто/"null" из JSON-null источника) не играется — берётся текущий url стрима. */
   private fun qualityUrlFor(stream: AnimeMediaStream, quality: String): String? = when {
     quality == "Auto" -> autoQualityRungUrl(stream).takeIf { it.isNotBlank() }
-    else -> stream.qualities[quality]?.takeIf { it.startsWith("http") } ?: stream.url.takeIf { it.isNotBlank() }
+    else -> stream.qualities[quality]?.takeIf(::isPlayableStreamUrl) ?: stream.url.takeIf { it.isNotBlank() }
   }
 
   /**
@@ -3272,6 +3322,10 @@ class PlayerActivity :
   /** Что mpv играет прямо сейчас: external-filename выбранного видео-трека, иначе "path"
    *  главного файла (только http — локальные файлы к лестнице качеств не относятся). */
   private fun mpvPlayingUrl(): String? {
+    // EDL is the actual loaded path; its selected track's filename is only the inner video
+    // playlist and would never match the EDL rung in the quality ladder.
+    runCatching { MPVLib.getPropertyString("path") }.getOrNull()
+      ?.takeIf { it.startsWith("edl://") }?.let { return it }
     mpvTracks("video").firstOrNull { it.selected && it.filename != null }?.let { return it.filename }
     return runCatching { MPVLib.getPropertyString("path") }.getOrNull()?.takeIf { it.startsWith("http") }
   }

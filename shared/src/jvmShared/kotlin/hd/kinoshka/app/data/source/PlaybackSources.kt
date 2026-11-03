@@ -259,6 +259,8 @@ object PlaybackSources {
         val lower = dubId.trim().lowercase()
         return when {
             lower == "hdrezka" || lower == "collaps" -> animeSourceTypeFor(lower)
+            // Collaps series tracks are keyed "collaps:0", "collaps:3", … (audio rendition).
+            lower.startsWith("collaps:") -> AnimeSourceType.COLLAPS
             lower.startsWith("turbo|") -> AnimeSourceType.TURBO
             lower.startsWith("videocdn|") -> AnimeSourceType.VIDEOCDN
             lower.startsWith("voidboost|") -> AnimeSourceType.VOIDBOOST

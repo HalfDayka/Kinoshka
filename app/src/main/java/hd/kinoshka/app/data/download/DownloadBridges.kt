@@ -30,8 +30,17 @@ object DownloadBridges {
      */
     fun mediaSource(stream: AnimeMediaStream, preferredQuality: String? = null): MediaDownloader.MediaSource {
         val key = pickCappedQualityKey(stream.qualities, preferredQuality)
-        val url = key?.let { stream.qualities[it] } ?: stream.url
-        return MediaDownloader.MediaSource(url = url, headers = stream.headers, quality = key, qualityCap = preferredQuality)
+        val chosen = key?.let { stream.qualities[it] }
+        // EDL is an mpv composite (separate video + audio streams); the downloader speaks
+        // plain HTTP playlists only, so Collaps downloads fall back to the provider master.
+        val edl = chosen?.startsWith("edl://") == true
+        val url = chosen?.takeIf { !edl } ?: stream.url
+        return MediaDownloader.MediaSource(
+            url = url,
+            headers = stream.headers,
+            quality = key.takeIf { !edl },
+            qualityCap = preferredQuality
+        )
     }
 
     private fun fromStream(stream: AnimeMediaStream, preferredQuality: String? = null) =

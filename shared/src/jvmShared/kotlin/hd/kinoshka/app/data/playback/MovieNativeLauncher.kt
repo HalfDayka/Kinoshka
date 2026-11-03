@@ -24,6 +24,7 @@ import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.DdbbStreamResolver.DdbbStream
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.MovieStreamResolver
+import hd.kinoshka.app.data.source.WebmasterStreamSources
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -139,12 +140,36 @@ object MovieNativeLauncher {
                     if (context != null) {
                         launchedDirect.set(context)
                         val ep = context.currentEpisode
+                        // Collaps episode masters carry 8 audio renditions; the picker builds a
+                        // two-stream EDL for fast start + real qualities. Do the same on the
+                        // direct Play path so it does not fall back to the slow full master.
+                        val collapsAudioIndex = context.candidates.firstOrNull { candidate ->
+                            candidate.translationId?.startsWith("collaps:") == true &&
+                                candidate.episodes.any {
+                                    it.seasonNumber == ep.seasonNumber && it.episodeNumber == ep.episodeNumber
+                                }
+                        }?.translationId?.substringAfterLast(':')?.toIntOrNull()
+                        val catalogue = DdbbStreamResolver.directQualities(context.kinopoiskId, ep.playerUrl).orEmpty()
+                        val qualities = if (collapsAudioIndex != null) {
+                            WebmasterStreamSources.collapsQualityLadder(ep.playerUrl, collapsAudioIndex, harvested.headers)
+                                ?: catalogue
+                        } else {
+                            catalogue
+                        }
+                        val bestKey = QUALITY_PREFERENCE_DESC.firstOrNull { qualities.containsKey(it) }
                         val stream = AnimeMediaStream(
+                            // Original master stays the fallback/cast target; Auto in the player
+                            // picks the best concrete rung (Collaps EDL).
                             url = ep.playerUrl,
                             headers = harvested.headers,
-                            qualities = DdbbStreamResolver.directQualities(context.kinopoiskId, ep.playerUrl).orEmpty()
+                            qualities = qualities,
+                            quality = bestKey ?: "Auto",
+                            audioTrackIndex = collapsAudioIndex
                         )
-                        NativeLaunchPayload.MovieSeries(context, stream)
+                        NativeLaunchPayload.MovieSeries(
+                            context.copy(audioTrackIndex = collapsAudioIndex),
+                            stream
+                        )
                     } else {
                         // Embed without episode structure: voiceover-only playback (ddbb rows only —
                         // the series race never carried a Kodik stream to merge).
@@ -353,12 +378,25 @@ object MovieNativeLauncher {
                     rawUrl.contains(".m3u8", true) || rawUrl.contains(".webm", true) ||
                     rawUrl.contains("/stream/UTN", ignoreCase = true)
                 if (direct) {
-                    val ladder = turboLadder.orEmpty().ifEmpty { mapOf("Auto" to rawUrl) }
+                    val baseLadder = turboLadder.orEmpty().ifEmpty { mapOf("Auto" to rawUrl) }
                     // Per-url headers: a merged direct catalog mixes providers whose urls need
                     // different Referers (turbo vs videocdn/collaps/voidboost).
                     val headers = DdbbStreamResolver.directHeaders(kinopoiskId ?: 0, rawUrl)
                         .ifEmpty { launchStream.headers }
-                    translation to AnimeMediaStream(rawUrl, ladder, headers)
+                    val ladder = if (translation.source == AnimeSourceType.COLLAPS) {
+                        WebmasterStreamSources.collapsQualityLadder(rawUrl, 0, headers) ?: baseLadder
+                    } else {
+                        baseLadder
+                    }
+                    val best = QUALITY_PREFERENCE_DESC.firstOrNull { ladder.containsKey(it) }
+                    translation to AnimeMediaStream(
+                        // Original provider URL stays the fallback/cast target; Auto resolves
+                        // the concrete rung (Collaps EDL) from the ladder.
+                        url = rawUrl,
+                        qualities = ladder,
+                        headers = headers,
+                        quality = best ?: "Auto"
+                    )
                 } else {
                     val ladder = runCatching {
                         AnimeStreamResolver.resolveKodikHls(AnimeStreamResolver.absoluteKodikUrl(rawUrl))

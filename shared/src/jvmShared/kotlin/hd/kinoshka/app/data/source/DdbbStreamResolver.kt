@@ -562,21 +562,18 @@ object DdbbStreamResolver {
         // Collaps master lists every audio rendition twice (normal + failover) and is very
         // slow to open in mpv. Rewrite it once into a small local playlist with one audio
         // track and the real 720p/360p variants; this also gives the player a quality menu.
-        val finalLadder = if (winner.sourceName.equals("Collaps", ignoreCase = true)) {
-            WebmasterStreamSources.collapsLocalLadder(winner.url, 0, winner.headers) ?: chosenLadder
+        val finalLadder = if (winner.sourceName.equals("Collaps", ignoreCase = true) && winner.tracks.isEmpty()) {
+            WebmasterStreamSources.collapsQualityLadder(winner.url, 0, winner.headers) ?: chosenLadder
         } else {
             chosenLadder
         }
-        val finalUrl = finalLadder[
-            qualityPreference.firstOrNull { finalLadder.containsKey(it) } ?: finalLadder.keys.firstOrNull().orEmpty()
-        ] ?: choice.url
         KLog.i(TAG, "direct catalog merged: winner=${winner.sourceName}, dubs=${merged.voiceRows.size}, " +
             "tracks=${merged.tracks.size}, ladders=${merged.ladders.size}, sources=${parses.map { it.sourceName }}")
         hd.kinoshka.app.data.diagnostics.SharedDiag.event(
             "direct sources: winner=${winner.sourceName}, dubs=${merged.voiceRows.size}, tracks=${merged.tracks.size} (${parses.joinToString { it.sourceName }})"
         )
         return DdbbStream(
-            url = finalUrl,
+            url = choice.url,
             headers = winner.headers,
             qualities = finalLadder,
             sourceName = winner.sourceName,
@@ -640,8 +637,9 @@ object DdbbStreamResolver {
      */
     private fun validateDirectUrl(url: String, headers: Map<String, String>): Boolean =
         runCatching {
+            val probeUrl = edlProbeUrl(url) ?: return@runCatching false
             val builder = Request.Builder()
-                .url(url)
+                .url(probeUrl)
                 .header("Range", "bytes=0-1")
                 .header("User-Agent", USER_AGENT)
             headers.forEach { (k, v) ->
@@ -658,6 +656,19 @@ object DdbbStreamResolver {
                 .execute()
                 .use { response -> response.code < 400 }
         }.getOrDefault(false)
+
+    /**
+     * Health-probe target for a playback url: plain HTTP(S) stays as is; an mpv EDL
+     * (`edl://%n%https…;!new_stream;…`) probes its first remote stream, the video playlist.
+     */
+    private fun edlProbeUrl(url: String): String? {
+        if (!url.startsWith("edl://")) return url
+        val first = url.removePrefix("edl://").substringBefore(';')
+        val body = Regex("""^%\d+%(.+)$""", RegexOption.DOT_MATCHES_ALL)
+            .find(first)?.groupValues?.getOrNull(1)
+            ?: first
+        return body.takeIf { it.startsWith("http") }
+    }
 
     /** Public health probe for the player: is this direct CDN url (its token) still answering? */
     suspend fun isDirectUrlAlive(url: String, headers: Map<String, String>): Boolean =

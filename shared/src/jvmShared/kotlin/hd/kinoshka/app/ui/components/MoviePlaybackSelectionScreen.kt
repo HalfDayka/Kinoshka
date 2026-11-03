@@ -1243,7 +1243,7 @@ private suspend fun resolveMoviePick(
             ?: DdbbStreamResolver.directHeaders(kpId, targetUrl).ifEmpty { null }
             ?: DdbbStreamResolver.directHeaders(kpId)
         val ladder = if (option.sourceId == PlaybackSources.COLLAPS) {
-            WebmasterStreamSources.collapsLocalLadder(
+            WebmasterStreamSources.collapsQualityLadder(
                 targetUrl,
                 pickedEp?.audioTrackIndex ?: 0,
                 headers
@@ -1253,7 +1253,9 @@ private suspend fun resolveMoviePick(
         }
         val bestKey = QUALITY_PREFERENCE_DESC.firstOrNull { ladder.containsKey(it) } ?: ladder.keys.firstOrNull() ?: "Auto"
         val stream = AnimeMediaStream(
-            url = ladder[bestKey] ?: targetUrl,
+            // Keep the provider's original URL as the fallback/cast/health target; Auto in the
+            // player resolves the best concrete rung (an EDL for Collaps) from `qualities`.
+            url = targetUrl,
             qualities = ladder,
             headers = headers,
             quality = bestKey,

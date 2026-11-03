@@ -80,6 +80,7 @@ class PlaybackSourcesTest {
         assertEquals(AnimeSourceType.TURBO, PlaybackSources.animeSourceTypeForDubId("turbo|dubljaz"))
         assertEquals(AnimeSourceType.HDREZKA, PlaybackSources.animeSourceTypeForDubId("hdrezka"))
         assertEquals(AnimeSourceType.COLLAPS, PlaybackSources.animeSourceTypeForDubId("collaps"))
+        assertEquals(AnimeSourceType.COLLAPS, PlaybackSources.animeSourceTypeForDubId("collaps:3"))
         assertEquals(AnimeSourceType.VIDEOCDN, PlaybackSources.animeSourceTypeForDubId("videocdn|12"))
         assertEquals(AnimeSourceType.VOIDBOOST, PlaybackSources.animeSourceTypeForDubId("voidboost|anisat"))
         assertEquals(AnimeSourceType.DDBB, PlaybackSources.animeSourceTypeForDubId("tt0133093"))

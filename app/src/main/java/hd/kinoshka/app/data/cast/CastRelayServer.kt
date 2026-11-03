@@ -142,9 +142,12 @@ class CastRelayServer private constructor() : NanoHTTPD("0.0.0.0", 0) {
             Log.i(TAG, "register master $id <- ${ladder.keys.sortedByDescending(::rungHeight)}")
             "http://$host:$listeningPort/c/$id"
         } else {
-            val finalUrl = if (!preferred.isNullOrBlank() && preferred != "Auto") {
+            val requested = if (!preferred.isNullOrBlank() && preferred != "Auto") {
                 ladder[preferred] ?: url
             } else url
+            // EDL is an mpv-only composite (video + audio); Chromecast cannot open it, so a
+            // pinned Collaps rung falls back to the provider's original master url.
+            val finalUrl = if (requested.startsWith("edl://")) url else requested
             val id = UUID.randomUUID().toString().take(8)
             upstreams[id] = SingleUpstream(finalUrl, headers)
             Log.i(TAG, "register http://$host:$listeningPort/c/$id <- ${finalUrl.take(120)}")

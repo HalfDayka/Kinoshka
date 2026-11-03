@@ -15,6 +15,7 @@ import hd.kinoshka.app.data.model.AnimeCatalogStore
 import hd.kinoshka.app.data.model.MovieSeriesContextStore
 import hd.kinoshka.app.data.model.MovieSeriesPlaybackContext
 import hd.kinoshka.app.data.model.NativePlaybackMode
+import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -61,10 +62,17 @@ fun MpvExPlayerScreen(
             val preferredQuality = userStateStore.getPreferredQuality()
             val effectiveQuality = preferredQuality.takeIf { it != "Auto" && qualities.containsKey(it) } ?: "Auto"
             // "Auto" must NOT load a literal Auto entry from the qualities map: turbo's Auto is an
-            // adaptive/master URL mpv frequently cannot open. Auto means the resolver's own pick —
-            // streamUrl is the best concrete variant per the resolver's ladder, and PlayerActivity's
-            // stall watchdog steps it down when the network can't sustain it.
-            val effectiveUrl = if (effectiveQuality == "Auto") streamUrl
+            // adaptive/master URL mpv frequently cannot open. For Collaps the ladder holds
+            // two-stream EDL composites, so Auto picks the best EDL; every other provider keeps
+            // the resolver's verified streamUrl.
+            val autoUrl = if (qualities.values.any { it.startsWith("edl://") }) {
+                QUALITY_PREFERENCE_DESC.firstNotNullOfOrNull { q ->
+                    qualities[q]?.takeIf { it.startsWith("edl://") }
+                } ?: streamUrl
+            } else {
+                streamUrl
+            }
+            val effectiveUrl = if (effectiveQuality == "Auto") autoUrl
                 else qualities[effectiveQuality] ?: streamUrl
 
             if (!pendingLaunch) {
