@@ -109,8 +109,12 @@ fun getTrackTitle(
     return stringResource(R.string.player_sheets_track_title_wo_lang, track.id, fileName)
   }
 
-  // Build title from available metadata
-  val hasTitle = !track.title.isNullOrBlank()
+  // Build title from available metadata. HLS/EDL demuxers sometimes put the stream URL into
+  // `title`; never show that in the track picker.
+  val displayTitle = track.title?.takeUnless {
+    it.contains("://") || it.startsWith("http", ignoreCase = true)
+  }
+  val hasTitle = !displayTitle.isNullOrBlank()
   val hasLang = !track.lang.isNullOrBlank()
 
   return when {
@@ -118,10 +122,10 @@ fun getTrackTitle(
       stringResource(
         R.string.player_sheets_track_title_w_lang,
         track.id,
-        track.title,
+        displayTitle!!,
         track.lang,
       )
-    hasTitle -> stringResource(R.string.player_sheets_track_title_wo_lang, track.id, track.title)
+    hasTitle -> stringResource(R.string.player_sheets_track_title_wo_lang, track.id, displayTitle!!)
     hasLang -> stringResource(R.string.player_sheets_track_lang_wo_title, track.id, track.lang)
     track.isSubtitle -> stringResource(R.string.player_sheets_chapter_title_substitute_subtitle, track.id)
     track.isAudio -> stringResource(R.string.player_sheets_chapter_title_substitute_audio, track.id)

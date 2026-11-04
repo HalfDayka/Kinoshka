@@ -547,6 +547,13 @@ fun HomeScreen(
         onDiscoverReset()
     }
     var libraryTab by rememberSaveable { mutableStateOf(LibraryTab.WATCHING) }
+    // Видимые вкладки в пользовательском порядке (настройки «Библиотека»).
+    val libraryTabs = remember(state.libraryTabOrder, state.libraryTabHidden) {
+        val ordered = state.libraryTabOrder.mapNotNull { name ->
+            LibraryTab.entries.firstOrNull { it.name == name }
+        }.filter { it.name !in state.libraryTabHidden }
+        ordered.ifEmpty { listOf(LibraryTab.WATCHING) }
+    }
     var libraryFilter by rememberSaveable { mutableStateOf(LibraryFilterType.ALL) }
     // topSignal прокручивает страницы библиотеки к началу (клик по вкладке, смена сортировки);
     // resetCount пересоздаёт пейджер на «Смотрю» (повторный тап «Библиотека», возврат из ленты).
@@ -961,9 +968,13 @@ fun HomeScreen(
                     when (section) {
                         MainSection.LIBRARY -> key(libraryResetCount) {
                             val pagerState = rememberPagerState(
-                                initialPage = libraryTab.ordinal,
-                                pageCount = { LibraryTab.entries.size }
+                                initialPage = libraryTabs.indexOf(libraryTab).coerceAtLeast(0),
+                                pageCount = { libraryTabs.size }
                             )
+                            LaunchedEffect(libraryTabs) {
+                                val target = libraryTabs.indexOf(libraryTab).takeIf { it >= 0 } ?: 0
+                                if (pagerState.currentPage != target) pagerState.scrollToPage(target)
+                            }
                             // Скролл каждой вкладки живёт выше пейджера: HorizontalPager выкидывает
                             // страницы вне вьюпорта из композиции. Обычный remember здесь не
                             // выживает даже уход на details/{id}: NavHost снимает весь home с
@@ -1005,12 +1016,13 @@ fun HomeScreen(
                             }
 
                             LaunchedEffect(pagerState.settledPage) {
-                                libraryTab = LibraryTab.entries[pagerState.settledPage]
+                                libraryTabs.getOrNull(pagerState.settledPage)?.let { libraryTab = it }
                             }
 
                             Column(modifier = Modifier.fillMaxSize()) {
                                 LibraryTabs(
                                     pagerState = pagerState,
+                                    tabs = libraryTabs,
                                     onSelect = { target ->
                                         libraryTab = target
                                         libraryTopSignal++
@@ -1035,7 +1047,7 @@ fun HomeScreen(
                                     pageSpacing = 10.dp,
                                     modifier = Modifier.fillMaxSize()
                                 ) { page ->
-                                    val pageTab = LibraryTab.entries[page]
+                                    val pageTab = libraryTabs.getOrNull(page) ?: LibraryTab.WATCHING
                                     val items = libraryItemsByTab[pageTab].orEmpty()
                                     // The library has its own content filter (libraryFilter).
                                     // Do not also filter it by the global Discover/Search type:
@@ -1845,7 +1857,8 @@ private fun LibraryTabs(
     pagerState: PagerState,
     onSelect: (LibraryTab) -> Unit,
     // Удержание на заголовке раздела: статистика вкладки (кол-во тайтлов + разбивка по типам).
-    onTabLongClick: (LibraryTab) -> Unit = {}
+    onTabLongClick: (LibraryTab) -> Unit = {},
+    tabs: List<LibraryTab> = LibraryTab.entries
 ) {
     val scope = rememberCoroutineScope()
 
@@ -1857,7 +1870,7 @@ private fun LibraryTabs(
         divider = {},
         modifier = Modifier.fillMaxWidth()
     ) {
-        LibraryTab.entries.forEachIndexed { index, tab ->
+        tabs.forEachIndexed { index, tab ->
             val isSelected = pagerState.currentPage == index
             Box(
                 contentAlignment = Alignment.Center,

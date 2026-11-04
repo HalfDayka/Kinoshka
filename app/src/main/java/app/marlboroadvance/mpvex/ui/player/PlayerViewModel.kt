@@ -410,7 +410,12 @@ class PlayerViewModel(
   val chapters: StateFlow<List<dev.vivvvek.seeker.Segment>> =
     MPVLib.propNode["chapter-list"]
       .map { node ->
-        node?.toObject<List<ChapterNode>>(json)?.map { it.toSegment() }?.toImmutableList()
+        node?.toObject<List<ChapterNode>>(json)
+          // HLS demuxers manufacture a "chapter" per segment and use the segment URL as its
+          // title. Those fake chapters leaked raw CDN links into the top bar and chapters list.
+          ?.filterNot { it.title.contains("://") || it.title.startsWith("http", ignoreCase = true) }
+          ?.map { it.toSegment() }
+          ?.toImmutableList()
           ?: persistentListOf()
       }.stateIn(viewModelScope, SharingStarted.Lazily, persistentListOf())
 

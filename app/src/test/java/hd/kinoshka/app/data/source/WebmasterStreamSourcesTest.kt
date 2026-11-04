@@ -139,6 +139,19 @@ class WebmasterStreamSourcesTest {
     }
 
     @Test
+    fun `collaps audio order maps display names to master renditions`() {
+        val html = "makePlayer({playlist:{seasons:[{season:1,episodes:[" +
+            "{episode:1,hls:\"https://c/e1.m3u8\",audio:{order:[3,1],names:[\"Первый\",\"Второй\"]}}" +
+            "]}]}});"
+        val parse = WebmasterStreamSources.parseCollapsMakePlayer(html)
+
+        assertNotNull(parse)
+        val episode = parse!!.seasons[0].episodes[0]
+        assertEquals(listOf("Первый", "Второй"), episode.audioNames)
+        assertEquals(listOf(3, 1), episode.audioOrder)
+    }
+
+    @Test
     fun `redirect target resolves relative locations and upgrades cleartext`() {
         assertEquals(
             "https://mirror.example.net/embed/460586?s=1",

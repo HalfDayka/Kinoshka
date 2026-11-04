@@ -47,6 +47,8 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
@@ -116,6 +118,10 @@ fun SettingsScreen(
     selectedShowFpsCounter: Boolean,
     fastEpisodeLaunch: Boolean = false,
     onFastEpisodeLaunchChanged: ((Boolean) -> Unit)? = null,
+    autoPlayNextEpisode: Boolean = true,
+    onAutoPlayNextEpisodeChanged: ((Boolean) -> Unit)? = null,
+    autoResumePlayback: Boolean = false,
+    onAutoResumePlaybackChanged: ((Boolean) -> Unit)? = null,
     onThemeModeSelected: (AppThemeMode) -> Unit,
     onHideRussianChanged: (Boolean) -> Unit,
     onShowFpsCounterChanged: (Boolean) -> Unit,
@@ -196,7 +202,7 @@ fun SettingsScreen(
                     KinoSettingsDivider()
                     KinoSettingsRow(
                         title = "Библиотека",
-                        summary = "Размер плиток: ${selectedLibraryTileSize.toSettingsLabel()}",
+                        summary = "Размер плиток, вкладки и их порядок",
                         // Книги на полке, как в пилюле, а не список.
                         icon = if (libraryIconContent == null) LibraryShelfIcon else null,
                         iconContent = libraryIconContent,
@@ -215,7 +221,9 @@ fun SettingsScreen(
             }
         }
         // Плеер всегда mpvEx (выбора больше нет): секция видна, пока есть хоть одна строка.
-        if (onOpenPlayerSettings != null || onOpenSources != null || onFastEpisodeLaunchChanged != null) {
+        if (onOpenPlayerSettings != null || onOpenSources != null ||
+            onFastEpisodeLaunchChanged != null || onAutoPlayNextEpisodeChanged != null
+        ) {
             item {
                 KinoSettingsSectionHeader("Плеер")
             }
@@ -238,8 +246,26 @@ fun SettingsScreen(
                             onClick = onOpenSources
                         )
                     }
-                    if (onFastEpisodeLaunchChanged != null) {
+                    if (onAutoPlayNextEpisodeChanged != null) {
                         if (onOpenPlayerSettings != null || onOpenSources != null) KinoSettingsDivider()
+                        KinoSettingsRow(
+                            title = "Продолжать серии автоматически",
+                            summary = if (autoPlayNextEpisode) {
+                                "Следующая серия включается сама после окончания текущей"
+                            } else {
+                                "После серии появится плашка «Продолжить с N»"
+                            },
+                            icon = Icons.Outlined.SkipNext,
+                            trailing = {
+                                Switch(
+                                    checked = autoPlayNextEpisode,
+                                    onCheckedChange = onAutoPlayNextEpisodeChanged
+                                )
+                            }
+                        )
+                    }
+                    if (onFastEpisodeLaunchChanged != null) {
+                        if (onOpenPlayerSettings != null || onOpenSources != null || onAutoPlayNextEpisodeChanged != null) KinoSettingsDivider()
                         KinoSettingsRow(
                             title = "Быстрый запуск серий (экспериментально)",
                             summary = "Тап по серии сразу играет её с любимой озвучкой и источником",
@@ -248,6 +274,26 @@ fun SettingsScreen(
                                 Switch(
                                     checked = fastEpisodeLaunch,
                                     onCheckedChange = onFastEpisodeLaunchChanged
+                                )
+                            }
+                        )
+                    }
+                    if (onAutoResumePlaybackChanged != null) {
+                        if (onOpenPlayerSettings != null || onOpenSources != null ||
+                            onAutoPlayNextEpisodeChanged != null || onFastEpisodeLaunchChanged != null
+                        ) KinoSettingsDivider()
+                        KinoSettingsRow(
+                            title = "Продолжать с места остановки",
+                            summary = if (autoResumePlayback) {
+                                "Плеер сразу перематывает на сохранённую позицию"
+                            } else {
+                                "При запуске появится плашка «Продолжить с ...»"
+                            },
+                            icon = Icons.Outlined.PlayArrow,
+                            trailing = {
+                                Switch(
+                                    checked = autoResumePlayback,
+                                    onCheckedChange = onAutoResumePlaybackChanged
                                 )
                             }
                         )
@@ -1240,7 +1286,7 @@ fun settingsSearchEntries(
 ): List<SettingsSearchEntry> = buildList {
     add(SettingsSearchEntry("Тема", "Внешний вид приложения", "тема тёмная светлая amoled оформление внешность", "settings"))
     add(SettingsSearchEntry("Обзор", "Размер плиток страницы", "обзор плитки размер сетка крупные мелкие", "settings_overview"))
-    add(SettingsSearchEntry("Библиотека", "Размер плиток страницы", "библиотека плитки размер сетка крупные мелкие", "settings_library"))
+    add(SettingsSearchEntry("Библиотека", "Размер плиток и вкладки страницы", "библиотека плитки размер сетка крупные мелкие вкладки порядок скрыть", "settings_library"))
     add(SettingsSearchEntry("Навигационное меню", "Вкладки пилюли: порядок, видимость, вибрация", "меню навигация вкладки пилюля порядок скрыть вибрация вибро тактильный", "nav_menu"))
     if (hasPlayerSettings) {
         add(SettingsSearchEntry("Настройки плеера mpvEx", "Скорость, жесты, субтитры, декодер", "mpvex скорость жесты субтитры декодер сброс плеер", "player_settings"))

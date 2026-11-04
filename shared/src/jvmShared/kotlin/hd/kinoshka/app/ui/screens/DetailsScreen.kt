@@ -156,6 +156,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.Add
@@ -1474,7 +1477,7 @@ fun DetailsScreen(
                             onOpenNativePlayer?.invoke(
                                 result.stream.url, result.stream.headers, result.stream.qualities,
                                 filmTitle, result.episode.playerEpisodeKey, result.episode.title.orEmpty(), 0,
-                                item.kinopoiskId, result.sourceId, emptyList(), emptyList(), "",
+                                item.kinopoiskId, result.sourceId, emptyList(), emptyList(), result.currentTranslationId,
                                 result.seriesContext
                             )
                         } else {
@@ -1912,6 +1915,55 @@ private fun PosterPreviewDialog(
     }
 }
 
+private fun formatProgressText(
+    watchedSeasons: Int?,
+    watchedEpisodes: Int?,
+    totalEpisodes: Int?,
+    seasons: List<SeasonItem>,
+    isAnime: Boolean = false,
+): String {
+    val watchedEp = watchedEpisodes
+    if (watchedEp == null || watchedEp <= 0) {
+        return if (watchedSeasons != null && watchedSeasons > 0) " с.$watchedSeasons" else ""
+    }
+    val sortedSeasons = seasons.filter { it.number > 0 }.sortedBy { it.number }
+    // Multi-season movies/series: "Сезон 1/3 Серия 12/24" instead of a cumulative "17/32".
+    if (!isAnime && sortedSeasons.size > 1) {
+        val currentSeason = watchedSeasons?.takeIf { it > 0 } ?: 1
+        val currentSeasonInfo = sortedSeasons.firstOrNull { it.number == currentSeason }
+            ?: sortedSeasons.first()
+        val totalInSeason = currentSeasonInfo.episodes.orEmpty().size.coerceAtLeast(1)
+        val currentEpisode = watchedEp.coerceIn(1, totalInSeason)
+        return " Сезон ${currentSeasonInfo.number}/${sortedSeasons.size} " +
+            "Серия $currentEpisode/$totalInSeason"
+    }
+
+    var cumulativeWatched = 0
+    var cumulativeTotal = 0
+    val currentSeasonNum = watchedSeasons ?: 1
+    for (season in sortedSeasons) {
+        val epCount = season.episodes.orEmpty().size
+        when {
+            season.number < currentSeasonNum -> {
+                cumulativeWatched += epCount
+                cumulativeTotal += epCount
+            }
+            season.number == currentSeasonNum -> {
+                cumulativeWatched += watchedEp.coerceAtMost(epCount)
+                cumulativeTotal += epCount
+            }
+            else -> cumulativeTotal += epCount
+        }
+    }
+    return if (cumulativeWatched > 0) {
+        val totalStr = if (cumulativeTotal > 0) "/$cumulativeTotal" else (totalEpisodes?.let { "/$it" } ?: "")
+        " $cumulativeWatched$totalStr"
+    } else {
+        val totalStr = totalEpisodes?.let { "/$it" } ?: ""
+        " $watchedEp$totalStr"
+    }
+}
+
 @Composable
 private fun ActionPanel(
     enabled: Boolean,
@@ -1921,6 +1973,7 @@ private fun ActionPanel(
     // без краткого объекта своего totalEpisodes нет, и «Смотрю» показывало
     // голое N вместо N/N. Для кино/сериалов не используется (там считают сезоны).
     animeTotalEpisodes: Int? = null,
+    isAnime: Boolean = false,
     onWatch: () -> Unit,
     onOpenEditor: () -> Unit
 ) {
@@ -1929,43 +1982,17 @@ private fun ActionPanel(
     val watchedSeasons = profile?.watchedSeasons
     val watchedEp = profile?.watchedEpisodes
     val totalEp = profile?.totalEpisodes ?: animeTotalEpisodes?.takeIf { it > 0 }
-    val progressText = remember(watchedSeasons, watchedEp, totalEp, seasons) {
-        if (watchedEp == null || watchedEp <= 0) {
-            if (watchedSeasons != null && watchedSeasons > 0) " с.$watchedSeasons" else ""
-        } else {
-            var cumulativeWatched = 0
-            var cumulativeTotal = 0
-            val currentSeasonNum = watchedSeasons ?: 1
-
-            if (seasons.isNotEmpty()) {
-                val sortedSeasons = seasons.filter { it.number > 0 }.sortedBy { it.number }
-                for (season in sortedSeasons) {
-                    val epCount = season.episodes.orEmpty().size
-                    if (season.number < currentSeasonNum) {
-                        cumulativeWatched += epCount
-                        cumulativeTotal += epCount
-                    } else if (season.number == currentSeasonNum) {
-                        cumulativeWatched += watchedEp.coerceAtMost(epCount)
-                        cumulativeTotal += epCount
-                    } else {
-                        cumulativeTotal += epCount
-                    }
-                }
-            }
-
-            if (cumulativeWatched > 0) {
-                val totalStr = if (cumulativeTotal > 0) "/$cumulativeTotal" else (totalEp?.let { "/$it" } ?: "")
-                " $cumulativeWatched$totalStr"
-            } else {
-                val totalStr = totalEp?.let { "/$it" } ?: ""
-                " $watchedEp$totalStr"
-            }
-        }
+    val progressText = remember(watchedSeasons, watchedEp, totalEp, seasons, isAnime) {
+        formatProgressText(watchedSeasons, watchedEp, totalEp, seasons, isAnime)
     }
 
     val statusText = when (status) {
         UserFilmStatus.COMPLETED -> if (userRating != null) "Просмотрено · $userRating" else "Просмотрено"
-        UserFilmStatus.WATCHING -> "Смотрю$progressText"
+        UserFilmStatus.WATCHING -> if (!isAnime && seasons.count { it.number > 0 } > 1) {
+            progressText.trim()
+        } else {
+            "Смотрю$progressText"
+        }
         UserFilmStatus.PLANNED -> "В планах"
         UserFilmStatus.REWATCHING -> "Пересматриваю$progressText"
         UserFilmStatus.ON_HOLD -> "Отложено$progressText"
@@ -3852,6 +3879,7 @@ private fun AnimeDetailsLayout(
                     profile = state.userProfile,
                     seasons = state.seasons,
                     animeTotalEpisodes = anime?.episodes,
+                    isAnime = true,
                     onWatch = {
                         onWatch(item)
                     },
@@ -5291,6 +5319,9 @@ private fun DetailsTopBar(
                         if (downloadSheet != null) {
                             DropdownMenuItem(
                                 text = { Text("Скачать") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Download, contentDescription = null)
+                                },
                                 onClick = {
                                     showActionsMenu = false
                                     showTorrentSheet = true
@@ -5300,6 +5331,9 @@ private fun DetailsTopBar(
                         if (castButton != null) {
                             DropdownMenuItem(
                                 text = { Text("Транслировать на ТВ") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Cast, contentDescription = null)
+                                },
                                 onClick = {
                                     showActionsMenu = false
                                     onOpenCastPicker()
@@ -5308,6 +5342,9 @@ private fun DetailsTopBar(
                         }
                         DropdownMenuItem(
                             text = { Text("Поделиться") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Share, contentDescription = null)
+                            },
                             onClick = {
                                 showActionsMenu = false
                                 val shareUrl = if (isAnime) {
@@ -6407,41 +6444,17 @@ private fun DetailsTvHeaderText(
     val watchedSeasons = profile?.watchedSeasons
     val watchedEp = profile?.watchedEpisodes
     val totalEp = profile?.totalEpisodes ?: animeTotalEpisodes?.takeIf { it > 0 }
-    val progressText = remember(watchedSeasons, watchedEp, totalEp, seasons) {
-        if (watchedEp == null || watchedEp <= 0) {
-            if (watchedSeasons != null && watchedSeasons > 0) " с.$watchedSeasons" else ""
-        } else {
-            var cumulativeWatched = 0
-            var cumulativeTotal = 0
-            val currentSeasonNum = watchedSeasons ?: 1
-            if (seasons.isNotEmpty()) {
-                val sortedSeasons = seasons.filter { it.number > 0 }.sortedBy { it.number }
-                for (season in sortedSeasons) {
-                    val epCount = season.episodes.orEmpty().size
-                    if (season.number < currentSeasonNum) {
-                        cumulativeWatched += epCount
-                        cumulativeTotal += epCount
-                    } else if (season.number == currentSeasonNum) {
-                        cumulativeWatched += watchedEp.coerceAtMost(epCount)
-                        cumulativeTotal += epCount
-                    } else {
-                        cumulativeTotal += epCount
-                    }
-                }
-            }
-            if (cumulativeWatched > 0) {
-                val totalStr = if (cumulativeTotal > 0) "/$cumulativeTotal" else (totalEp?.let { "/$it" } ?: "")
-                " $cumulativeWatched$totalStr"
-            } else {
-                val totalStr = totalEp?.let { "/$it" } ?: ""
-                " $watchedEp$totalStr"
-            }
-        }
+    val progressText = remember(watchedSeasons, watchedEp, totalEp, seasons, isAnime) {
+        formatProgressText(watchedSeasons, watchedEp, totalEp, seasons, isAnime)
     }
     val statusText = when (status) {
         // Текст 1-в-1 как в мобильной ActionPanel; звезда оценки — отдельной иконкой справа.
         UserFilmStatus.COMPLETED -> if (userRating != null) "Просмотрено · $userRating" else "Просмотрено"
-        UserFilmStatus.WATCHING -> "Смотрю$progressText"
+        UserFilmStatus.WATCHING -> if (!isAnime && seasons.count { it.number > 0 } > 1) {
+            progressText.trim()
+        } else {
+            "Смотрю$progressText"
+        }
         UserFilmStatus.PLANNED -> "В планах"
         UserFilmStatus.REWATCHING -> "Пересматриваю$progressText"
         UserFilmStatus.ON_HOLD -> "Отложено$progressText"

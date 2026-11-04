@@ -506,6 +506,8 @@ object WebmasterStreamSources {
         val hls: String,
         val title: String?,
         val audioNames: List<String>,
+        /** `audio.order`: имя i играет из аудиодорожки order[i] master-плейлиста. */
+        val audioOrder: List<Int> = emptyList(),
         /** Готовый progressive MP4 с вшитым аудио (Collaps `download`). */
         val mp4: String? = null
     )
@@ -551,15 +553,19 @@ object WebmasterStreamSources {
                     val playable = ep.hls
                     ladders.putIfAbsent(playable, mapOf("Auto" to playable))
                     val names = ep.audioNames.ifEmpty { listOf("Collaps") }
+                    // `audio.order` maps a display name to its real rendition index in the
+                    // master. Ignoring it selected the wrong voice in multi-audio Collaps.
+                    val order = ep.audioOrder.takeIf { it.size == names.size } ?: names.indices.toList()
                     names.forEachIndexed { index, name ->
+                        val realIndex = order.getOrNull(index) ?: index
                         tracks += DdbbEpisodeTrack(
-                            dubId = "collaps:$index",
+                            dubId = "collaps:$realIndex",
                             dubTitle = name,
                             seasonNumber = season.number,
                             episodeNumber = ep.number,
                             title = ep.title,
                             playerUrl = playable,
-                            audioTrackIndex = index.takeIf { ep.audioNames.isNotEmpty() }
+                            audioTrackIndex = realIndex
                         )
                     }
                 }
@@ -616,6 +622,7 @@ object WebmasterStreamSources {
                             hls = hls,
                             title = e.optString("title").trim().takeIf(String::isNotEmpty),
                             audioNames = audioNames(e),
+                            audioOrder = audioOrder(e),
                             mp4 = collapsMp4(e.optString("download"))
                         )
                     }
@@ -689,6 +696,13 @@ object WebmasterStreamSources {
     private fun audioNames(obj: org.json.JSONObject): List<String> =
         obj.optJSONObject("audio")?.optJSONArray("names")?.let { arr ->
             (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf(String::isNotEmpty) }
+        } ?: emptyList()
+
+    private fun audioOrder(obj: org.json.JSONObject): List<Int> =
+        obj.optJSONObject("audio")?.optJSONArray("order")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optInt(i, -1).takeIf { it >= 0 }
+            }
         } ?: emptyList()
 
     // --- Voidboost (Rezka backend) ----------------------------------------------------------

@@ -54,6 +54,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -475,6 +476,7 @@ fun PlayerControls(
         ) {
           nextEpisode?.let { ep ->
             NextEpisodeOverlay(
+              nextEpisode = ep,
               countdown = nextEpisodeCountdown,
               onPlayNext = {
                 activity.cancelNextEpisodeCountdown()
@@ -1607,10 +1609,12 @@ fun PlayerControls(
  */
 @Composable
 private fun NextEpisodeOverlay(
+  nextEpisode: Int,
   countdown: Int,
   onPlayNext: () -> Unit,
   onCancel: () -> Unit,
 ) {
+  val auto = countdown > 0
   Surface(
     shape = RoundedCornerShape(50),
     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
@@ -1622,7 +1626,7 @@ private fun NextEpisodeOverlay(
       modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
     ) {
       Text(
-        text = "Следующая серия через ${countdown} с",
+        text = if (auto) "Следующая серия через ${countdown} с" else "Продолжить с серии $nextEpisode",
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.SemiBold,
         maxLines = 1
@@ -1636,8 +1640,8 @@ private fun NextEpisodeOverlay(
         contentAlignment = Alignment.Center
       ) {
         Icon(
-          imageVector = Icons.Default.SkipNext,
-          contentDescription = "Включить сейчас",
+          imageVector = if (auto) Icons.Default.SkipNext else Icons.Default.PlayArrow,
+          contentDescription = if (auto) "Включить сейчас" else "Продолжить",
           tint = MaterialTheme.colorScheme.onPrimary,
           modifier = Modifier.size(18.dp)
         )

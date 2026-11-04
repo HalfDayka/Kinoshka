@@ -223,6 +223,8 @@ data class HomeUiState(
     ),
     val showFpsCounter: Boolean = false,
     val fastEpisodeLaunch: Boolean = false,
+    val autoPlayNextEpisode: Boolean = true,
+    val autoResumePlayback: Boolean = false,
     val filterState: SearchFilterState = SearchFilterState(),
     val availableGenres: List<FilterItem> = emptyList(),
     val availableCountries: List<FilterItem> = emptyList(),
@@ -257,6 +259,11 @@ data class HomeUiState(
     val navOrder: List<String> = listOf("LIBRARY", "DISCOVER", "FEED", "PROFILE"),
     /** Скрытые вкладки пилюли (подмножество navOrder). */
     val navHidden: Set<String> = emptySet(),
+    /** Вкладки Библиотеки: порядок = LibraryTab.name. */
+    val libraryTabOrder: List<String> = listOf(
+        "HISTORY", "WATCHING", "PLANNED", "WATCHED", "REWATCHING", "ON_HOLD", "DROPPED"
+    ),
+    val libraryTabHidden: Set<String> = emptySet(),
     /** Вибрация сияния pull-to-refresh: мастер-тумблер и сила 0..1. */
     val navHapticsEnabled: Boolean = true,
     val navHapticScale: Float = 1f,
@@ -4503,6 +4510,37 @@ class FilmsViewModel(
         uiState = uiState.copy(navHapticsEnabled = enabled)
     }
 
+    /** Перестановка вкладки Библиотеки (индексы — по текущему libraryTabOrder). */
+    fun moveLibraryTab(fromIndex: Int, toIndex: Int) {
+        val cur = uiState.libraryTabOrder.toMutableList()
+        if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return
+        val item = cur.removeAt(fromIndex)
+        cur.add(toIndex, item)
+        userStateStore.setLibraryTabOrder(cur)
+        uiState = uiState.copy(libraryTabOrder = cur)
+    }
+
+    /** Видимость вкладки Библиотеки; последнюю видимую спрятать нельзя. */
+    fun setLibraryTabVisible(name: String, visible: Boolean) {
+        val hidden = uiState.libraryTabHidden.toMutableSet()
+        if (visible) {
+            if (!hidden.remove(name)) return
+        } else {
+            if (name in hidden) return
+            if (uiState.libraryTabOrder.count { it !in hidden } <= 1) return
+            hidden.add(name)
+        }
+        userStateStore.setLibraryTabHidden(hidden)
+        uiState = uiState.copy(libraryTabHidden = hidden)
+    }
+
+    fun resetLibraryTabs() {
+        val order = userStateStore.defaultLibraryTabOrder()
+        userStateStore.setLibraryTabOrder(order)
+        userStateStore.setLibraryTabHidden(emptySet())
+        uiState = uiState.copy(libraryTabOrder = order, libraryTabHidden = emptySet())
+    }
+
     fun setNavHapticScale(scale: Float) {
         val clean = scale.coerceIn(0f, 1f)
         userStateStore.setNavHapticScale(clean)
@@ -4541,6 +4579,16 @@ class FilmsViewModel(
     fun setFastEpisodeLaunch(enabled: Boolean) {
         userStateStore.setFastEpisodeLaunchEnabled(enabled)
         uiState = uiState.copy(fastEpisodeLaunch = enabled)
+    }
+
+    fun setAutoPlayNextEpisode(enabled: Boolean) {
+        userStateStore.setAutoPlayNextEpisodeEnabled(enabled)
+        uiState = uiState.copy(autoPlayNextEpisode = enabled)
+    }
+
+    fun setAutoResumePlayback(enabled: Boolean) {
+        userStateStore.setAutoResumePlaybackEnabled(enabled)
+        uiState = uiState.copy(autoResumePlayback = enabled)
     }
 
     fun exportLibraryJson(): String = userStateStore.exportLibraryJson()
@@ -5521,6 +5569,8 @@ class FilmsViewModel(
             overviewBlockOrder = userStateStore.getOverviewBlockOrder(),
             showFpsCounter = preferences.showFpsCounter,
             fastEpisodeLaunch = preferences.fastEpisodeLaunch,
+            autoPlayNextEpisode = preferences.autoPlayNextEpisode ?: true,
+            autoResumePlayback = preferences.autoResumePlayback ?: false,
             showHentaiInLibrary = userStateStore.isHentaiVisibleInLibrary(),
             librarySortReversed = userStateStore.isLibrarySortReversed(),
             librarySortType = userStateStore.getLibrarySortType(),
@@ -5529,6 +5579,8 @@ class FilmsViewModel(
             playerMode = preferences.playerMode,
             navOrder = sanitizeNavOrder(userStateStore.getNavOrder()),
             navHidden = userStateStore.getNavHidden(),
+            libraryTabOrder = userStateStore.getLibraryTabOrder(),
+            libraryTabHidden = userStateStore.getLibraryTabHidden(),
             navHapticsEnabled = userStateStore.isNavHapticsEnabled(),
             navHapticScale = userStateStore.getNavHapticScale()
             // calendarItems is intentionally left default-empty: uiState is being constructed for
@@ -5668,8 +5720,12 @@ class FilmsViewModel(
                 overviewBlockOrder = userStateStore.getOverviewBlockOrder(),
                 showFpsCounter = preferences.showFpsCounter,
             fastEpisodeLaunch = preferences.fastEpisodeLaunch,
+            autoPlayNextEpisode = preferences.autoPlayNextEpisode ?: true,
+            autoResumePlayback = preferences.autoResumePlayback ?: false,
                 navOrder = sanitizeNavOrder(userStateStore.getNavOrder()),
                 navHidden = userStateStore.getNavHidden(),
+                libraryTabOrder = userStateStore.getLibraryTabOrder(),
+                libraryTabHidden = userStateStore.getLibraryTabHidden(),
                 navHapticsEnabled = userStateStore.isNavHapticsEnabled(),
                 navHapticScale = userStateStore.getNavHapticScale()
             )

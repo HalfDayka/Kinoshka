@@ -120,6 +120,28 @@ class KinoApplication : Application(), ImageLoaderFactory {
             runCatching { assets.open("shiki_index.json").readBytes() }.getOrNull()
         }
 
+        // Per-episode watch progress for the movie/series episode picker (same Room states the
+        // player writes: ks_series_<kp>_s<season>e<episode>).
+        hd.kinoshka.app.data.playback.SeriesProgressBridge.provider = { kinopoiskId ->
+            runCatching {
+                val repository = org.koin.core.context.GlobalContext.get()
+                    .get<app.marlboroadvance.mpvex.domain.playbackstate.repository.PlaybackStateRepository>()
+                val prefix = "ks_series_${kinopoiskId}_s"
+                repository.getStatesByTitlePrefix(prefix).mapNotNull { state ->
+                    val match = Regex("""^ks_series_${kinopoiskId}_s(\d+)e(\d+)$""")
+                        .find(state.mediaTitle) ?: return@mapNotNull null
+                    val total = state.lastPosition + state.timeRemaining
+                    val fraction = when {
+                        state.hasBeenWatched -> 1f
+                        state.timeRemaining > 0 && total > 0 ->
+                            (state.lastPosition.toFloat() / total).coerceIn(0f, 1f)
+                        else -> 0f
+                    }
+                    (match.groupValues[1].toInt() to match.groupValues[2].toInt()) to fraction
+                }.toMap()
+            }.getOrDefault(emptyMap())
+        }
+
         // Импорт Anixart: детерминированный прогресс catch-up (total>0; фаза
         // «Добираем обложки» неопределённая и сервиса не требует) поднимает
         // foreground-сервис с системным уведомлением. Гасится сервис сам —

@@ -1,7 +1,9 @@
 package hd.kinoshka.app.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,21 +13,28 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import hd.kinoshka.app.data.local.OverviewBlock
 import hd.kinoshka.app.data.local.OverviewHeroMode
+import kotlin.math.roundToInt
 
 /**
  * Overview page settings: which hero block to pin on top of the anime feed and in
@@ -73,14 +82,62 @@ fun OverviewBlocksSettings(
     }
 
     KinoSettingsSectionHeader("Порядок блоков")
+    var dragIndex by remember { mutableIntStateOf(-1) }
+    var dragDy by remember { mutableFloatStateOf(0f) }
+    var rowHeightPx by remember { mutableFloatStateOf(1f) }
     KinoSettingsCard {
         order.forEachIndexed { index, block ->
+            val dragging = dragIndex == index
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .onSizeChanged { if (index == 0) rowHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                    .graphicsLayer {
+                        translationY = if (dragging) dragDy else 0f
+                        scaleX = if (dragging) 1.02f else 1f
+                        scaleY = if (dragging) 1.02f else 1f
+                    }
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .pointerInput(block) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    dragIndex = index
+                                    dragDy = 0f
+                                },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    dragDy += amount.y
+                                },
+                                onDragEnd = {
+                                    val from = dragIndex
+                                    if (from >= 0) {
+                                        val target = (from + (dragDy / rowHeightPx).roundToInt())
+                                            .coerceIn(0, order.lastIndex)
+                                        if (target != from) onMoveBlock(from, target)
+                                    }
+                                    dragIndex = -1
+                                    dragDy = 0f
+                                },
+                                onDragCancel = {
+                                    dragIndex = -1
+                                    dragDy = 0f
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DragHandle,
+                        contentDescription = "Перетащить",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = block.title(),
@@ -93,43 +150,12 @@ fun OverviewBlocksSettings(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(32.dp)
-                ) {
-                    IconButton(
-                        onClick = { onMoveBlock(index, index - 1) },
-                        enabled = index > 0,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowUp,
-                            contentDescription = "Выше",
-                            tint = if (index > 0) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = { onMoveBlock(index, index + 1) },
-                        enabled = index < order.lastIndex,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = "Ниже",
-                            tint = if (index < order.lastIndex) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
             }
             if (index != order.lastIndex) KinoSettingsDivider()
         }
     }
     Text(
-        text = "Верхний блок всегда остаётся первым. Остальные блоки идут в выбранном порядке.",
+        text = "Верхний блок всегда остаётся первым. Остальные можно перетаскивать за ручку.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)

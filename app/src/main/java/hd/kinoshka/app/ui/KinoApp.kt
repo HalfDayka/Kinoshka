@@ -138,6 +138,7 @@ import hd.kinoshka.app.ui.screens.NavMenuSettingsScreen
 import hd.kinoshka.app.ui.screens.SourcesSettingsScreen
 import hd.kinoshka.app.ui.screens.OverviewBlocksSettings
 import hd.kinoshka.app.ui.screens.TileSizeSettingsScreen
+import hd.kinoshka.app.ui.screens.LibraryTabsSettings
 import hd.kinoshka.app.ui.screens.StorageSettingsScreen
 import hd.kinoshka.app.ui.screens.ProxyListScreen
 import hd.kinoshka.app.ui.screens.ProxyEditScreen
@@ -1514,6 +1515,10 @@ fun KinoApp() {
                                     selectedShowFpsCounter = vm.uiState.showFpsCounter,
                                     fastEpisodeLaunch = vm.uiState.fastEpisodeLaunch,
                                     onFastEpisodeLaunchChanged = vm::setFastEpisodeLaunch,
+                                    autoPlayNextEpisode = vm.uiState.autoPlayNextEpisode,
+                                    onAutoPlayNextEpisodeChanged = vm::setAutoPlayNextEpisode,
+                                    autoResumePlayback = vm.uiState.autoResumePlayback,
+                                    onAutoResumePlaybackChanged = vm::setAutoResumePlayback,
                                     onThemeModeSelected = vm::setThemeMode,
                                     onHideRussianChanged = vm::setHideRussianContent,
                                     onShowFpsCounterChanged = vm::setShowFpsCounter,
@@ -1769,7 +1774,16 @@ fun KinoApp() {
                                     title = "Библиотека",
                                     subtitle = "Внешний вид страницы",
                                     selected = vm.uiState.libraryTileSize,
-                                    onSelected = vm::setLibraryTileSize
+                                    onSelected = vm::setLibraryTileSize,
+                                    extraContent = {
+                                        LibraryTabsSettings(
+                                            order = vm.uiState.libraryTabOrder,
+                                            hidden = vm.uiState.libraryTabHidden,
+                                            onMove = vm::moveLibraryTab,
+                                            onToggle = vm::setLibraryTabVisible,
+                                            onReset = vm::resetLibraryTabs,
+                                        )
+                                    }
                                 )
                             }
                         }

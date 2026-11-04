@@ -316,6 +316,9 @@ class PlayerActivity :
   // it (a quality-switch reload must not resurrect the pill) and when to hide it.
   private val resumePromptShownFor = mutableSetOf<String>()
   private var resumePromptDismissJob: kotlinx.coroutines.Job? = null
+  // Episode switches are not resumes: even if a stale/wrong position was saved for the next
+  // episode, it must start from zero.
+  private var suppressAutoResumeOnce = false
 
   // Auto-quality watchdog: while the quality selector sits on "Auto", poll mpv's demuxer cache;
   // sustained stalls step the stream down the quality ladder (best-first) preserving position.
@@ -735,7 +738,7 @@ class PlayerActivity :
 
     // Check if auto PIP is enabled - enter PIP mode instead of finishing
     if (playerPreferences.autoPiPOnNavigation.get() && isReady) {
-      pipHelper.enterPipMode()
+      enterPipModeSafely()
       return
     }
 
@@ -764,6 +767,15 @@ class PlayerActivity :
    */
   private fun setupPipHelper() {
     pipHelper = MPVPipHelper(activity = this, mpvView = player)
+  }
+
+  /** PiP entry with the onPause race guarded; a failed entry clears the flag shortly after. */
+  private fun enterPipModeSafely() {
+    pipTransitionInProgress = true
+    pipHelper.enterPipMode()
+    Handler(Looper.getMainLooper()).postDelayed({
+      if (!isInPictureInPictureMode) pipTransitionInProgress = false
+    }, 1500)
   }
 
   private fun setupAudio() {
@@ -821,7 +833,7 @@ class PlayerActivity :
     super.onUserLeaveHint()
     // Enter PIP mode when user presses home button if auto PIP is enabled
     if (playerPreferences.autoPiPOnNavigation.get() && isReady && !isFinishing) {
-      pipHelper.enterPipMode()
+      enterPipModeSafely()
     }
   }
 
@@ -938,7 +950,8 @@ class PlayerActivity :
   override fun onPause() {
     isResumedFlag = false
     runCatching {
-      val isInPip = isInPictureInPictureMode
+      val isInPip = isInPictureInPictureMode || pipTransitionInProgress ||
+        (playerPreferences.autoPiPOnNavigation.get() && !isUserFinishing)
       val shouldPause = (!audioPreferences.automaticBackgroundPlayback.get() && !isManualBackgroundPlayback) || 
                         (isUserFinishing && !isManualBackgroundPlayback)
 
@@ -1031,7 +1044,7 @@ class PlayerActivity :
       // A dismissed PiP window is a stop command, not a background-playback request.
       // Some OEMs report the activity as stopped without finishing, so onPause's
       // isInPictureInPictureMode branch never paused it.
-      if (!isInPictureInPictureMode && !isChangingConfigurations && !isFinishing &&
+      if (!isInPictureInPictureMode && !pipTransitionInProgress && !isChangingConfigurations && !isFinishing &&
         !isManualBackgroundPlayback && !audioPreferences.automaticBackgroundPlayback.get()
       ) {
         viewModel.pause()
@@ -1558,6 +1571,10 @@ class PlayerActivity :
 
   private var isResumedFlag = false
   private var pipExitPendingStop = false
+  // PiP entry changes the activity lifecycle: onPause may arrive before
+  // onPictureInPictureModeChanged reports isInPictureInPictureMode=true. Without this flag the
+  // player paused itself exactly while shrinking into the PiP window.
+  private var pipTransitionInProgress = false
 
   override fun onResume() {
     super.onResume()
@@ -1673,6 +1690,9 @@ class PlayerActivity :
         // The outgoing file keeps its media identifier only until applyAnimeStream swaps it, so
         // record whether it was watched through before starting the next episode.
         flushOutgoingEpisodeProgress()
+        // A new episode starts at 0; a leftover voiceover/quality resume must not leak into it.
+        pendingSeekPosition = null
+        suppressAutoResumeOnce = true
         val shikimoriId = extras.getInt("anime_shikimori_id", 0)
         val animeTitle = extras.getString("anime_title", "")
         val srcType = currentAnimeSourceType
@@ -1740,6 +1760,8 @@ class PlayerActivity :
             withContext(Dispatchers.Main) {
               if (launchGen != nativeLaunchGeneration || isFinishing || isDestroyed) return@withContext
               if (stream != null) {
+                // Voiceover switch keeps the current watch position (same episode, same time).
+                MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { pendingSeekPosition = it }
                 applyAnimeStream(stream, srcType, prefQuality, animeTitle, epNum, trId, episodes, translations)
               } else {
                 finishStreamLoadIndicator()
@@ -1999,7 +2021,13 @@ class PlayerActivity :
     rawLink: String,
     translations: List<FlatTranslation>,
     fromAutoFallback: Boolean = false,
+    preservePosition: Boolean = true,
   ) {
+    // A manual voiceover pick keeps the current position; automatic fallback after a dead
+    // stream usually has no position left, so the guard is harmless there.
+    if (preservePosition) {
+      MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { pendingSeekPosition = it }
+    }
     beginTrackedStreamLoad(retry = { loadQomVoiceover(track, rawLink, translations, fromAutoFallback) })
     val launchGen = nativeLaunchGeneration
     lifecycleScope.launch(Dispatchers.IO) {
@@ -2302,12 +2330,12 @@ class PlayerActivity :
     // memory entry and the next resume falls back to the default again.
     recordPlaybackUsage(track.source, track.title, dubMemoryMediaKey())
     if (prepared != null) {
-      loadPreparedQomVoiceover(track, prepared, translations)
+      loadPreparedQomVoiceover(track, prepared, translations, preservePosition = false)
       return true
     }
     val link = track.episodes.firstOrNull()?.link
     if (!link.isNullOrBlank()) {
-      loadQomVoiceover(track, link, translations)
+      loadQomVoiceover(track, link, translations, preservePosition = false)
       return true
     }
     return false
@@ -2538,9 +2566,14 @@ class PlayerActivity :
     track: FlatTranslation,
     stream: AnimeMediaStream,
     translations: List<FlatTranslation>,
+    preservePosition: Boolean = true,
   ) {
     val quality = UserStateStore(this).getPreferredQuality()
       .takeIf { it != "Auto" && stream.qualities.containsKey(it) } ?: "Auto"
+    // Voiceover switch on a movie keeps the watch position.
+    if (preservePosition) {
+      MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { pendingSeekPosition = it }
+    }
     qomActiveStream = stream
     currentPlayingUrl = if (quality != "Auto") stream.qualities[quality] ?: stream.url
       else autoQualityRungUrl(stream)
@@ -2610,7 +2643,11 @@ class PlayerActivity :
           .getOrNull() ?: return
       }
     movieSeriesContext = context
-    setupMovieSeriesControls(context, extras.getString("anime_current_quality") ?: "Auto")
+    setupMovieSeriesControls(
+      context,
+      extras.getString("anime_current_quality") ?: "Auto",
+      extras.getString("anime_current_translation_id")
+    )
   }
 
   /**
@@ -2621,6 +2658,7 @@ class PlayerActivity :
   private fun setupMovieSeriesControls(
     context: MovieSeriesPlaybackContext,
     currentQuality: String,
+    preferredTranslationId: String? = null,
   ) {
     movieSeriesContext = context
 
@@ -2641,12 +2679,15 @@ class PlayerActivity :
     // Preferred-start (ddbb only): highlight + usage record follow the remembered favorite
     // dub; kodik contexts can't attribute the resolved stream to a dub, so they keep first.
     val rememberedId = if (context.isDirectSource) rememberedDubId(translations) else null
-    val currentTranslationId = rememberedId ?: translations.firstOrNull()?.translationId
-    // Launch-time renewal: only the REMEMBERED favorite renews its recency. Recording the
-    // default row too made every cold start the freshest memory entry — one resume on an
-    // episode the favorite doesn't cover, and «Оригинал» (первый по алфавиту) outranked it
-    // on the next launch. Explicit picks (onAnimeTranslationSelected) record themselves.
-    rememberedId?.let { trId ->
+    // The dub the user picked in the movie picker must win over the remembered favorite.
+    val requestedId = preferredTranslationId?.takeIf { id ->
+      translations.any { it.translationId == id }
+    }
+    val currentTranslationId = requestedId ?: rememberedId ?: translations.firstOrNull()?.translationId
+    // Launch-time renewal: record the dub that actually starts playback (picker choice or the
+    // remembered favorite), so the Continue card and the dub list can rank it next time.
+    val launchId = requestedId ?: rememberedId
+    launchId?.let { trId ->
       context.candidates.firstOrNull { it.translationId == trId }?.let { dub ->
         recordPlaybackUsage(
           translations.firstOrNull { it.translationId == trId }?.source
@@ -2691,6 +2732,7 @@ class PlayerActivity :
       flushOutgoingEpisodeProgress()
       beginStreamLoadIndicator()
       pendingSeekPosition = null
+      suppressAutoResumeOnce = true
       val launchGen = nativeLaunchGeneration
       lifecycleScope.launch(Dispatchers.IO) {
         if (activeContext.isDirectSource) {
@@ -2717,7 +2759,11 @@ class PlayerActivity :
                 selected.episodeNumber,
               )
               // Overlay clears on MPV_EVENT_FILE_LOADED, once the new file really buffers.
-              applyMovieSeriesStream(stream, updatedContext, UserStateStore(this@PlayerActivity).getPreferredQuality(), trId)
+              applyMovieSeriesStream(
+                stream, updatedContext,
+                UserStateStore(this@PlayerActivity).getPreferredQuality(), trId,
+                preservePosition = true
+              )
               if (trId != requestedTrId) {
                 // The current dub doesn't cover this episode and another one was substituted —
                 // say so, otherwise the user hears a "wrong" voiceover with no explanation.
@@ -2781,7 +2827,6 @@ class PlayerActivity :
       // Commit progress of the outgoing stream, then re-resolve the SAME episode under the new dub.
       flushOutgoingEpisodeProgress()
       beginStreamLoadIndicator()
-      pendingSeekPosition = null
       val launchGen = nativeLaunchGeneration
       lifecycleScope.launch(Dispatchers.IO) {
         if (activeContext.isDirectSource) {
@@ -2795,7 +2840,11 @@ class PlayerActivity :
               val updatedContext = activeContext.copy(audioTrackIndex = stream.audioTrackIndex)
               movieSeriesContext = updatedContext
               currentAnimeStream = stream
-              applyMovieSeriesStream(stream, updatedContext, UserStateStore(this@PlayerActivity).getPreferredQuality(), trId)
+              applyMovieSeriesStream(
+                stream, updatedContext,
+                UserStateStore(this@PlayerActivity).getPreferredQuality(), trId,
+                preservePosition = true
+              )
             } else {
               finishStreamLoadIndicator()
               Toast.makeText(this@PlayerActivity, "Озвучка недоступна для этой серии", Toast.LENGTH_SHORT).show()
@@ -3090,7 +3139,11 @@ class PlayerActivity :
     context: MovieSeriesPlaybackContext,
     requestedQuality: String,
     translationId: String? = null,
+    preservePosition: Boolean = false,
   ) {
+    if (preservePosition) {
+      MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { pendingSeekPosition = it }
+    }
     val effectiveQuality = requestedQuality.takeIf { it != "Auto" && stream.qualities.containsKey(it) } ?: "Auto"
     // Same Auto guard as setQualityOnlyMovieExtras: a literal Auto entry can be an unplayable
     // master URL — Auto resolves the best concrete rung (Collaps: a two-stream EDL).
@@ -3339,6 +3392,10 @@ class PlayerActivity :
   private fun switchQualitySeamlessly(stream: AnimeMediaStream, quality: String): Boolean {
     if (mpvCoreDead) return false
     val targetUrl = qualityUrlFor(stream, quality) ?: return false
+    // mpv EDL is a composite of two HLS streams; video-add treats it as a single external
+    // track and never switches the picture (live report: 360p selected, video stayed 720p).
+    // Force the ordinary reload path for EDL qualities.
+    if (targetUrl.startsWith("edl://")) return false
     if (isQualityRungPlaying(stream, quality)) return true
     if (MPVLib.getPropertyDouble("time-pos") == null) return false // файл ещё не открылся в mpv
 
@@ -3994,9 +4051,14 @@ class PlayerActivity :
         val nextEpisode = nextEpisodeNumberOrNull()
         if (nextEpisode != null) {
           flushOutgoingEpisodeProgress()
-          viewModel.showNextEpisodeOverlay(nextEpisode, NEXT_EPISODE_COUNTDOWN_SECONDS)
+          if (UserStateStore(this).isAutoPlayNextEpisodeEnabled()) {
+            viewModel.showNextEpisodeOverlay(nextEpisode, NEXT_EPISODE_COUNTDOWN_SECONDS)
+            startNextEpisodeCountdown(nextEpisode)
+          } else {
+            // Ask instead of auto-advancing: persistent pill "Продолжить с N".
+            viewModel.showNextEpisodeOverlay(nextEpisode, 0)
+          }
           viewModel.showControls()
-          startNextEpisodeCountdown(nextEpisode)
         } else if (playerPreferences.closeAfterReachingEndOfVideo.get()) {
           finishAndRemoveTask()
         }
@@ -4701,6 +4763,7 @@ class PlayerActivity :
           episode.seasonNumber,
           episode.episodeNumber,
           finished = finishedRun,
+          episodeWatched = true,
         )
         hd.kinoshka.app.data.cloud.CloudBackupManager.onLibraryChanged(this@PlayerActivity)
         // Диалог «Выберите серию» должен увидеть новую галочку без перезапуска плеера.
@@ -4954,11 +5017,13 @@ class PlayerActivity :
    */
   private suspend fun loadVideoPlaybackState(mediaTitle: String): Boolean {
     if (mediaIdentifier.isBlank()) return false
+    val skipResume = suppressAutoResumeOnce
+    suppressAutoResumeOnce = false
 
     return runCatching {
       val state = playbackStateRepository.getVideoDataByTitle(mediaIdentifier)
 
-      applyPlaybackState(state)
+      applyPlaybackState(state, skipResume)
       applyDefaultSettings(state)
 
       state != null
@@ -4975,7 +5040,7 @@ class PlayerActivity :
    *
    * @param state The saved playback state entity
    */
-  private fun applyPlaybackState(state: PlaybackStateEntity?) {
+  private fun applyPlaybackState(state: PlaybackStateEntity?, skipResume: Boolean = false) {
     if (state == null) return
 
     val subDelay = state.subDelay / DELAY_DIVISOR
@@ -5020,18 +5085,24 @@ class PlayerActivity :
     // Start every title/episode from the beginning. The saved position is offered as a
     // dismissible pill above the timeline instead of seeking automatically — resuming a
     // film on a cold launch used to skip the first minutes before the user could react.
-    if (playerPreferences.savePositionOnQuit.get() &&
+    if (!skipResume &&
+      playerPreferences.savePositionOnQuit.get() &&
       state.lastPosition >= RESUME_PROMPT_MIN_SEC &&
       state.timeRemaining >= RESUME_PROMPT_MIN_SEC &&
       mediaIdentifier.isNotBlank() &&
       resumePromptShownFor.add(mediaIdentifier)
     ) {
-      Log.i(TAG, "Resume prompt for $mediaIdentifier at ${state.lastPosition}s")
-      viewModel.showResumePrompt(state.lastPosition)
-      resumePromptDismissJob?.cancel()
-      resumePromptDismissJob = lifecycleScope.launch {
-        kotlinx.coroutines.delay(RESUME_PROMPT_VISIBLE_MS)
-        viewModel.dismissResumePrompt()
+      if (UserStateStore(this).isAutoResumePlaybackEnabled()) {
+        Log.i(TAG, "Auto-resume $mediaIdentifier at ${state.lastPosition}s")
+        viewModel.seekTo(state.lastPosition)
+      } else {
+        Log.i(TAG, "Resume prompt for $mediaIdentifier at ${state.lastPosition}s")
+        viewModel.showResumePrompt(state.lastPosition)
+        resumePromptDismissJob?.cancel()
+        resumePromptDismissJob = lifecycleScope.launch {
+          kotlinx.coroutines.delay(RESUME_PROMPT_VISIBLE_MS)
+          viewModel.dismissResumePrompt()
+        }
       }
     }
   }
@@ -5448,6 +5519,9 @@ class PlayerActivity :
   ) {
     super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
 
+    // The lifecycle race is over once the system confirms the mode change.
+    pipTransitionInProgress = false
+
     // Some OEMs deliver a final callback while the activity is already being torn down
     // (notably when the windowed player is replaced by a new title). Touching the binding
     // after onDestroy there is an immediate crash.
@@ -5539,7 +5613,7 @@ class PlayerActivity :
 
     runCatching { binding.controls.alpha = 0f }
 
-    pipHelper.enterPipMode()
+    enterPipModeSafely()
   }
 
   // ==================== Orientation Management ====================

@@ -71,6 +71,10 @@ data class UserPreferences(
     val libraryTileSize: FilmTileSize? = null,
     val showFpsCounter: Boolean = false,
     val fastEpisodeLaunch: Boolean = false,
+    /** true — следующая серия стартует сама; false — после серии висит плашка «Продолжить с N». */
+    val autoPlayNextEpisode: Boolean? = null,
+    /** true — сразу перематывать на сохранённую позицию; false — спрашивать плашкой. */
+    val autoResumePlayback: Boolean? = null,
     val contentType: hd.kinoshka.app.ui.screens.ContentType = hd.kinoshka.app.ui.screens.ContentType.FILMS,
     val playerMode: PlayerMode = PlayerMode.MPVEX,
     // Состояние библиотеки и фильтров: раньше в облако не ездили вовсе.
@@ -651,6 +655,38 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         prefs.putLong(navHapticScaleKey, (scale.coerceIn(0f, 1f) * 100).toLong()).apply()
     }
 
+    // ---- Вкладки Библиотеки: порядок и видимость (аналог настройки навигационного меню).
+    private val libraryTabOrderKey = "library_tab_order_csv"
+    private val libraryTabHiddenKey = "library_tab_hidden_csv"
+
+    fun defaultLibraryTabOrder(): List<String> = listOf(
+        "HISTORY", "WATCHING", "PLANNED", "WATCHED", "REWATCHING", "ON_HOLD", "DROPPED"
+    )
+
+    fun getLibraryTabOrder(): List<String> {
+        val raw = prefs.getString(libraryTabOrderKey, null)?.split(",")
+            ?.map { it.trim() }?.filter { it.isNotEmpty() }
+        if (raw.isNullOrEmpty()) return defaultLibraryTabOrder()
+        val deduped = raw.distinct().filter { it in defaultLibraryTabOrder() }
+        return deduped + defaultLibraryTabOrder().filter { it !in deduped }
+    }
+
+    fun setLibraryTabOrder(order: List<String>) {
+        val clean = order.map { it.trim() }.filter { it in defaultLibraryTabOrder() }.distinct()
+        prefs.putString(libraryTabOrderKey, clean.joinToString(",")).apply()
+    }
+
+    fun getLibraryTabHidden(): Set<String> =
+        prefs.getString(libraryTabHiddenKey, null)?.split(",")
+            ?.map { it.trim() }?.filter { it in defaultLibraryTabOrder() }?.toSet().orEmpty()
+
+    fun setLibraryTabHidden(hidden: Set<String>) {
+        prefs.putString(
+            libraryTabHiddenKey,
+            hidden.filter { it in defaultLibraryTabOrder() }.distinct().joinToString(",")
+        ).apply()
+    }
+
     /**
      * Метка последнего применённого слиянием облачного мета-состояния (аватар,
      * преференсы, снапшот рейтов): у них нет собственных меток, новее/старее
@@ -771,6 +807,27 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
 
     fun setFastEpisodeLaunchEnabled(enabled: Boolean) {
         prefs.putBoolean(fastEpisodeLaunchKey, enabled).apply()
+    }
+
+    // ---- Конец серии: автопереход или плашка «Продолжить с N». По умолчанию авто,
+    // как было до появления настройки.
+    private val autoPlayNextEpisodeKey = "auto_play_next_episode"
+
+    fun isAutoPlayNextEpisodeEnabled(): Boolean =
+        prefs.getBoolean(autoPlayNextEpisodeKey, true)
+
+    fun setAutoPlayNextEpisodeEnabled(enabled: Boolean) {
+        prefs.putBoolean(autoPlayNextEpisodeKey, enabled).apply()
+    }
+
+    // ---- Старт с сохранённой позиции: сразу перематывать или спрашивать плашкой.
+    private val autoResumePlaybackKey = "auto_resume_playback"
+
+    fun isAutoResumePlaybackEnabled(): Boolean =
+        prefs.getBoolean(autoResumePlaybackKey, false)
+
+    fun setAutoResumePlaybackEnabled(enabled: Boolean) {
+        prefs.putBoolean(autoResumePlaybackKey, enabled).apply()
     }
 
     // ---- Источники видео: выключатель раздельно по разделам (экран «Источники»).
@@ -1046,6 +1103,8 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
             libraryTileSize = getLibraryTileSize(),
             showFpsCounter = isFpsCounterEnabled(),
             fastEpisodeLaunch = isFastEpisodeLaunchEnabled(),
+            autoPlayNextEpisode = isAutoPlayNextEpisodeEnabled(),
+            autoResumePlayback = isAutoResumePlaybackEnabled(),
             contentType = getSavedContentType(),
             playerMode = getPlayerMode(),
             librarySortType = getLibrarySortType(),
@@ -1068,6 +1127,8 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         setLibraryTileSize(preferences.libraryTileSize ?: fallbackTileSize)
         setFpsCounterEnabled(preferences.showFpsCounter)
         setFastEpisodeLaunchEnabled(preferences.fastEpisodeLaunch)
+        preferences.autoPlayNextEpisode?.let { setAutoPlayNextEpisodeEnabled(it) }
+        preferences.autoResumePlayback?.let { setAutoResumePlaybackEnabled(it) }
         setLibrarySortType(runCatching { preferences.librarySortType }.getOrDefault(LibrarySortType.LAST_VIEWED))
         setLibrarySortReversed(preferences.librarySortReversed)
         setLibraryGroupType(runCatching { preferences.libraryGroupType }.getOrDefault(LibraryGroupType.NONE))
@@ -1389,7 +1450,13 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         }
     }
 
-    fun updateSeriesProgress(kinopoiskId: Int, seasonNumber: Int, episodeNumber: Int, finished: Boolean = false) {
+    fun updateSeriesProgress(
+        kinopoiskId: Int,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        finished: Boolean = false,
+        episodeWatched: Boolean = false,
+    ) {
         // Block body + inner synchronized: the verbatim body early-returns when no profile exists.
         synchronized(BLOB_LOCK) {
             val existing = readProfiles().firstOrNull { it.kinopoiskId == kinopoiskId } ?: return
@@ -1400,16 +1467,18 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
                 existing.status == UserFilmStatus.REWATCHING || existing.status == UserFilmStatus.COMPLETED -> existing.status
                 else -> UserFilmStatus.WATCHING
             }
-            // Повторный коммит той же серии метку не двигает: иначе плеер вечно
-            // «омолаживал» бы профиль, и правки с сайта Shikimori никогда не побеждали в LWW.
-            if (existing.watchedSeasons == seasonNumber &&
-                existing.watchedEpisodes == episodeNumber &&
+            // Merely STARTING an episode must not advance the watched high-water mark: a series
+            // stopped at 50% used to get a checkmark because this call ran on every switch.
+            val nextSeason = if (episodeWatched) seasonNumber else existing.watchedSeasons
+            val nextEpisode = if (episodeWatched) episodeNumber else existing.watchedEpisodes
+            if (existing.watchedSeasons == nextSeason &&
+                existing.watchedEpisodes == nextEpisode &&
                 existing.status == status
             ) return
             upsertProfile(
                 existing.copy(
-                    watchedSeasons = seasonNumber,
-                    watchedEpisodes = episodeNumber,
+                    watchedSeasons = nextSeason,
+                    watchedEpisodes = nextEpisode,
                     status = status,
                     // Реальный прогресс плеера — пользовательское действие.
                     importSource = null,
@@ -1526,16 +1595,19 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
                 else -> UserFilmStatus.WATCHING
             }
 
+            // Mid-episode commits must not move the watched high-water mark either: 5 minutes
+            // of a 24-minute episode is not a watched episode.
+            val nextWatchedEpisode = if (allowComplete) episodeNum else existing?.watchedEpisodes
             // Повторный коммит того же состояния метку не двигает: иначе прогресс
             // плеера вечно выглядел бы новее сайта и затирал его в LWW (тот самый откат).
             if (existing != null &&
-                existing.watchedEpisodes == episodeNum &&
+                existing.watchedEpisodes == nextWatchedEpisode &&
                 existing.totalEpisodes == mergedTotal &&
                 existing.status == newStatus
             ) return
             val updated = if (existing != null) {
                 existing.copy(
-                    watchedEpisodes = episodeNum,
+                    watchedEpisodes = nextWatchedEpisode,
                     totalEpisodes = mergedTotal,
                     status = newStatus,
                     // Прогресс плеера — пользовательское действие.
@@ -1555,7 +1627,7 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
                     userRating = null,
                     note = null,
                     watchedSeasons = null,
-                    watchedEpisodes = episodeNum,
+                    watchedEpisodes = nextWatchedEpisode,
                     totalEpisodesInSeason = null,
                     totalSeasons = null,
                     totalEpisodes = totalEpisodes.takeIf { it > 0 },

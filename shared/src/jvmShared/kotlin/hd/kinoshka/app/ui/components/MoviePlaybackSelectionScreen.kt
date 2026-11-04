@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Warning
@@ -92,6 +93,7 @@ import hd.kinoshka.app.data.model.SeasonItem
 import hd.kinoshka.app.data.model.canonicalSeriesEpisodes
 import hd.kinoshka.app.data.model.qualityBadgeLabel
 import hd.kinoshka.app.data.playback.MovieNativeLauncher
+import hd.kinoshka.app.data.playback.SeriesProgressBridge
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.CustomSource
 import hd.kinoshka.app.data.source.DdbbStreamResolver
@@ -210,7 +212,9 @@ private data class MovieDubGroup(
     /** true, когда хоть один источник даба отдаёт настоящую лестницу (не голый Auto):
      *  такие дабы поднимаются выше Auto-only строк (мёртвый Collaps-мастер без бейджа
      *  больше не возглавляет список). */
-    val hasQuality: Boolean = false
+    val hasQuality: Boolean = false,
+    /** (lastUsedAt, count) — озвучка из памяти просмотра, как History-бейдж в аниме-пикере. */
+    val favoriteRank: Pair<Long, Int> = 0L to 0
 )
 
 private const val MOVIE_SOURCE_TIMEOUT_MS = 25_000L
@@ -353,6 +357,13 @@ fun MoviePlaybackSelectionScreen(
             emptyList()
         } else {
             withContext(Dispatchers.IO) { userStateStore.getCustomSources() }
+        }
+    }
+    val playbackUsage by produceState(hd.kinoshka.app.data.local.PlaybackUsageStats(), request) {
+        value = if (userStateStore == null) {
+            hd.kinoshka.app.data.local.PlaybackUsageStats()
+        } else {
+            withContext(Dispatchers.IO) { userStateStore.getPlaybackUsage() }
         }
     }
     var currentStepIndex by remember { mutableIntStateOf(0) }
@@ -562,7 +573,13 @@ fun MoviePlaybackSelectionScreen(
                 (state as? MovieSourceLoadState.Ready)?.options.orEmpty().map { it.copy(sourceId = id.uppercase()) }
             }
     }
-    val dubGroups = remember(allOptions) {
+    val dubMediaKey = request.kinopoiskId?.takeIf { it > 0 }?.let { "kp:$it" }
+    fun movieDubRank(title: String): Pair<Long, Int> {
+        val key = MovieNativeLauncher.splitDubTrack(title).first.trim().lowercase()
+        val entry = dubMediaKey?.let { playbackUsage.titleDubs["$it|$key"] } ?: playbackUsage.dubs[key]
+        return (entry?.lastUsedAt ?: 0L) to (entry?.count ?: 0)
+    }
+    val dubGroups = remember(allOptions, playbackUsage, dubMediaKey) {
         allOptions.groupBy { normalizeDubKey(it.dubTitle) }.map { (key, variants) ->
             val bestTitle = variants.maxByOrNull { it.episodes.size }?.dubTitle?.trim().orEmpty()
             val bestQuality = variants.flatMap { it.episodes }.flatMap { it.ladder.keys }
@@ -575,13 +592,30 @@ fun MoviePlaybackSelectionScreen(
                 qualityBadge = qualityBadgeLabel(bestQuality),
                 hasQuality = variants.any { opt ->
                     opt.episodes.any { ep -> ep.ladder.keys.any { q -> !q.equals("Auto", ignoreCase = true) } }
+                },
+                favoriteRank = variants.fold(0L to 0) { best, variant ->
+                    val rank = movieDubRank(variant.dubTitle)
+                    if (rank.first > best.first || (rank.first == best.first && rank.second > best.second)) rank else best
                 }
             )
         }.sortedWith(
-            compareByDescending<MovieDubGroup> { it.episodeCount }
+            compareByDescending<MovieDubGroup> { it.favoriteRank.first }
+                .thenByDescending { it.favoriteRank.second }
+                .thenByDescending { it.episodeCount }
                 .thenByDescending { it.hasQuality }
                 .thenBy { it.title.lowercase() }
         )
+    }
+
+    // Last voiceover used for this title: the Continue card starts with it instead of asking
+    // the user to repeat the dub choice.
+    val resumeDubGroup: MovieDubGroup? = remember(dubGroups, playbackUsage, request.kinopoiskId) {
+        val kp = request.kinopoiskId ?: return@remember null
+        val favorite = playbackUsage.favoriteTitleDubKey("kp:$kp") ?: return@remember null
+        dubGroups.firstOrNull { group ->
+            hd.kinoshka.app.data.playback.MovieNativeLauncher
+                .splitDubTrack(group.title).first.trim().lowercase() == favorite
+        }
     }
 
     val mergedSeasons = remember(allOptions) {
@@ -617,10 +651,25 @@ fun MoviePlaybackSelectionScreen(
     val showEpisodes = isSeries && hasSeriesStructure
     val totalSteps = if (showEpisodes) 3 else 2
 
-    LaunchedEffect(mergedSeasons, profile) {
+    val progressKp = request.kinopoiskId ?: 0
+    var episodeProgress by remember(progressKp) {
+        mutableStateOf<Map<Pair<Int, Int>, Float>>(emptyMap())
+    }
+    LaunchedEffect(progressKp) {
+        if (progressKp > 0) {
+            episodeProgress = SeriesProgressBridge.provider?.invoke(progressKp).orEmpty()
+        }
+    }
+
+    LaunchedEffect(mergedSeasons, profile, episodeProgress) {
         if (mergedSeasons.isEmpty()) return@LaunchedEffect
-        val wanted = profile?.takeIf { it.status != UserFilmStatus.COMPLETED }
-            ?.watchedSeasons?.takeIf { it > 0 }
+        val progressSeason = episodeProgress
+            .filterValues { it >= 0.05f && it < 0.8f }
+            .maxByOrNull { it.key.first * 1000 + it.key.second }
+            ?.key?.first
+        val wanted = progressSeason
+            ?: profile?.takeIf { it.status != UserFilmStatus.COMPLETED }
+                ?.watchedSeasons?.takeIf { it > 0 }
         selectedSeason = when {
             selectedSeason in mergedSeasons -> selectedSeason
             wanted != null && wanted in mergedSeasons -> wanted
@@ -629,10 +678,17 @@ fun MoviePlaybackSelectionScreen(
         }
     }
 
-    val resumeEpisode: Pair<Int, Int>? = remember(allOptions, profile, showEpisodes) {
+    val resumeEpisode: Pair<Int, Int>? = remember(allOptions, profile, showEpisodes, episodeProgress) {
         if (!showEpisodes) return@remember null
         val keys = allOptions.flatMap { it.episodes }.map { seasonEpisodeKey(it.season, it.number) }.toSet()
         if (keys.isEmpty()) return@remember null
+        // A partially watched episode is the most precise "continue" target.
+        val partial = episodeProgress
+            .filterKeys { it in keys }
+            .filterValues { it >= 0.05f && it < 0.8f }
+            .maxByOrNull { it.key.first * 1000 + it.key.second }
+            ?.key
+        if (partial != null) return@remember partial
         val completed = profile?.status == UserFilmStatus.COMPLETED
         val wS = if (!completed) profile?.watchedSeasons?.takeIf { it > 0 } else null
         val wE = if (!completed) profile?.watchedEpisodes?.takeIf { it > 0 } else null
@@ -956,12 +1012,25 @@ fun MoviePlaybackSelectionScreen(
                                     bestQualities = episodeBestQuality,
                                     kinopoiskSeasons = seasons,
                                     profile = profile,
+                                    episodeProgress = episodeProgress,
                                     downloadedKeys = downloadedEpisodeKeys,
                                     resumeEpisode = resumeEpisode,
                                     onResumeSelected = { key ->
                                         selectedSeason = key.first
                                         selectedEpisodeKey = key
-                                        currentStepIndex++
+                                        val resumeDub = resumeDubGroup
+                                        val resumeOption = resumeDub?.let { dub ->
+                                            // selectedEpisodeKey is already set above; keep the
+                                            // dub's own option order (best source first).
+                                            optionsForDub(dub).firstOrNull()
+                                        }
+                                        if (resumeDub != null && resumeOption != null) {
+                                            selectedDub = resumeDub
+                                            resolveAndPlay(resumeOption, key.first, key.second)
+                                        } else {
+                                            if (resumeDub != null) selectedDub = resumeDub
+                                            currentStepIndex++
+                                        }
                                     },
                                     sourceStates = sourceStates,
                                     visibleSources = visibleSources,
@@ -1435,6 +1504,7 @@ private fun MovieEpisodeStep(
     bestQualities: Map<Pair<Int, Int>, String?>,
     kinopoiskSeasons: List<SeasonItem>,
     profile: UserFilmProfile?,
+    episodeProgress: Map<Pair<Int, Int>, Float> = emptyMap(),
     downloadedKeys: Set<Pair<Int, Int>>,
     resumeEpisode: Pair<Int, Int>?,
     onResumeSelected: (Pair<Int, Int>) -> Unit,
@@ -1562,7 +1632,13 @@ private fun MovieEpisodeStep(
             ) { index ->
                 val ep = sortedEpisodes[index]
                 val key = seasonEpisodeKey(ep.season, ep.number)
-                val watched = isEpisodeWatched(profile, ep.season, ep.number)
+                val fraction = episodeProgress[key]
+                val watched = when {
+                    // A saved per-episode fraction is the truth: 50% must never render a check
+                    // just because an old high-water mark already pointed at this episode.
+                    fraction != null -> fraction >= 0.8f
+                    else -> isEpisodeWatched(profile, ep.season, ep.number)
+                }
                 val kpTitle = kinopoiskSeasons.firstOrNull { it.number == ep.season }
                     ?.episodes?.firstOrNull { it.episodeNumber == ep.number }
                     ?.let { it.nameRu?.takeIf { n -> n.isNotBlank() } ?: it.nameEn }
@@ -1581,6 +1657,7 @@ private fun MovieEpisodeStep(
                             else Modifier
                         )
                 ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1660,6 +1737,19 @@ private fun MovieEpisodeStep(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
+                    }
+                    // Partial watch progress, same language as the anime episode picker.
+                    if (fraction != null && fraction >= 0.05f && fraction < 0.8f) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(horizontal = 16.dp)
+                                .fillMaxWidth(fraction)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                        )
+                    }
                     }
                 }
             }
@@ -1778,6 +1868,14 @@ private fun MovieDubStep(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 dub.qualityBadge?.let { TileBadge(it) }
+                                if (dub.favoriteRank.first > 0L) {
+                                    Icon(
+                                        imageVector = Icons.Default.History,
+                                        contentDescription = "Вы часто смотрите с этой озвучкой",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 8.dp).size(16.dp)
+                                    )
+                                }
                             }
                             Text(
                                 buildString {
