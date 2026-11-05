@@ -19,6 +19,7 @@ import hd.kinoshka.app.data.feed.FeedDiagnostics
 import hd.kinoshka.app.data.feed.FeedFeatureCache
 import hd.kinoshka.app.data.feed.FeedItem
 import hd.kinoshka.app.data.feed.FeedItemExtras
+import hd.kinoshka.app.data.feed.FeedInlineStream
 import hd.kinoshka.app.data.feed.TasteFeatures
 import hd.kinoshka.app.data.feed.TasteVectorStore
 import hd.kinoshka.app.data.feed.franchiseKeyOf
@@ -32,6 +33,8 @@ import hd.kinoshka.app.data.feed.RutubeClipSource
 import hd.kinoshka.app.data.local.UserStateStore
 import hd.kinoshka.app.data.repo.AnimeRepository
 import hd.kinoshka.app.data.repo.FilmsRepository
+import hd.kinoshka.app.data.source.AnimeStreamResolver
+import hd.kinoshka.app.data.source.DdbbStreamResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +97,11 @@ data class FeedUiState(
     /** Счётчик ручных обновлений ленты: экран показывает «Лента обновлена». */
     val refreshNonce: Int = 0,
     /** Звук включён для нативного Rutube-клипа (YouTube всегда muted). */
-    val soundOn: Boolean = false
+    val soundOn: Boolean = false,
+    /** TikTok-режим: вместо обложки сразу играет сам тайтл с начала. */
+    val inlineMode: Boolean = false,
+    val inlineStreams: Map<Int, FeedInlineStream> = emptyMap(),
+    val inlineLoading: Set<Int> = emptySet()
 )
 
 /**
@@ -251,7 +258,7 @@ class FeedViewModel(
         } else if (uiState.items.isEmpty()) {
             selectChip(uiState.selectedChip)
         }
-        launchLibraryStudy(force = false)
+        launchLibraryStudy(forceNetwork = false)
     }
 
     private fun matchesLibraryTitle(item: FeedItem, excludedTitles: Set<String>): Boolean {
@@ -301,7 +308,8 @@ class FeedViewModel(
             }
         }
         if (!uiState.libraryStudy.done && libraryJob?.isActive != true) {
-            launchLibraryStudy(force = false)
+            val partial = uiState.libraryStudy.total > uiState.libraryStudy.processed
+            launchLibraryStudy(forceNetwork = partial || uiState.libraryStudy.failed)
         }
         // Если экран покинули во время загрузки, вернувшись, не оставляем вечный
         // скелетон: пустой список при неактивной загрузке перезапускает раздел.
@@ -311,9 +319,9 @@ class FeedViewModel(
     }
 
     /** Отдельная загрузка изучения библиотеки: прогресс виден, лента не блокируется. */
-    private fun launchLibraryStudy(force: Boolean) {
+    private fun launchLibraryStudy(forceNetwork: Boolean, userRefresh: Boolean = false) {
         if (libraryJob?.isActive == true) return
-        if (force) libraryRefreshInProgress = true
+        if (userRefresh) libraryRefreshInProgress = true
         libraryJob = viewModelScope.launch(Dispatchers.IO) {
             // Первая страница ленты имеет приоритет: изучение библиотеки стартует,
             // когда карточки уже показаны (но не ждёт бесконечно при ошибке/онбординге).
@@ -334,7 +342,7 @@ class FeedViewModel(
                 )
             }
             val result = runCatching {
-                repository.refreshInterests(force = force) { processed, total ->
+                repository.refreshInterests(force = forceNetwork) { processed, total ->
                     uiState = uiState.copy(
                         libraryStudy = uiState.libraryStudy.copy(
                             running = true,
@@ -363,7 +371,7 @@ class FeedViewModel(
             if (libraryForceQueued) {
                 libraryForceQueued = false
                 repository.invalidateFeatureCache()
-                launchLibraryStudy(force = true)
+                launchLibraryStudy(forceNetwork = true, userRefresh = true)
                 return@launch
             }
             if (failed) {
@@ -377,7 +385,7 @@ class FeedViewModel(
                 if (!complete) {
                     viewModelScope.launch {
                         kotlinx.coroutines.delay(1_500L)
-                        launchLibraryStudy(force = false)
+                        launchLibraryStudy(forceNetwork = true)
                     }
                 } else if (libraryRefreshInProgress) {
                     // После ручного обновления вкусов пересобираем ленту,
@@ -401,7 +409,7 @@ class FeedViewModel(
             return
         }
         repository.invalidateFeatureCache()
-        launchLibraryStudy(force = true)
+        launchLibraryStudy(forceNetwork = true, userRefresh = true)
     }
 
     /** Пользователь отметил жанры в визарде: сразу в профиль весов и в вектор раздела. */
@@ -1044,6 +1052,7 @@ class FeedViewModel(
         }
         ensureExtras(item)
         ensureClip(item)
+        ensureInlineStream(item)
         prefetchNeighbors(items, index)
     }
 
@@ -1145,6 +1154,76 @@ class FeedViewModel(
 
     fun toggleSound() {
         uiState = uiState.copy(soundOn = !uiState.soundOn)
+    }
+
+    /** TikTok-режим: обложка уступает место реальному видео тайтла с начала. */
+    fun toggleInlineMode() {
+        val enabled = !uiState.inlineMode
+        uiState = uiState.copy(
+            inlineMode = enabled,
+            soundOn = enabled,
+            inlineStreams = if (enabled) uiState.inlineStreams else emptyMap(),
+            inlineLoading = if (enabled) uiState.inlineLoading else emptySet()
+        )
+        if (enabled) {
+            uiState.items.getOrNull(uiState.currentPageIndex)?.let(::ensureInlineStream)
+        }
+    }
+
+    /** Лениво резолвит поток для текущей карточки; результат живёт в сессии. */
+    fun ensureInlineStream(item: FeedItem) {
+        if (!uiState.inlineMode) return
+        if (item.isAdultContent) return
+        if (item.kinopoiskId in uiState.inlineStreams || item.kinopoiskId in uiState.inlineLoading) return
+        uiState = uiState.copy(inlineLoading = uiState.inlineLoading + item.kinopoiskId)
+        launchScreen {
+            try {
+                val stream = resolveInlineStream(item)
+                mutateState { st ->
+                    st.copy(
+                        inlineLoading = st.inlineLoading - item.kinopoiskId,
+                        inlineStreams = if (stream != null) {
+                            st.inlineStreams + (item.kinopoiskId to stream)
+                        } else st.inlineStreams
+                    )
+                }
+            } catch (_: CancellationException) {
+                mutateState { st -> st.copy(inlineLoading = st.inlineLoading - item.kinopoiskId) }
+            } catch (_: Throwable) {
+                mutateState { st -> st.copy(inlineLoading = st.inlineLoading - item.kinopoiskId) }
+            }
+        }
+    }
+
+    private suspend fun resolveInlineStream(item: FeedItem): FeedInlineStream? = withContext(Dispatchers.IO) {
+        if (item.isAdultContent) return@withContext null
+        if (item.isAnime) {
+            val shikimoriId = item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+            if (shikimoriId <= 0) return@withContext null
+            val translations = runCatching {
+                AnimeStreamResolver.prefetchAllMedia(shikimoriId, item.title)
+            }.getOrDefault(emptyList())
+            val translation = translations.firstOrNull { tr ->
+                tr.episodes.any { it.number > 0 && !it.link.isNullOrBlank() }
+            } ?: return@withContext null
+            val episode = translation.episodes
+                .filter { it.number > 0 && !it.link.isNullOrBlank() }
+                .minByOrNull { it.number } ?: return@withContext null
+            val stream = runCatching {
+                AnimeStreamResolver.resolveStream(
+                    shikimoriId = shikimoriId,
+                    animeTitle = item.title,
+                    sourceType = translation.source,
+                    translationId = translation.translationId,
+                    episodeNumber = episode.number
+                )
+            }.getOrNull() ?: return@withContext null
+            FeedInlineStream(stream.url, stream.headers, item.title)
+        } else {
+            val stream = runCatching { DdbbStreamResolver.resolveMovieStream(item.kinopoiskId) }.getOrNull()
+                ?: return@withContext null
+            FeedInlineStream(stream.url, stream.headers, item.title)
+        }
     }
 
     /**

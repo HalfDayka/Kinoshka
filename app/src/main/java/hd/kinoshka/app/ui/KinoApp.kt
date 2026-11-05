@@ -797,6 +797,7 @@ fun KinoApp() {
                                         onRetry = feedVm::retryLoad,
                                         onHide = feedVm::hideItem,
                                         onRefreshLibrary = feedVm::refreshLibraryTastes,
+                                        onToggleInlineMode = feedVm::toggleInlineMode,
                                         onRefreshNoticeConsumed = feedVm::clearRefreshNotice,
                                         onPlan = { item -> feedVm.planForLater(item) { vm.refreshAfterPlayerClosed() } }
                                     )
@@ -1234,6 +1235,7 @@ fun KinoApp() {
                                 onRetry = feedVm::retryLoad,
                                 onHide = feedVm::hideItem,
                                 onRefreshLibrary = feedVm::refreshLibraryTastes,
+                                onToggleInlineMode = feedVm::toggleInlineMode,
                                 onRefreshNoticeConsumed = feedVm::clearRefreshNotice,
                                 onPlan = { item -> feedVm.planForLater(item) { vm.refreshAfterPlayerClosed() } }
                             )

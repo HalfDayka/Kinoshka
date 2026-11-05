@@ -132,6 +132,7 @@ fun RecommendationFeedScreen(
     onRetry: () -> Unit = onLoadMore,
     onHide: (FeedItem, String) -> Unit = { _, _ -> },
     onRefreshLibrary: () -> Unit = {},
+    onToggleInlineMode: () -> Unit = {},
     onRefreshNoticeConsumed: () -> Unit = {},
     // Секция внутри HomeScreen: общая пилюля уже есть выше — свою не рисуем,
     // интенсивность скролла отдаём ей наружу для физики.
@@ -210,6 +211,7 @@ fun RecommendationFeedScreen(
             onShowGenres = { showGenres = true },
             onSurprise = onSurprise,
             onRefreshLibrary = onRefreshLibrary,
+            onToggleInlineMode = onToggleInlineMode,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -454,6 +456,8 @@ private fun FeedPagerContent(
                     item = item,
                     extras = state.extras[item.kinopoiskId],
                     clipState = state.clipStates[item.kinopoiskId] ?: FeedClipState.Idle,
+                    inlineStream = state.inlineStreams[item.kinopoiskId],
+                    inlineLoading = item.kinopoiskId in state.inlineLoading,
                     expanded = item.kinopoiskId in state.expandedIds,
                     reaction = state.reactions[item.kinopoiskId],
                     planned = item.kinopoiskId in state.plannedIds,
@@ -600,6 +604,7 @@ private fun FeedSectionDropdown(
     onShowGenres: () -> Unit,
     onSurprise: () -> Unit,
     onRefreshLibrary: () -> Unit,
+    onToggleInlineMode: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -705,6 +710,16 @@ private fun FeedSectionDropdown(
                 onDismissRequest = { actionsExpanded = false },
                 shadowElevation = 8.dp
             ) {
+                DropdownMenuItem(
+                    text = { Text(if (state.inlineMode) "Смотреть в ленте: вкл" else "Смотреть в ленте") },
+                    leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+                    trailingIcon = {
+                        if (state.inlineMode) {
+                            Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                    onClick = { actionsExpanded = false; onToggleInlineMode() }
+                )
                 DropdownMenuItem(
                     text = { Text("Мне повезёт") },
                     leadingIcon = { Icon(Icons.Filled.Casino, contentDescription = null) },

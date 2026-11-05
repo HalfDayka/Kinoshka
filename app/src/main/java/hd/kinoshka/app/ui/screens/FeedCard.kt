@@ -82,6 +82,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import hd.kinoshka.app.data.feed.FeedClipState
+import hd.kinoshka.app.data.feed.FeedInlineStream
 import hd.kinoshka.app.data.feed.FeedItem
 import hd.kinoshka.app.data.feed.FeedItemExtras
 import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
@@ -117,6 +118,8 @@ internal fun FeedCard(
     item: FeedItem,
     extras: FeedItemExtras?,
     clipState: FeedClipState,
+    inlineStream: FeedInlineStream? = null,
+    inlineLoading: Boolean = false,
     expanded: Boolean,
     /** Голос по карточке: true = лайк, false = дизлайк, null = не голосовал. */
     reaction: Boolean?,
@@ -155,31 +158,33 @@ internal fun FeedCard(
 
     val rutubeReady = clipState is FeedClipState.RutubeReady
     val youtubeKey = (clipState as? FeedClipState.YouTubeReady)?.videoKey
+    val inlineActive = isActive && inlineStream != null
     // Видео скрывается, когда пользователь листает кадры вручную.
-    val showRutube = isActive && rutubeReady && !manualStill
-    val showYouTube = isActive && youtubeKey != null && !manualStill
-    val showStills = stills.isNotEmpty() && !showRutube && !showYouTube
+    val showRutube = isActive && rutubeReady && !manualStill && inlineStream == null
+    val showYouTube = isActive && youtubeKey != null && !manualStill && inlineStream == null
+    val showStills = stills.isNotEmpty() && !showRutube && !showYouTube && inlineStream == null
+    val showFullMedia = showStills || inlineStream != null
     val backgroundPoster = extras?.fullPosterUrl ?: item.posterUrl
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
     val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
     val compactWidth = screenWidthDp * 0.70f
     val mediaWidth by animateDpAsState(
-        targetValue = if (showStills) screenWidthDp else compactWidth,
+        targetValue = if (showFullMedia) screenWidthDp else compactWidth,
         animationSpec = tween(320),
         label = "feed_media_width"
     )
     val mediaHeight by animateDpAsState(
-        targetValue = if (showStills) screenHeightDp else compactWidth * 1.5f,
+        targetValue = if (showFullMedia) screenHeightDp else compactWidth * 1.5f,
         animationSpec = tween(320),
         label = "feed_media_height"
     )
     val mediaTop by animateDpAsState(
-        targetValue = if (showStills) 0.dp else 80.dp,
+        targetValue = if (showFullMedia) 0.dp else 80.dp,
         animationSpec = tween(320),
         label = "feed_media_top"
     )
     val mediaCorner by animateDpAsState(
-        targetValue = if (showStills) 0.dp else 24.dp,
+        targetValue = if (showFullMedia) 0.dp else 24.dp,
         animationSpec = tween(320),
         label = "feed_media_corner"
     )
@@ -205,6 +210,17 @@ internal fun FeedCard(
             // Слой 0: постер с медленным зумом — ВСЕГДА снизу. Пока кадры/видео не готовы,
             // пользователь видит живую картинку вместо серого/чёрного экрана.
             KenBurnsPoster(posterUrl = sizedModel(backgroundPoster))
+
+            // TikTok-режим: сам тайтл с начала, а не трейлер.
+            if (inlineStream != null) {
+                key(inlineStream.url) {
+                    RutubeHlsPlayer(
+                        url = inlineStream.url,
+                        soundOn = soundOn,
+                        active = inlineActive
+                    )
+                }
+            }
 
         // Слой 2: карусель кадров — кадр целиком (Fit) поверх размытого дубля той же картинки.
         if (showStills) {
@@ -303,7 +319,7 @@ internal fun FeedCard(
         }
 
         // Спиннер поиска клипа.
-        if (isActive && clipState is FeedClipState.Loading) {
+        if (isActive && (clipState is FeedClipState.Loading || inlineLoading)) {
             CircularProgressIndicator(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

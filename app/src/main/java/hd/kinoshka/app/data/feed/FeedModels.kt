@@ -106,6 +106,13 @@ data class FeedItemExtras(
     val stillsPending: Boolean = false
 )
 
+/** Прямой поток тайтла для режима TikTok-плеера внутри ленты. */
+data class FeedInlineStream(
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val title: String = ""
+)
+
 /** Готовый к запуску плеера результат быстрого воспроизведения фильма из фида. */
 data class FeedPlaybackPayload(
     val kinopoiskId: Int,

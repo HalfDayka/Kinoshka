@@ -5626,10 +5626,55 @@ private fun HentaiSourceScreen(
                     }
                 }
 
+                val canonical = remember(states) {
+                    states.entries.mapNotNull { (provider, state) ->
+                        val stream = (state as? HentaiSourceState.Ready)?.stream ?: return@mapNotNull null
+                        if (stream.episodes.size <= 1) return@mapNotNull null
+                        provider to stream
+                    }.maxWithOrNull(
+                        compareBy(
+                            { it.second.episodes.size },
+                            { if (it.first.needsVpn) 0 else 1 }
+                        )
+                    )
+                }
+
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
+                    // Единый список серий: провайдеры нумеруют серии по-разному
+                    // (1–3, 6–8, «Фильм»), поэтому сверху показываем каноническую
+                    // последовательность от источника с максимальным покрытием.
+                    canonical?.let { (provider, stream) ->
+                        item(key = "canonical_hentai_header") {
+                            Column(modifier = Modifier.padding(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 4.dp)) {
+                                Text(
+                                    "Все серии · ${stream.episodes.size}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    "Единый список серий из источников",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        itemsIndexed(stream.episodes) { index, episode ->
+                            HentaiEpisodeRow(
+                                label = "Серия ${index + 1}",
+                                subtitle = "Единый список · ${provider.displayName}",
+                                maxQuality = episode.maxQuality,
+                                onClick = {
+                                    onPlay(stream, episode.url, "Серия ${index + 1}", provider)
+                                }
+                            )
+                        }
+                        item(key = "canonical_hentai_gap") { Spacer(Modifier.height(10.dp)) }
+                    }
+
                     // Только включённые провайдеры: выключенные в «Настройки → Источники»
                     // (раздел 18+) не запрашиваются и даже заголовком не показываются.
                     val grouped = hd.kinoshka.app.data.source.HentaiProvider.entries
