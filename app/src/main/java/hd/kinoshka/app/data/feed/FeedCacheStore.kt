@@ -136,9 +136,9 @@ class FeedCacheStore(context: Context) {
     }
 
     companion object {
-        const val PREFS_NAME = "feed_cache_prefs"
+        const val PREFS_NAME = "feed_cache_prefs_v2"
 
-        /** Кэш старше двух недель не показываем: вкусы и выдача за это время устаревают. */
-        const val TTL_MS = 14L * 24L * 60L * 60L * 1000L
+        /** Кэш старше двух суток не показываем: вкусы и библиотека за это время устаревают. */
+        const val TTL_MS = 48L * 60L * 60L * 1000L
     }
 }

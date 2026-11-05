@@ -1,6 +1,7 @@
 package hd.kinoshka.app.data.feed
 
 import android.util.Log
+import hd.kinoshka.app.data.local.UserFilmProfile
 import hd.kinoshka.app.data.local.UserFilmStatus
 import hd.kinoshka.app.data.local.UserStateStore
 import hd.kinoshka.app.data.model.FilmItem
@@ -9,6 +10,7 @@ import hd.kinoshka.app.data.repo.AnimeRepository
 import hd.kinoshka.app.data.repo.FilmsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -25,8 +27,8 @@ import kotlin.random.Random
  * Аниме-раздел дополнительно умеет жанровый срез каталога Шикимори (sheet жанров)
  * и «Мне повезет» (случайная страница выдачи).
  *
- *  - [refreshInterests] раз в 12ч дообогащает историю/библиотеку жанрами через details()
- *    и учит веса (статус + оценка) в InterestProfileStore; лайки/дизлайки корректируют их же.
+ *  - [refreshInterests] раз в 6ч дообогащает историю/библиотеку жанрами через details()
+ *    и учит веса (статус + оценка) в InterestProfileStore + библиотечный prior вектора;
  *  - Страницы строятся РОТАЦИЕЙ: топ-жанры профиля × порядки сортировки × окна годов,
  *    поэтому последовательные страницы почти не повторяются, а пул не ограничен одной выдачей.
  *  - Чипс ALL — не отдельный раздел, а общий показ: партии фильмов/сериалов/мультиков/
@@ -47,73 +49,149 @@ class FeedRepository(
 
     /**
      * Обогащает профиль интересов жанрами недавней истории/библиотеки. Запросы деталей
-     * идут ПАРАЛЛЕЛЬНО (по 4), чтобы первый экран фида не ждал десятки секунд.
+     * идут ПАРАЛЛЕЛЬНО, а прогресс отдаётся наружу отдельным состоянием: изучение
+     * библиотеки больше не выглядит как «лента просто долго грузится».
      */
-    suspend fun refreshInterests(force: Boolean = false) = withContext(Dispatchers.IO) {
+    suspend fun refreshInterests(
+        force: Boolean = false,
+        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }
+    ): Boolean = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        if (!force && now - interests.lastEnrichedAt() < ENRICH_TTL_MS) return@withContext
+        val needsVersionRefresh = interests.enrichVersion() < ENRICH_VERSION
+        if (!force && !needsVersionRefresh && now - interests.lastEnrichedAt() < ENRICH_TTL_MS) {
+            onProgress(0, 0)
+            return@withContext true
+        }
 
         val recentIds = LinkedHashSet<Int>()
-        userState.getHistory().sortedByDescending { it.viewedAt }.forEach { recentIds.add(it.kinopoiskId) }
-        userState.getProfiles().sortedByDescending { it.updatedAt }.forEach { recentIds.add(it.kinopoiskId) }
+        val history = userState.getHistory().sortedByDescending { it.viewedAt }
+        val profiles = userState.getProfiles().sortedByDescending { it.updatedAt }
+        history.forEach { recentIds.add(it.kinopoiskId) }
+        profiles.forEach { recentIds.add(it.kinopoiskId) }
+        interests.likedSeedIds().forEach { recentIds.add(it) }
         if (recentIds.isEmpty()) {
             interests.setEnrichedAt(now)
-            return@withContext
+            onProgress(0, 0)
+            return@withContext true
         }
 
-        var learned = learnTastes(recentIds.take(ENRICH_MAX_TITLES))
-        // Ретрай: при сетевом сбое первой пачки пробуем следующую порцию тайтлов.
-        if (learned.genres.isEmpty() && recentIds.size > ENRICH_MAX_TITLES) {
-            learned = learnTastes(recentIds.drop(ENRICH_MAX_TITLES).take(ENRICH_MAX_TITLES))
-        }
-        // Пустой результат НЕ кэшируем на полдня: следующий вход попробует снова.
+        // Учим не «первые 10», а всю библиотеку порциями. Старые сигналы заменяются,
+        // а не прибавляются к ним: иначе веса упирались в MAX_W и переставали что-либо значить.
+        val ids = recentIds.take(ENRICH_MAX_TITLES)
+        val profileById = profiles.associateBy { it.kinopoiskId }
+        val learned = learnTastes(ids, profileById, onProgress)
         if (learned.isEmpty()) {
             Log.w(TAG, "enrichment produced no signals; will retry next open")
-            return@withContext
+            return@withContext false
         }
         interests.applyLearned(learned.genres)
         interests.applyLearnedCountries(learned.countries)
         interests.applyLearnedDecades(learned.decades)
+        learned.bySection.forEach { (chip, signals) ->
+            if (!signals.isEmpty()) {
+                tasteOf(chip).applyLibrarySignals(
+                    genres = signals.genres,
+                    countries = signals.countries,
+                    decades = signals.decades
+                )
+            }
+        }
+        // Разделы без новых сигналов не должны жить со старым библиотечным prior.
+        FeedChip.entries.filter { it != FeedChip.ALL && it !in learned.bySection }.forEach { chip ->
+            tasteOf(chip).applyLibrarySignals(emptyMap(), emptyMap(), emptyMap())
+        }
         interests.setEnrichedAt(now)
-        Log.i(TAG, "interests enriched: ${learned.genres.size}g/${learned.countries.size}c/${learned.decades.size}d signals")
+        interests.setEnrichVersion(ENRICH_VERSION)
+        Log.i(
+            TAG,
+            "interests enriched: ${learned.genres.size}g/${learned.countries.size}c/" +
+                "${learned.decades.size}d signals, ${learned.bySection.size} sections"
+        )
+        true
     }
 
     /** Выученные вкусы одной пачки тайтлов: жанры + страны + десятилетия сразу. */
     private data class TasteSignals(
         val genres: Map<String, Double> = emptyMap(),
         val countries: Map<String, Double> = emptyMap(),
-        val decades: Map<String, Double> = emptyMap()
+        val decades: Map<String, Double> = emptyMap(),
+        val bySection: Map<FeedChip, TasteSignals> = emptyMap()
     ) {
         fun isEmpty(): Boolean = genres.isEmpty() && countries.isEmpty() && decades.isEmpty()
     }
 
-    /** Параллельная пачка: детали тайтлов тянутся одновременно (конкурсность 4). */
-    private suspend fun learnTastes(ids: List<Int>): TasteSignals = kotlinx.coroutines.coroutineScope {
+    /** Параллельная пачка: детали тайтлов тянутся одновременно. */
+    private suspend fun learnTastes(
+        ids: List<Int>,
+        profiles: Map<Int, UserFilmProfile>,
+        onProgress: (Int, Int) -> Unit
+    ): TasteSignals = kotlinx.coroutines.coroutineScope {
         val mutex = Mutex()
         val genres = HashMap<String, Double>()
         val countries = HashMap<String, Double>()
         val decades = HashMap<String, Double>()
+        val bySection = HashMap<FeedChip, MutableSectionSignals>()
+        var processed = 0
+        val total = ids.size
+        onProgress(0, total)
         ids.chunked(ENRICH_CONCURRENCY).forEach { chunk ->
             chunk.map { id ->
                 launch(Dispatchers.IO) {
-                    val profile = userState.getProfile(id)
+                    val profile = profiles[id]
                     val weight = profile?.let { statusWeight(it.status, it.userRating) } ?: HISTORY_BASE_WEIGHT
                     val ctx = runCatching { tasteContextFor(id) }
                         .getOrElse { e ->
                             Log.w(TAG, "tasteContext($id) failed: ${e.javaClass.simpleName}")
                             null
-                        } ?: return@launch
-                    mutex.withLock {
-                        ctx.genres.forEach { g -> genres[g] = (genres[g] ?: 0.0) + weight }
-                        ctx.countries.forEach { c -> countries[c] = (countries[c] ?: 0.0) + weight * 0.8 }
-                        interests.decadeOf(ctx.year)?.let { d ->
-                            decades[d] = (decades[d] ?: 0.0) + weight * 0.6
                         }
+                    if (ctx != null) {
+                        val section = sectionForLibrary(id, ctx)
+                        mutex.withLock {
+                            ctx.genres.forEach { g -> genres[g] = (genres[g] ?: 0.0) + weight }
+                            ctx.countries.forEach { c -> countries[c] = (countries[c] ?: 0.0) + weight * 0.8 }
+                            interests.decadeOf(ctx.year)?.let { d ->
+                                decades[d] = (decades[d] ?: 0.0) + weight * 0.6
+                            }
+                            val s = bySection.getOrPut(section) { MutableSectionSignals() }
+                            ctx.genres.forEach { g -> s.genres[g] = (s.genres[g] ?: 0.0) + weight }
+                            ctx.countries.forEach { c -> s.countries[c] = (s.countries[c] ?: 0.0) + weight * 0.8 }
+                            interests.decadeOf(ctx.year)?.let { d ->
+                                s.decades[d] = (s.decades[d] ?: 0.0) + weight * 0.6
+                            }
+                        }
+                    }
+                    mutex.withLock {
+                        processed++
+                        onProgress(processed, total)
                     }
                 }
             }.joinAll()
         }
-        TasteSignals(genres, countries, decades)
+        TasteSignals(
+            genres = genres,
+            countries = countries,
+            decades = decades,
+            bySection = bySection.mapValues { (_, s) -> TasteSignals(s.genres, s.countries, s.decades) }
+        )
+    }
+
+    private class MutableSectionSignals {
+        val genres = HashMap<String, Double>()
+        val countries = HashMap<String, Double>()
+        val decades = HashMap<String, Double>()
+    }
+
+    /** Раздел, к которому относится тайтл из библиотеки — для обучения своего вектора. */
+    private fun sectionForLibrary(id: Int, ctx: TasteContext): FeedChip {
+        if (ctx.genres.hasHentaiGenre()) return FeedChip.HENTAI
+        if (isAnimeId(id)) return FeedChip.ANIME
+        if (ctx.genres.hasCartoonGenre()) return FeedChip.CARTOONS
+        val type = ctx.type.orEmpty().uppercase()
+        return when {
+            type == "MOVIE" || type == "FILM" -> FeedChip.FILMS
+            type.startsWith("TV") || type == "MINI_SERIES" -> FeedChip.SERIES
+            else -> FeedChip.FILMS
+        }
     }
 
     private fun statusWeight(status: UserFilmStatus?, userRating: Int?): Double {
@@ -131,14 +209,21 @@ class FeedRepository(
         return base + ratingBonus
     }
 
-    /** Жанры/страны/год тайтла: KP details или Shikimori details для аниме-id. */
-    data class TasteContext(val genres: List<String>, val countries: List<String>, val year: Int?)
+    /** Жанры/страны/год/тип тайтла: KP details или Shikimori details для аниме-id. */
+    data class TasteContext(
+        val genres: List<String>,
+        val countries: List<String>,
+        val year: Int?,
+        val type: String? = null
+    )
 
     suspend fun tasteContextFor(id: Int): TasteContext = runCatching {
         if (isAnimeId(id)) {
             val d = anime.details(id - hd.kinoshka.app.data.model.ANIME_ID_OFFSET)
             TasteContext(
-                genres = d.genres.orEmpty().mapNotNull { it.russian?.trim()?.lowercase() },
+                genres = d.genres.orEmpty().mapNotNull {
+                    it.russian?.trim()?.takeIf { name -> name.isNotBlank() } ?: it.name.trim()
+                },
                 countries = listOf("япония"),
                 year = d.airedOn?.take(4)?.toIntOrNull()
             )
@@ -147,7 +232,8 @@ class FeedRepository(
             TasteContext(
                 genres = d.genres.orEmpty().mapNotNull { it.genre?.trim()?.lowercase() },
                 countries = d.countries.orEmpty().mapNotNull { it.country?.trim()?.lowercase() },
-                year = d.year
+                year = d.year,
+                type = d.type
             )
         }
     }.getOrDefault(TasteContext(emptyList(), emptyList(), null))
@@ -189,11 +275,17 @@ class FeedRepository(
             if (pageIndex <= SEED_PAGES && seedIds.isNotEmpty()) {
                 val existing = items.map { it.kinopoiskId }.toSet()
                 val excluded = excludedIds()
-                val seeds = runCatching { seedItems(seedIds) }.getOrDefault(emptyList())
+                val seeds = runCatching {
+                    kotlinx.coroutines.withTimeoutOrNull(1_500L) { seedItems(seedIds) }
+                }.getOrNull().orEmpty()
                     .asSequence()
                     .filter { it.isShowable(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)) }
                     .filter { it.kinopoiskId !in excluded && it.kinopoiskId !in existing }
+                    // Сид обязан принадлежать текущему разделу: иначе в «Сериалы»
+                    // приезжал фильм, а в «Фильмы» — сериал.
+                    .filter { sectionOf(it) == chip }
                     .take(if (pageIndex == 1) SEEDED_COUNT else SEEDED_COUNT / 2)
+                    .map { it.copy(section = chip) }
                     .toList()
                     .withReason("сид по похожим к недавнему")
                 // Франшизы сидов резервируются: основной пул не подсовывает их же сезоны.
@@ -228,7 +320,9 @@ class FeedRepository(
                 } else 0
                 if (seedBudget > 0) {
                     val excluded = excludedIds()
-                    val seeds = runCatching { seedItems(seedIds) }.getOrDefault(emptyList())
+                    val seeds = runCatching {
+                    kotlinx.coroutines.withTimeoutOrNull(1_500L) { seedItems(seedIds) }
+                }.getOrNull().orEmpty()
                         .asSequence()
                         .filter { it.isShowable(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)) }
                         .filter { it.kinopoiskId !in excluded }
@@ -269,17 +363,21 @@ class FeedRepository(
     }
 
     /**
-     * Раздел тайтла для маршрутизации голосов: явный section, иначе вывод по данным
-     * карточки (сидам «похожих» и спас-популярному section не проставляется).
-     * Метка 18+ всегда означает хентай, аниме-id — аниме.
+     * Раздел тайтла для маршрутизации голосов и фильтров. Классификация идёт по
+     * фактическим жанрам/типу, а не по разделу-источнику: именно ошибка «раздел
+     * решает, хентай это или нет» приводила к перетеканию аниме в 18+.
      */
-    fun sectionOf(item: FeedItem): FeedChip =
-        item.section ?: when {
-            item.isAdultContent -> FeedChip.HENTAI
-            item.isAnime -> FeedChip.ANIME
-            item.isSeriesLike -> FeedChip.SERIES
-            else -> FeedChip.FILMS
+    fun sectionOf(item: FeedItem): FeedChip {
+        if (item.isAdultContent || item.genres.hasHentaiGenre()) {
+            return FeedChip.HENTAI
         }
+        if (item.isAnime) return FeedChip.ANIME
+        if (item.genres.hasCartoonGenre()) return FeedChip.CARTOONS
+        if (item.isSeriesLike) return FeedChip.SERIES
+        if (item.contentType?.uppercase() in setOf("MOVIE", "FILM")) return FeedChip.FILMS
+        // Тип неизвестен (например, сид KP без contentType) — доверяем разделу-источнику.
+        return item.section ?: FeedChip.FILMS
+    }
 
     /** Общие отсечения партии: битые id, история/виденное, без постера/анонсы, нелюбимые страны. */
     private suspend fun filterCandidates(raw: List<FeedItem>): List<FeedItem> {
@@ -351,9 +449,25 @@ class FeedRepository(
      * виденное во фиде, нелюбимые страны). Добирает хвост, когда ротация источников
      * упёрлась в виденное и партия выходит тощей.
      */
-    suspend fun rescuePopular(pageIndex: Int): List<FeedItem> = withContext(Dispatchers.IO) {
-        val raw = runCatching { kpPopularPage(pageIndex) }.getOrElse { emptyList() }
+    suspend fun rescuePopular(pageIndex: Int, chip: FeedChip = FeedChip.FILMS): List<FeedItem> = withContext(Dispatchers.IO) {
+        val collection = when (chip) {
+            FeedChip.FILMS -> "TOP_POPULAR_MOVIES"
+            FeedChip.SERIES -> "TOP_POPULAR_TV_SHOWS"
+            else -> "TOP_POPULAR_ALL"
+        }
+        val raw = runCatching { kpPopularPage(pageIndex, collection) }.getOrElse { emptyList() }
         filterCandidates(raw)
+            .map {
+                it.copy(
+                    section = chip,
+                    contentType = it.contentType ?: when (chip) {
+                        FeedChip.FILMS -> "MOVIE"
+                        FeedChip.SERIES -> "TV_SERIES"
+                        FeedChip.CARTOONS -> "CARTOON"
+                        else -> it.contentType
+                    }
+                )
+            }
     }
 
     private suspend fun loadPage(chip: FeedChip, pageIndex: Int): List<FeedItem> {
@@ -363,7 +477,8 @@ class FeedRepository(
             FeedChip.SERIES -> kpInterestPage(slot, type = "TV_SERIES", label = "Сериалы", section = chip)
             FeedChip.CARTOONS -> kpCartoonsPage(pageIndex)
             FeedChip.ANIME -> shikiRankedPage(pageIndex)
-            // Аниме-вкладка разрешает этти (censored=false); хентай вычищает каталог-гард.
+            // Аниме-вкладка разрешает этти (censored=false); хентай отсекается
+            // детальным гардом жанров в классификаторе ниже.
             FeedChip.HENTAI -> shikiHentaiPage(pageIndex)
             // «Всё» строится allMergedPage — сюда не доходит (см. page()).
             FeedChip.ALL -> emptyList()
@@ -436,8 +551,25 @@ class FeedRepository(
             countryId = topCountry?.first
         )
         // Узкое окно/нишевый жанр могут дать пусто — страховка популярным.
-        return page.ifEmpty { kpPopularPage(apiPage) }
-            .map { it.copy(sourceGenre = genreName, section = section) }
+        return page.ifEmpty {
+            val fallbackCollection = when (section) {
+                FeedChip.FILMS -> "TOP_POPULAR_MOVIES"
+                FeedChip.SERIES -> "TOP_POPULAR_TV_SHOWS"
+                else -> "TOP_POPULAR_ALL"
+            }
+            kpPopularPage(apiPage, fallbackCollection)
+        }
+            .map {
+                it.copy(
+                    sourceGenre = genreName,
+                    section = section,
+                    contentType = it.contentType ?: when (section) {
+                        FeedChip.SERIES -> "TV_SERIES"
+                        FeedChip.CARTOONS -> "CARTOON"
+                        else -> "MOVIE"
+                    }
+                )
+            }
             .withReason(
                 buildList {
                     add("$label · жанр $genreName")
@@ -467,7 +599,13 @@ class FeedRepository(
             page = pageIndex,
             adult = false
         ).withReason("Мультики · $order · ${years.first}–${years.second}")
-            .map { it.copy(sourceGenre = "мультфильм", section = FeedChip.CARTOONS) }
+            .map {
+                it.copy(
+                    sourceGenre = "мультфильм",
+                    section = FeedChip.CARTOONS,
+                    contentType = it.contentType ?: "CARTOON"
+                )
+            }
     }
 
     /**
@@ -499,7 +637,13 @@ class FeedRepository(
             }
         }
         return collected
-            .map { it.copy(sourceGenre = genreName.lowercase(), section = FeedChip.CARTOONS) }
+            .map {
+                it.copy(
+                    sourceGenre = genreName.lowercase(),
+                    section = FeedChip.CARTOONS,
+                    contentType = it.contentType ?: "CARTOON"
+                )
+            }
             .withReason("Мультики · жанр $genreName")
     }
 
@@ -537,7 +681,16 @@ class FeedRepository(
                     yearFrom = yearFrom,
                     yearTo = yearTo,
                     page = page
-                ).map { it.toFeedItem(adult) }
+                ).map {
+                    it.toFeedItem(
+                        adult,
+                        contentTypeHint = when (typeHint) {
+                            "TV_SERIES" -> "TV_SERIES"
+                            "MOVIE" -> "MOVIE"
+                            else -> null
+                        }
+                    )
+                }
             } catch (e: retrofit2.HttpException) {
                 // Несъеденный errorBody — кандидат в «resource failed to call close», закрываем.
                 runCatching { e.response()?.errorBody()?.close() }
@@ -661,8 +814,11 @@ class FeedRepository(
         return YEAR_WINDOWS.sortedByDescending(::score)
     }
 
-    private suspend fun kpPopularPage(pageIndex: Int): List<FeedItem> =
-        films.popular(collectionType = "TOP_POPULAR_ALL", page = pageIndex)
+    private suspend fun kpPopularPage(
+        pageIndex: Int,
+        collectionType: String = "TOP_POPULAR_ALL"
+    ): List<FeedItem> =
+        films.popular(collectionType = collectionType, page = pageIndex)
             .map { it.toFeedItem(false) }
             .withReason("KP популярное")
 
@@ -720,11 +876,17 @@ class FeedRepository(
         }
     }
 
-    /** Справочник жанров Шикимори для sheet аниме-ленты. */
+    /** Справочник жанров Шикимори для sheet аниме-ленты (18+ — только в своём разделе). */
     suspend fun animeGenreOptions(): List<GenreOption> = withContext(Dispatchers.IO) {
-        runCatching { anime.animeGenres() }.getOrDefault(emptyList()).map { g ->
-            GenreOption(key = g.id.toString(), title = g.russian?.takeIf { it.isNotBlank() } ?: g.name)
-        }
+        runCatching { anime.animeGenres() }.getOrDefault(emptyList())
+            .filterNot { g ->
+                val n = g.russian?.lowercase() ?: g.name.lowercase()
+                g.id == SHIKI_HENTAI_FALLBACK || n.contains("хентай") || n.contains("hentai") ||
+                    n.contains("эротик") || n.contains("erotica")
+            }
+            .map { g ->
+                GenreOption(key = g.id.toString(), title = g.russian?.takeIf { it.isNotBlank() } ?: g.name)
+            }
     }
 
     /** Теги хентай-каталога для sheet 18+-ленты. */
@@ -747,20 +909,54 @@ class FeedRepository(
             censored = false,
             page = pageIndex
         )
-        return filterCandidates(
-            loaded.map { it.toFeedItem(adult = false) }
-                .ifEmpty {
-                    anime.search(order = "popularity", genreId = genreId, censored = false, page = pageIndex)
-                        .map { it.toFeedItem(adult = false) }
-                }
-        ).map { it.copy(section = FeedChip.ANIME) }
-            .withReason("Shikimori жанр · score≥$SHIKI_MIN_SCORE")
+        val page = loaded.map { it.toFeedItem(adult = false) }
+            .ifEmpty {
+                anime.search(order = "popularity", genreId = genreId, censored = false, page = pageIndex)
+                    .map { it.toFeedItem(adult = false) }
+            }
+        val withGenres = classifyAnimeCandidates(page.take(ANIME_RANK_BATCH)) +
+            page.drop(ANIME_RANK_BATCH)
+        return rankBatch(FeedChip.ANIME, filterCandidates(withGenres))
+            .map { it.copy(section = FeedChip.ANIME) }
+            .withReason("Shikimori жанр · score≥$SHIKI_MIN_SCORE · 18+ проверит детальный гард")
     }
 
     /**
-     * Shikimori ranked (качество вместо голой популярности). Обычная аниме-подача:
-     * этти разрешён (censored=false), хентай отсекается каталогом на валидации.
+     * Shikimori search не отдаёт жанры в краткой выдаче, поэтому для аниме-карточек
+     * детали дозагружаются ПАРАЛЛЕЛЬНО небольшими пачками. Это единственный сетевой
+     * шаг валидации, и он ограничен 8 кандидатами — не 28, как раньше.
      */
+    suspend fun classifyAnimeCandidates(items: List<FeedItem>): List<FeedItem> =
+        withContext(Dispatchers.IO) {
+            items.chunked(ANIME_CLASSIFY_CONCURRENCY).flatMap { chunk ->
+                kotlinx.coroutines.coroutineScope {
+                    chunk.map { item ->
+                        async(Dispatchers.IO) {
+                            if (!item.isAnime || item.genres.isNotEmpty()) return@async item
+                            val shikimoriId = item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+                            val details = runCatching { anime.details(shikimoriId) }.getOrNull()
+                            val genres = details?.genres.orEmpty()
+                                .mapNotNull {
+                                    it.russian?.trim()?.takeIf { name -> name.isNotBlank() } ?: it.name.trim()
+                                }
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                            item.copy(
+                                genres = genres,
+                                isAdultContent = item.isAdultContent || genres.hasHentaiGenre(),
+                                contentType = item.contentType ?: when (details?.kind?.lowercase()) {
+                                    "movie" -> "MOVIE"
+                                    "tv" -> "TV_SERIES"
+                                    else -> details?.kind?.uppercase()
+                                }
+                            )
+                        }
+                    }.awaitAll()
+                }
+            }
+        }
+
+    /** Shikimori ranked: качество вместо голой популярности. Жанры проверит детальный гард. */
     private suspend fun shikiRankedPage(pageIndex: Int): List<FeedItem> {
         val loaded = anime.search(
             order = "ranked",
@@ -769,12 +965,14 @@ class FeedRepository(
             censored = false,
             page = pageIndex
         )
-        return loaded.map { it.toFeedItem(adult = false) }
+        val page = loaded.map { it.toFeedItem(adult = false) }
             .ifEmpty {
-                // ranked+score может быть пуст для узкой страницы — повторяем по популярности.
                 anime.search(order = "popularity", censored = false, page = pageIndex)
                     .map { it.toFeedItem(adult = false) }
             }
+        val withGenres = classifyAnimeCandidates(page.take(ANIME_RANK_BATCH)) +
+            page.drop(ANIME_RANK_BATCH)
+        return withGenres
             .map { it.copy(section = FeedChip.ANIME) }
             .withReason("Shikimori ranked · score≥$SHIKI_MIN_SCORE · этти разрешён")
     }
@@ -784,21 +982,19 @@ class FeedRepository(
         hentaiTag?.let { tag -> return shikiHentaiTagPage(tag, pageIndex) }
         val genreId = resolveShikimoriGenre("hentai") ?: SHIKI_HENTAI_FALLBACK
         val loaded = anime.search(order = "ranked", genreId = genreId, censored = false, page = pageIndex)
-        return loaded.map { it.toFeedItem(adult = true) }
-            .ifEmpty {
-                anime.search(order = "popularity", genreId = genreId, censored = false, page = pageIndex)
-                    .map { it.toFeedItem(adult = true) }
-            }
+        val clean = loaded.map { it.toFeedItem(adult = true) }
+            .filter { it.isAdultContent || it.genres.hasHentaiGenre() }
+        val fallback = if (clean.isEmpty()) {
+            anime.search(order = "popularity", genreId = genreId, censored = false, page = pageIndex)
+                .map { it.toFeedItem(adult = true) }
+                .filter { it.isAdultContent || it.genres.hasHentaiGenre() }
+        } else emptyList()
+        return clean.ifEmpty { fallback }
             // Штамп жанра: вектор хентай-раздела учится на своём измерении.
             .map { it.copy(sourceGenre = "хентай", section = FeedChip.HENTAI) }
-            // Теги каталога hanime: показ на карточке + измерения вкуса 18+-раздела.
-            .map { item ->
-                val tags = runCatching {
-                    hd.kinoshka.app.data.source.HentaiStreamResolver.hentaiTags(item.originalTitle, item.title)
-                }.getOrDefault(emptyList())
-                item.copy(tags = tags)
-            }
-            .withReason("Shikimori hentai")
+            // Теги каталога hanime не резолвим на всю страницу: это сетевой каталог
+            // и десятки проверок. Они догрузятся лениво при показе карточки.
+            .withReason("Shikimori hentai · проверено по жанру")
     }
 
     /**
@@ -823,6 +1019,7 @@ class FeedRepository(
             if (loaded.isEmpty()) break
             apiPage++
             loaded.map { it.toFeedItem(adult = true) }
+                .filter { it.isAdultContent || it.genres.hasHentaiGenre() }
                 .map { it.copy(sourceGenre = "хентай", section = FeedChip.HENTAI) }
                 .forEach { item ->
                     if (matched.size >= HENTAI_TAG_TAKE) return@forEach
@@ -836,48 +1033,61 @@ class FeedRepository(
         return matched.withReason("Shikimori hentai · тег $tag")
     }
 
-    /** «Похожие» для сидирования первых страниц: KP similars / Shikimori related по недавнему.
-     *  На каждый источник-сид берём не больше SEED_PER_SOURCE тайтлов — иначе франшиза
-     *  просмотренного заваливает первые страницы всеми своими сезонами. */
-    private suspend fun seedItems(seedIds: List<Int>): List<FeedItem> {
-        val result = mutableListOf<FeedItem>()
-        for (id in seedIds) {
-            if (result.size >= SEEDED_COUNT * 2) break
-            runCatching {
-                if (isAnimeId(id)) {
-                    anime.related(id - hd.kinoshka.app.data.model.ANIME_ID_OFFSET)
-                        .mapNotNull { it.anime }
-                        .filter { it.kind != null }
-                        .map { it.toFeedItem(adult = false) }
-                        .take(SEED_PER_SOURCE)
-                } else {
-                    films.similars(id).map { link ->
-                        FeedItem(
-                            kinopoiskId = link.id,
-                            title = link.nameRu ?: link.nameOriginal ?: "Фильм",
-                            originalTitle = link.nameOriginal,
-                            posterUrl = link.posterUrlPreview ?: link.posterUrl,
-                            year = link.year,
-                            rating = null,
-                            genres = emptyList(),
-                            shortDescription = link.relationType,
-                            isAnime = false,
-                            isAdultContent = false,
-                            contentType = link.type
-                        )
-                    }.take(SEED_PER_SOURCE)
+    /**
+     * «Похожие» для сидирования первых страниц: KP similars / Shikimori related по недавнему.
+     * Источники опрашиваются ПАРАЛЛЕЛЬНО и с жёстким лимитом: последовательный обход
+     * восьми сидов задерживал первый экран ленты на секунды.
+     */
+    private suspend fun seedItems(seedIds: List<Int>): List<FeedItem> =
+        kotlinx.coroutines.coroutineScope {
+            seedIds.take(SEED_MAX_SOURCES).map { id ->
+                async(Dispatchers.IO) {
+                    runCatching {
+                        if (isAnimeId(id)) {
+                            anime.related(id - hd.kinoshka.app.data.model.ANIME_ID_OFFSET)
+                                .mapNotNull { it.anime }
+                                .filter { it.kind != null }
+                                .map { it.toFeedItem(adult = false) }
+                                .take(SEED_PER_SOURCE)
+                        } else {
+                            films.similars(id).map { link ->
+                                FeedItem(
+                                    kinopoiskId = link.id,
+                                    title = link.nameRu ?: link.nameOriginal ?: "Фильм",
+                                    originalTitle = link.nameOriginal,
+                                    posterUrl = link.posterUrlPreview ?: link.posterUrl,
+                                    year = link.year,
+                                    rating = null,
+                                    genres = emptyList(),
+                                    shortDescription = link.relationType,
+                                    isAnime = false,
+                                    isAdultContent = false,
+                                    contentType = link.type
+                                )
+                            }.take(SEED_PER_SOURCE)
+                        }
+                    }.getOrDefault(emptyList())
                 }
-            }.getOrNull()?.let { result += it }
+            }.awaitAll()
+                .flatten()
+                .distinctBy { it.kinopoiskId }
+                .take(SEEDED_COUNT * 2)
         }
-        return result.distinctBy { it.kinopoiskId }
-    }
 
     // ============================ вспомогательное ============================
 
-    private suspend fun excludedIds(): Set<Int> = runCatching {
+    /** Исключения, которые не зависят от показов во фиде: библиотека, скрытые, дизлайки. */
+    suspend fun libraryExcludedIds(): Set<Int> = runCatching {
         userState.getHistory().map { it.kinopoiskId }.toSet() +
             userState.getProfiles().map { it.kinopoiskId }.toSet() +
-            interests.seenFeedIds()
+            interests.hiddenIds() +
+            interests.dislikedIds()
+    }.getOrDefault(emptySet())
+
+    suspend fun excludedIdsSnapshot(): Set<Int> = excludedIds()
+
+    private suspend fun excludedIds(): Set<Int> = runCatching {
+        libraryExcludedIds() + interests.seenFeedIds()
     }.getOrDefault(emptySet())
 
     /**
@@ -905,6 +1115,8 @@ class FeedRepository(
             buildMap {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
+                    // В справочнике есть и Manga, и Anime: для ленты берём только аниме.
+                    if (!obj.optString("entry_type").equals("Anime", ignoreCase = true)) continue
                     val name = obj.optString("name").trim().lowercase()
                     val id = obj.optInt("id", -1)
                     if (name.isNotEmpty() && id > 0) put(name, id)
@@ -915,10 +1127,18 @@ class FeedRepository(
         parsed[latinName] ?: FALLBACK_GENRES[latinName]
     }
 
-    private fun FilmItem.toFeedItem(adult: Boolean): FeedItem {
+    private fun FilmItem.toFeedItem(adult: Boolean, contentTypeHint: String? = null): FeedItem {
         val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
         // Локальная копия: year объявлен в другом модуле (shared), smart cast невозможен.
         val filmYear = year
+        val genreNames = genres.orEmpty()
+            .mapNotNull { it.genre?.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val type = contentTypeHint ?: when {
+            genreNames.hasCartoonGenre() -> "CARTOON"
+            else -> null
+        }
         return FeedItem(
             kinopoiskId = kinopoiskId,
             title = nameRu ?: nameOriginal ?: "Фильм",
@@ -926,22 +1146,29 @@ class FeedRepository(
             posterUrl = posterUrlPreview,
             year = year,
             rating = ratingKinopoisk,
-            genres = emptyList(),
+            genres = genreNames,
             shortDescription = null,
-            isAnime = false,
-            isAdultContent = adult,
+            isAnime = genreNames.hasAnimeGenre(),
+            // Жанр — источник истины. adult-параметр нужен только как подсказка,
+            // когда источник не отдал жанры (старые/битые карточки).
+            isAdultContent = genreNames.hasHentaiGenre() || (adult && genreNames.isEmpty()),
             isRussian = countries.orEmpty().any { it.country.equals("Россия", ignoreCase = true) },
-            contentType = null,
+            contentType = type,
             // Страны в нижнем регистре — для авто-фильтра «не смотрю эту страну».
             countries = countries.orEmpty().mapNotNull { it.country?.trim()?.lowercase() },
             // Анонс: год в будущем или совсем свежий год без оценки и без данных.
-            upcoming = (filmYear != null && filmYear > currentYear) || (filmYear == currentYear && ratingKinopoisk == null && posterUrlPreview.isNullOrBlank())
+            upcoming = (filmYear != null && filmYear > currentYear) ||
+                (filmYear == currentYear && ratingKinopoisk == null && posterUrlPreview.isNullOrBlank())
         )
     }
 
     private fun ShikimoriAnimeItem.toFeedItem(adult: Boolean): FeedItem {
         val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
         val itemYear = airedOn?.take(4)?.toIntOrNull()
+        val genreNames = genres.orEmpty()
+            .mapNotNull { it.russian?.trim()?.takeIf { name -> name.isNotBlank() } ?: it.name.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
         return FeedItem(
             kinopoiskId = id + hd.kinoshka.app.data.model.ANIME_ID_OFFSET,
             title = displayTitle,
@@ -949,14 +1176,19 @@ class FeedRepository(
             posterUrl = posterUrl,
             year = itemYear,
             rating = score?.toDoubleOrNull(),
-            genres = emptyList(),
+            genres = genreNames,
             shortDescription = null,
             isAnime = true,
-            isAdultContent = adult,
+            // Хентай/эротика определяются жанром из поисковой выдачи. adult-параметр —
+            // только фолбэк для карточек без жанров.
+            isAdultContent = genreNames.hasHentaiGenre() || (adult && genreNames.isEmpty()),
             isRussian = false,
             contentType = when (kind?.lowercase()) {
                 "movie" -> "MOVIE"
                 "tv" -> "TV_SERIES"
+                "ova" -> "OVA"
+                "ona" -> "ONA"
+                "special" -> "SPECIAL"
                 else -> kind?.uppercase()
             },
             // Аниме — почти всегда япония: даём профилю стран сигнал и для аниме.
@@ -969,13 +1201,19 @@ class FeedRepository(
     companion object {
         private const val TAG = "FeedRepository"
         private const val ENRICH_TTL_MS = 6L * 60L * 60L * 1000L
-        private const val ENRICH_MAX_TITLES = 10
+        private const val ENRICH_VERSION = 2
+        private const val ENRICH_MAX_TITLES = 120
         private const val ENRICH_CONCURRENCY = 4
         private const val HISTORY_BASE_WEIGHT = 0.5
         private const val SEEDED_COUNT = 6
         private const val SEED_PAGES = 2
+        private const val SEED_MAX_SOURCES = 4
         private const val TOP_GENRES = 4
         private const val SHIKI_MIN_SCORE = 7
+        /** Сколько аниме-кандидатов параллельно добирают жанры из details. */
+        private const val ANIME_CLASSIFY_CONCURRENCY = 8
+        /** Сколько верхних аниме-кандидатов обогащаем до ранжирования. */
+        private const val ANIME_RANK_BATCH = 8
         /** Потолки добора жанровых срезов: мультики и хентай по тегу. */
         private const val CARTOON_GENRE_TAKE = 20
         private const val HENTAI_TAG_TAKE = 20
@@ -988,8 +1226,8 @@ class FeedRepository(
         private const val SHIKI_GENRES_URL = "https://shikimori.io/api/genres"
         private const val SHIKI_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        private const val SHIKI_ECCHI_FALLBACK = 24
-        private const val SHIKI_HENTAI_FALLBACK = 25
+        private const val SHIKI_ECCHI_FALLBACK = 9
+        private const val SHIKI_HENTAI_FALLBACK = 12
         private val FALLBACK_GENRES = mapOf("ecchi" to SHIKI_ECCHI_FALLBACK, "hentai" to SHIKI_HENTAI_FALLBACK)
 
         /** Ротация сортировок KP: качество → народность → свежесть. */
@@ -1018,3 +1256,4 @@ class FeedRepository(
         )
     }
 }
+

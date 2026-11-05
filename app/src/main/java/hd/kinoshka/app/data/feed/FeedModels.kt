@@ -134,6 +134,39 @@ sealed interface FeedClipState {
 
 fun isAnimeId(id: Int): Boolean = id >= ANIME_ID_OFFSET
 
+/** Нормализованное имя жанра: нижний регистр, без лишних пробелов. */
+fun normalizeGenre(raw: String?): String = raw.orEmpty().trim().lowercase()
+
+/**
+ * Жанры, которые делают тайтл хентаем. Эротика/этти сюда НЕ входят:
+ * в приложении они остаются в обычной аниме-подаче (как и в аниме-пикере).
+ */
+fun List<String>.hasHentaiGenre(): Boolean = any { raw ->
+    val g = normalizeGenre(raw)
+    g.contains("хентай") || g.contains("hentai")
+}
+
+fun List<String>.hasAnimeGenre(): Boolean = any { raw ->
+    val g = normalizeGenre(raw)
+    g == "аниме" || g == "anime"
+}
+
+fun List<String>.hasCartoonGenre(): Boolean = any { raw ->
+    val g = normalizeGenre(raw)
+    g.contains("мульт")
+}
+
+/**
+ * Раздел тайтла по его собственным данным. Это единственный источник истины
+ * для фильтрации: раздел-источник не должен «лечить» неверную классификацию.
+ */
+fun FeedItem.detectedSection(): FeedChip {
+    if (isAdultContent || genres.hasHentaiGenre()) return FeedChip.HENTAI
+    if (isAnime) return FeedChip.ANIME
+    if (genres.hasCartoonGenre()) return FeedChip.CARTOONS
+    return if (isSeriesLike) FeedChip.SERIES else FeedChip.FILMS
+}
+
 /**
  * Пункт sheet жанров ленты. key — id жанра справочника (KP/Shikimori) или
  * локализованный тег хентай-каталога; интерпретация зависит от раздела.

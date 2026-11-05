@@ -21,6 +21,10 @@ import hd.kinoshka.app.data.feed.FeedItemExtras
 import hd.kinoshka.app.data.feed.TasteFeatures
 import hd.kinoshka.app.data.feed.TasteVectorStore
 import hd.kinoshka.app.data.feed.franchiseKeyOf
+import hd.kinoshka.app.data.feed.hasAnimeGenre
+import hd.kinoshka.app.data.feed.hasCartoonGenre
+import hd.kinoshka.app.data.feed.hasHentaiGenre
+import hd.kinoshka.app.data.feed.normalizeGenre
 import hd.kinoshka.app.data.feed.FeedRepository
 import hd.kinoshka.app.data.feed.InterestProfileStore
 import hd.kinoshka.app.data.feed.RutubeClipSource
@@ -32,16 +36,25 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+
+data class LibraryStudyState(
+    val running: Boolean = false,
+    val total: Int = 0,
+    val processed: Int = 0,
+    val learnedTitles: Int = 0,
+    val failed: Boolean = false,
+    val done: Boolean = false,
+    val lastFinishedAt: Long = 0L
+) {
+    val progress: Float
+        get() = if (total <= 0) 0f else (processed.toFloat() / total).coerceIn(0f, 1f)
+}
 
 data class FeedUiState(
     val selectedChip: FeedChip = FeedChip.FILMS,
@@ -62,6 +75,8 @@ data class FeedUiState(
     val loading: Boolean = true,
     val loadingMore: Boolean = false,
     val canLoadMore: Boolean = true,
+    /** Отдельное состояние изучения библиотеки — не смешивается с загрузкой карточек. */
+    val libraryStudy: LibraryStudyState = LibraryStudyState(),
     val extras: Map<Int, FeedItemExtras> = emptyMap(),
     val clipStates: Map<Int, FeedClipState> = emptyMap(),
     val expandedIds: Set<Int> = emptySet(),
@@ -128,6 +143,7 @@ class FeedViewModel(
 
     private var pageIndex = 0
     private var rescuePageIndex = 0
+    private var pendingAdultChip: FeedChip? = null
     private var consecutiveEmptyRuns = 0
     /** Готовая к мгновенной отдаче партия СВОЕГО раздела и СВОЕГО жанра,
      *  обогретая фоном заранее. genreKey — барьер от утечек между срезами:
@@ -136,13 +152,20 @@ class FeedViewModel(
         val chip: FeedChip,
         val genreKey: String?,
         val items: List<FeedItem>,
-        val extras: Map<Int, FeedItemExtras> = emptyMap()
+        val extras: Map<Int, FeedItemExtras> = emptyMap(),
+        /** Страница, до которой дошёл префетч: глобальный pageIndex двигаем только при приёме. */
+        val pageIndex: Int = 0
     )
 
     /** Результат валидации: принятые карточки и их extras. Воркеры валидации стейт
      *  не пишут — extras прикладывает вызывающий одним обновлением вместе с items. */
-    private class ValidatedBatch(val items: List<FeedItem>, val extras: Map<Int, FeedItemExtras>) {
-        companion object { val EMPTY = ValidatedBatch(emptyList(), emptyMap()) }
+    private class ValidatedBatch(
+        val items: List<FeedItem>,
+        val extras: Map<Int, FeedItemExtras>,
+        /** Сколько сырых кандидатов реально просмотрено (остаток не выбрасываем). */
+        val consumed: Int = 0
+    ) {
+        companion object { val EMPTY = ValidatedBatch(emptyList(), emptyMap(), 0) }
     }
 
     /** Префетч следующей партии; применяется только к своему разделу. */
@@ -167,11 +190,17 @@ class FeedViewModel(
     fun onScreenClosed() {
         loadJob?.cancel()
         prefetchJob?.cancel()
+        // libraryJob НЕ отменяем: изучение библиотеки — фоновый процесс, который
+        // должен пережить уход на страницу тайтла и вернуться с готовым прогрессом.
         screenJobs.forEach { it.cancel() }
         screenJobs.clear()
         inFlightExtras.clear()
         inFlightClips.clear()
         pendingBatch = null
+        // Отменённая первая загрузка не должна оставить вечный скелетон при возврате.
+        if (uiState.items.isEmpty() && uiState.loading) {
+            uiState = uiState.copy(loading = false)
+        }
     }
 
     // Дедуп кандидатов чешется из нескольких фоновых джобов (добор/префетч):
@@ -182,28 +211,33 @@ class FeedViewModel(
     /** Соседи, чьи детали уже прогреты — повторный свайп не бьёт по сети. */
     private val warmedIds = mutableSetOf<Int>()
     private var loadJob: kotlinx.coroutines.Job? = null
+    private var libraryJob: kotlinx.coroutines.Job? = null
     private var openedOnce = false
+    private val cacheSaveLock = Mutex()
+
+    init {
+        // Сохранённые голоса должны быть видны сразу после перезапуска.
+        runCatching {
+            uiState = uiState.copy(reactions = interests.reactions())
+        }
+    }
 
     /**
      * Первый показ экрана: лента стартует из кэша прошлой сессии — мгновенно.
-     * Обогащение вкусов и каталог хентая гоняются фоном при первом открытии ленты
-     * за сессию, а не при старте приложения: запуск ничего по сети не трогает.
-     * При самом первом входе вместо автозагрузки запускается визард вкусов:
-     * по разделам Фильмы → Сериалы → Аниме спрашиваем любимые жанры.
+     * Изучение библиотеки идёт ОТДЕЛЬНЫМ состоянием и не задерживает первые карточки.
      */
     fun onScreenOpened() {
-        if (openedOnce) return
+        if (openedOnce) {
+            onScreenVisible()
+            return
+        }
         openedOnce = true
         // Показанное раньше — сразу в локальный дедуп.
         seenCandidateIds.addAll(interests.seenFeedIds())
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                kotlinx.coroutines.withTimeoutOrNull(ENRICH_TIMEOUT_MS) { repository.refreshInterests() }
-            }
-            // Каталог хентая для гарда аниме-подачи: грузится в фоне, к моменту свайпов готов.
-            runCatching { HentaiStreamResolver.preloadCatalog() }
             FeedDiagnostics.maybeAutoWrite(appContext, interests)
         }
+
         val nextOnboarding = ONBOARDING_ORDER.firstOrNull { !interests.isChipOnboarded(it.name) }
         if (nextOnboarding != null) {
             // Лента подождёт ответа: выбранные жанры должны попасть в первую выдачу.
@@ -211,13 +245,127 @@ class FeedViewModel(
         } else if (uiState.items.isEmpty()) {
             selectChip(uiState.selectedChip)
         }
+        launchLibraryStudy(force = false)
+        if (uiState.selectedChip == FeedChip.HENTAI) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { HentaiStreamResolver.preloadCatalog() }
+            }
+        }
     }
 
-    /** Пользователь отметил жанры в визарде: сразу в профиль весов и в ленту. */
+    /**
+     * Возврат на ленту (из карточки/плеера): убираем из текущего списка то, что уже
+     * попало в библиотеку, и подхватываем сохранённые голоса. Кэш раздела инвалидируется.
+     */
+    fun onScreenVisible() {
+        viewModelScope.launch(Dispatchers.IO) {
+            seedIdsCache = null
+            val excluded = repository.libraryExcludedIds()
+            val reactions = runCatching { interests.reactions() }.getOrDefault(uiState.reactions)
+            if (excluded.isEmpty() && reactions == uiState.reactions) return@launch
+            var removedAny = false
+            mutateState { st ->
+                val currentId = st.items.getOrNull(st.currentPageIndex)?.kinopoiskId
+                val kept = st.items.filterNot { it.kinopoiskId in excluded }
+                val removed = st.items.size - kept.size
+                if (removed == 0 && reactions == st.reactions) return@mutateState st
+                removedAny = removed > 0
+                val newIndex = when {
+                    currentId == null -> 0
+                    else -> kept.indexOfFirst { it.kinopoiskId == currentId }.takeIf { it >= 0 }
+                        ?: st.currentPageIndex.coerceIn(0, (kept.size - 1).coerceAtLeast(0))
+                }
+                st.copy(
+                    items = kept,
+                    reactions = reactions,
+                    currentPageIndex = newIndex,
+                    dropCommitToken = st.dropCommitToken + if (removed > 0) 1 else 0
+                )
+            }
+            if (removedAny) {
+                FeedDiagnostics.record("возврат на ленту: убрано просмотренного ${excluded.size} id из кэша")
+                cache.clear(uiState.selectedChip)
+            }
+        }
+        if (!uiState.libraryStudy.done && libraryJob?.isActive != true) {
+            launchLibraryStudy(force = false)
+        }
+        // Если экран покинули во время загрузки, вернувшись, не оставляем вечный
+        // скелетон: пустой список при неактивной загрузке перезапускает раздел.
+        if (uiState.items.isEmpty() && !uiState.loading && uiState.onboardingChip == null) {
+            selectChip(uiState.selectedChip)
+        }
+    }
+
+    /** Отдельная загрузка изучения библиотеки: прогресс виден, лента не блокируется. */
+    private fun launchLibraryStudy(force: Boolean) {
+        if (libraryJob?.isActive == true) return
+        libraryJob = viewModelScope.launch(Dispatchers.IO) {
+            // Первая страница ленты имеет приоритет: изучение библиотеки стартует,
+            // когда карточки уже показаны (но не ждёт бесконечно при ошибке/онбординге).
+            kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                while (uiState.items.isEmpty() && uiState.loading) {
+                    kotlinx.coroutines.delay(80)
+                }
+            }
+            mutateState {
+                it.copy(
+                    libraryStudy = LibraryStudyState(
+                        running = true,
+                        total = 0,
+                        processed = 0,
+                        done = false,
+                        failed = false
+                    )
+                )
+            }
+            val result = runCatching {
+                repository.refreshInterests(force = force) { processed, total ->
+                    uiState = uiState.copy(
+                        libraryStudy = uiState.libraryStudy.copy(
+                            running = true,
+                            total = total,
+                            processed = processed
+                        )
+                    )
+                }
+            }
+            val learnedOk = result.getOrDefault(false)
+            val failed = result.isFailure || !learnedOk
+            mutateState { st ->
+                st.copy(
+                    libraryStudy = st.libraryStudy.copy(
+                        running = false,
+                        done = !failed,
+                        failed = failed,
+                        learnedTitles = if (failed) st.libraryStudy.learnedTitles else st.libraryStudy.processed,
+                        lastFinishedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            seedIdsCache = null
+            if (failed) {
+                FeedDiagnostics.record("изучение библиотеки не удалось: ${result.exceptionOrNull()?.javaClass?.simpleName}")
+            } else {
+                FeedDiagnostics.record(
+                    "библиотека изучена: ${uiState.libraryStudy.processed}/${uiState.libraryStudy.total}"
+                )
+            }
+        }
+    }
+
+    /** Ручное обновление вкусов из настроек ленты. */
+    fun refreshLibraryTastes() {
+        launchLibraryStudy(force = true)
+    }
+
+    /** Пользователь отметил жанры в визарде: сразу в профиль весов и в вектор раздела. */
     fun saveTastes(chip: FeedChip, likedGenres: List<String>) {
         interests.markChipOnboarded(chip.name)
         viewModelScope.launch(Dispatchers.IO) {
             likedGenres.forEach { genre -> interests.applyFeedback(listOf(genre), liked = true) }
+            tastes[chip]?.addOnboardingGenres(likedGenres)
+            seedIdsCache = null
         }
         advanceOnboarding()
     }
@@ -240,6 +388,7 @@ class FeedViewModel(
 
     fun selectChip(chip: FeedChip) {
         if (chip.isAdultChip && !uiState.adultUnlocked) {
+            pendingAdultChip = chip
             uiState = uiState.copy(showAdultGate = true)
             return
         }
@@ -254,6 +403,11 @@ class FeedViewModel(
             loading = true,
             errorMessage = null
         )
+        if (chip == FeedChip.HENTAI) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { HentaiStreamResolver.preloadCatalog() }
+            }
+        }
         if (chip != FeedChip.ALL) loadGenreOptionsIfNeeded(chip)
         restartFeed(chip)
     }
@@ -283,7 +437,7 @@ class FeedViewModel(
                         extras = emptyMap(),
                         clipStates = emptyMap(),
                         expandedIds = emptySet(),
-                        reactions = emptyMap(),
+                        reactions = runCatching { interests.reactions() }.getOrDefault(emptyMap()),
                         currentPageIndex = 0,
                         pendingDropIds = emptySet(),
                         errorMessage = null
@@ -297,6 +451,7 @@ class FeedViewModel(
     }
 
     fun dismissAdultGate() {
+        pendingAdultChip = null
         uiState = uiState.copy(showAdultGate = false)
     }
 
@@ -352,10 +507,17 @@ class FeedViewModel(
     fun confirmAdultGate() {
         interests.setAdultConfirmed()
         uiState = uiState.copy(adultUnlocked = true, showAdultGate = false)
+        val pending = pendingAdultChip
+        pendingAdultChip = null
+        if (pending != null) selectChip(pending)
     }
 
     fun loadMore() {
-        if (uiState.loading || uiState.loadingMore || !uiState.canLoadMore) return
+        if (uiState.loading || uiState.loadingMore) return
+        if (!uiState.canLoadMore && uiState.errorMessage == null) return
+        if (uiState.errorMessage != null) {
+            uiState = uiState.copy(canLoadMore = true, errorMessage = null)
+        }
         loadMoreInternal()
     }
 
@@ -419,13 +581,18 @@ class FeedViewModel(
                     ) {
                         // Валидация ДО показа: рейтинг ≥ порога, живой постер, жанры по разделу.
                         val validated = validateBatch(chip, rawCandidates)
-                        rawCandidates.clear()
+                        if (validated.consumed > 0) {
+                            rawCandidates.subList(0, validated.consumed.coerceAtMost(rawCandidates.size)).clear()
+                        }
                         seenCandidateIds.addAll(validated.items.map { it.kinopoiskId })
                         collected += validated.items
                         collectedExtras += validated.extras
                         if (validated.items.isNotEmpty() && coroutineContext.isActive) {
                             published = true
                             publishChunk(collected, collectedExtras)
+                            // Первые карточки уже видны — сохраняем их для мгновенного
+                            // следующего входа, не дожидаясь конца всей партии.
+                            persistFeedCache(chip)
                         }
                     }
                 }
@@ -437,7 +604,7 @@ class FeedViewModel(
                     while (collected.size < MIN_BATCH && rescueAttempts < RESCUE_PAGES_MAX) {
                         rescueAttempts++
                         rescuePageIndex++
-                        val loaded = runCatching { repository.rescuePopular(rescuePageIndex) }.getOrNull()
+                        val loaded = runCatching { repository.rescuePopular(rescuePageIndex, chip) }.getOrNull()
                         if (loaded.isNullOrEmpty()) break // популярное кончилось/недоступно
                         val freshRaw = loaded.filter { item ->
                             item.kinopoiskId !in seenCandidateIds &&
@@ -532,6 +699,9 @@ class FeedViewModel(
             )
         }
         if (freshIds.isEmpty()) return false
+        // Только принятая партия сдвигает глобальную ротацию. Если префетч выброшен
+        // при смене раздела, страница не «потеряется» вместе с ним.
+        if (batch.pageIndex > pageIndex) pageIndex = batch.pageIndex
         interests.markSeenInFeed(freshIds)
         consecutiveEmptyRuns = 0
         FeedDiagnostics.record("$logPrefix${freshIds.size}")
@@ -552,11 +722,21 @@ class FeedViewModel(
         if (uiState.items.isNotEmpty()) return false
         val snapshot = runCatching { cache.load(chip) }.getOrNull() ?: return false
         if (snapshot.items.isEmpty()) return false
+        // Кэш мог пережить просмотр тайтла: не показываем то, что уже в библиотеке.
+        val excluded = runCatching { repository.libraryExcludedIds() }.getOrDefault(emptySet())
+        val fresh = snapshot.items.filterNot { it.kinopoiskId in excluded }
+        if (fresh.size < 4) {
+            cache.clear(chip)
+            return false
+        }
         pageIndex = snapshot.pageIndex
+        val freshIds = fresh.map { it.kinopoiskId }.toSet()
+        val reactions = runCatching { interests.reactions() }.getOrDefault(uiState.reactions)
         mutateState { st ->
             if (st.items.isNotEmpty()) st else st.copy(
-                items = snapshot.items,
-                extras = snapshot.extras,
+                items = fresh,
+                extras = snapshot.extras.filterKeys { it in freshIds },
+                reactions = reactions,
                 loading = false,
                 loadingMore = false,
                 canLoadMore = true,
@@ -564,7 +744,10 @@ class FeedViewModel(
                 errorMessage = null
             )
         }
-        FeedDiagnostics.record("лента «${chip.title}» поднята из кэша: ${snapshot.items.size} карточек")
+        FeedDiagnostics.record(
+            "лента «${chip.title}» поднята из кэша: ${fresh.size} карточек" +
+                if (fresh.size != snapshot.items.size) " (убрано ${snapshot.items.size - fresh.size})" else ""
+        )
         return true
     }
 
@@ -580,7 +763,9 @@ class FeedViewModel(
         val extras = uiState.extras.filterKeys { it in ids }
         val savedPageIndex = pageIndex
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { cache.save(chip, items, extras, savedPageIndex) }
+            cacheSaveLock.withLock {
+                runCatching { cache.save(chip, items, extras, savedPageIndex) }
+            }
         }
     }
 
@@ -617,7 +802,17 @@ class FeedViewModel(
         pendingBatch = null
         // «Начать заново» отменяет и кэш всех разделов — ленты пересобираются с нуля.
         cache.clearAll()
-        selectChip(uiState.selectedChip)
+        // selectChip() здесь не подходит: он делает ранний return, если раздел тот же
+        // и в списке уже есть карточки, — кнопка «Показать всё заново» не работала.
+        uiState = uiState.copy(loading = true, errorMessage = null)
+        restartFeed(uiState.selectedChip)
+    }
+
+    /** Повтор после ошибки: список пуст, поэтому снимаем флаг canLoadMore. */
+    fun retryLoad() {
+        if (uiState.loading || uiState.loadingMore) return
+        uiState = uiState.copy(canLoadMore = true, errorMessage = null, loading = true)
+        loadMoreInternal()
     }
 
     /**
@@ -631,11 +826,11 @@ class FeedViewModel(
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
             val raw = mutableListOf<FeedItem>()
             var attempts = 0
+            var nextPage = pageIndex
             while (raw.size < VALIDATION_BATCH && attempts < 4) {
-                val nextPage = pageIndex + 1
+                nextPage++
                 val loaded = runCatching { repository.page(chip, nextPage, rememberSeedIds()) }.getOrNull()
                 attempts++
-                pageIndex = nextPage
                 if (loaded == null) continue
                 loaded.filter { item ->
                     item.kinopoiskId !in seenCandidateIds &&
@@ -645,7 +840,13 @@ class FeedViewModel(
             }
             val validated = runCatching { validateBatch(chip, raw) }.getOrDefault(ValidatedBatch.EMPTY)
             if (validated.items.isNotEmpty()) {
-                pendingBatch = ReadyBatch(chip, repository.feedGenreKey(chip), validated.items, validated.extras)
+                pendingBatch = ReadyBatch(
+                    chip = chip,
+                    genreKey = repository.feedGenreKey(chip),
+                    items = validated.items,
+                    extras = validated.extras,
+                    pageIndex = nextPage
+                )
                 FeedDiagnostics.record("префетч «${chip.title}» готов: ${validated.items.size} карточек")
             }
         }
@@ -693,10 +894,28 @@ class FeedViewModel(
     fun likedTitles(): List<hd.kinoshka.app.data.feed.LikedTitle> =
         interests.likedTitles()
 
-    /** Убрать лайк со страницы «Мои лайки»: реверс жанровых весов и запись из списка. */
+    /** Убрать лайк со страницы «Мои лайки»: откатывает и веса, и голос вектора. */
     fun removeLikedEntry(entry: hd.kinoshka.app.data.feed.LikedTitle) {
         viewModelScope.launch(Dispatchers.IO) {
-            interests.applyVoteDelta(entry.genres, emptyList(), null, -InterestProfileStore.LIKE_DELTA)
+            val ctx = runCatching { repository.tasteContextFor(entry.id) }.getOrNull()
+            val genres = entry.genres.ifEmpty { ctx?.genres.orEmpty() }
+                .map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+            val countries = ctx?.countries.orEmpty()
+            val decade = ctx?.year?.let(interests::decadeOf)
+            interests.applyVoteDelta(genres, countries, decade, -InterestProfileStore.LIKE_DELTA)
+            val chip = entry.sectionOrNull() ?: FeedChip.FILMS
+            val features = TasteFeatures(
+                dims = buildSet {
+                    genres.forEach { add("g:$it") }
+                    countries.forEach { add("c:$it") }
+                    decade?.let { add("d:$it") }
+                    add(if (chip == FeedChip.ANIME || chip == FeedChip.HENTAI) "t:ANIME" else "t:SERIES")
+                },
+                franchiseKey = franchiseKeyOf(entry.title),
+                ratingPrior = entry.rating?.let { ((it - 6.5) / 5.0).coerceIn(-0.4, 0.4) } ?: 0.0
+            )
+            tastes[chip]?.undoVote(entry.id, features, wasLiked = true)
+            interests.removeReaction(entry.id)
             interests.removeLikedTitle(entry.id)
             seedIdsCache = null
             FeedDiagnostics.record("лайк снят со страницы: «${entry.title}»")
@@ -735,7 +954,9 @@ class FeedViewModel(
             uiState = uiState.copy(currentPageIndex = index)
         }
         commitPendingDrops(items, index)
-        interests.markSeenInFeed(setOf(item.kinopoiskId))
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { interests.markSeenInFeed(setOf(item.kinopoiskId)) }
+        }
         ensureExtras(item)
         ensureClip(item)
         prefetchNeighbors(items, index)
@@ -786,7 +1007,6 @@ class FeedViewModel(
             preloadImages(listOf(neighbor.posterUrl), neighbor.kinopoiskId)
         }
         near.forEach { neighbor ->
-            ensureClip(neighbor)
             if (!warmedIds.add(neighbor.kinopoiskId)) return@forEach
             val cached = uiState.extras[neighbor.kinopoiskId]
             if (cached != null) {
@@ -794,7 +1014,9 @@ class FeedViewModel(
             } else {
                 launchScreen {
                     runCatching {
-                        val extras = loadExtras(neighbor, withStills = false) ?: return@runCatching
+                        val extras = kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                            loadExtras(neighbor, withStills = false)
+                        } ?: return@runCatching
                         mutateState { st ->
                             if (neighbor.kinopoiskId !in st.extras) {
                                 st.copy(extras = st.extras + (neighbor.kinopoiskId to extras))
@@ -852,29 +1074,48 @@ class FeedViewModel(
         val chip = uiState.selectedChip
         launchScreen {
             try {
-                val extras = if (existing != null) {
-                    existing.copy(stills = loadStills(item), stillsPending = false)
-                } else {
-                    loadExtras(item, withStills = true)
+                val extras = kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+                    if (existing != null) {
+                        existing.copy(stills = loadStills(item), stillsPending = false)
+                    } else {
+                        loadExtras(item, withStills = true)
+                    }
                 }
                 if (extras == null) return@launchScreen
 
                 if (existing == null) {
-                    // Гард вкуса раздела: жанры пришли из details — можно проверить честно.
-                    if (violatesSectionTaste(chip, extras.genres)) {
+                    // Гард раздела: жанры из details дополняют поисковые и проверяются честно.
+                    if (violatesSectionTaste(chip, item, extras.genres)) {
                         dropQuietly(item, "гард раздела $chip")
                         return@launchScreen
                     }
-                    // Хентай, протёкший в аниме/общую подачу по каталогу — тихо убираем.
+                    // Хентай, найденный каталогом, — только дополнительный сигнал:
+                    // основной вердикт уже вынесен по жанрам Shikimori.
                     if ((chip == FeedChip.ANIME || chip == FeedChip.ALL) &&
-                        HentaiStreamResolver.isKnownHentai(item.originalTitle, item.title)
+                        extras.genres.hasHentaiGenre()
                     ) {
                         dropQuietly(item, "гард хентая в $chip")
                         return@launchScreen
                     }
                 }
 
-                mutateState { st -> st.copy(extras = st.extras + (item.kinopoiskId to extras)) }
+                mutateState { st ->
+                    val updatedItems = if (extras.genres.isNotEmpty()) {
+                        st.items.map { existingItem ->
+                            if (existingItem.kinopoiskId == item.kinopoiskId) {
+                                existingItem.copy(
+                                    genres = extras.genres,
+                                    isAnime = existingItem.isAnime || extras.genres.hasAnimeGenre(),
+                                    isAdultContent = existingItem.isAdultContent || extras.genres.hasHentaiGenre()
+                                )
+                            } else existingItem
+                        }
+                    } else st.items
+                    st.copy(
+                        items = updatedItems,
+                        extras = st.extras + (item.kinopoiskId to extras)
+                    )
+                }
                 // Кадры/полный постер этой карточки — в кэш Coil, карусель не будет мигать.
                 preloadImages(listOf(extras.fullPosterUrl) + extras.stills)
             } finally {
@@ -884,101 +1125,54 @@ class FeedViewModel(
     }
 
     /**
-     * Гард вкуса раздела, усиленный после полевых жалоб:
-     *  - Фильмы/Сериалы: ни мультфильмов, ни аниме;
-     *  - Мультики: только мульт-жанры, аниме не проходит;
-     *  - Аниме: мультфильмы не проходят (этти разрешён);
-     *  - Всё: общий показ без жанровых запретов — аниме/мультики допустимы,
-     *    хентай чистится отдельным каталог-гардом;
-     *  - Хентай: без ограничений по жанрам.
+     * Гард раздела по фактическим данным тайтла. Никаких «раздел сказал, значит хентай»:
+     * жанры, тип и adult-флаг уже пришли вместе с кандидатом.
      */
-    private fun violatesSectionTaste(chip: FeedChip, genres: List<String>): Boolean {
-        val g = genres.map { it.trim().lowercase() }.filter { it.isNotBlank() }
-        val isAnime = "аниме" in g
-        val isCartoon = g.any { it.contains("мульт") }
+    private fun violatesSectionTaste(chip: FeedChip, item: FeedItem, genres: List<String> = item.genres): Boolean {
+        val g = genres.map { normalizeGenre(it) }.filter { it.isNotBlank() }
+        val isAnime = item.isAnime || g.hasAnimeGenre()
+        val isCartoon = g.hasCartoonGenre()
+        val isAdult = g.hasHentaiGenre() || item.isAdultContent
         return when (chip) {
-            FeedChip.FILMS, FeedChip.SERIES -> isAnime || isCartoon
-            FeedChip.CARTOONS -> !isCartoon || isAnime
-            FeedChip.ANIME -> g.contains("мультфильм") && !isAnime
-            FeedChip.ALL, FeedChip.HENTAI -> false
+            FeedChip.FILMS -> isAnime || isCartoon || isAdult || item.isSeriesLike
+            FeedChip.SERIES -> isAnime || isCartoon || isAdult || item.contentType?.uppercase() == "MOVIE"
+            FeedChip.CARTOONS -> !isCartoon || isAnime || isAdult
+            FeedChip.ANIME -> !isAnime || isAdult || isCartoon
+            FeedChip.HENTAI -> !isAdult
+            FeedChip.ALL -> isAdult
         }
     }
 
     /**
-     * Валидация кандидатов ДО показа, параллельно по [VALIDATION_CONCURRENCY]
-     * (семафор — медленный кандидат не задерживает очередь чанка):
-     *  1. рейтинг: без оценки или ниже [MIN_KP_RATING] — мимо (Shikimori уже score≥7);
-     *  2. постер реально загружается — проверка маленькой пробой (оригинал остаётся
-     *     в дисковом кэше, экранному запросу сеть не нужна);
-     *  3. жанры из details: гард раздела и каталог хентая срабатывают ЗАРАНЕЕ,
-     *     а не когда пользователь долистал до карточки. Кадры не качаются — они
-     *     ленивые (ensureExtras), трафик экономится для десятков отвергаемых.
-     * Стейт здесь НЕ пишется: раньше каждый воркер делал copy(extras=...) и
-     * параллельные записи затирали друг друга (потерянные батчи, дубли ключей
-     * пейджера). extras прикладывает вызывающий одним обновлением.
+     * Валидация кандидатов ДО показа теперь полностью локальная: жанры/тип/страна
+     * приходят из поисковой выдачи. Никаких details и постер-проб на каждого —
+     * именно они делали первый кадр медленным. Details подтягиваются лениво,
+     * когда карточка реально показана (ensureExtras).
      */
     private suspend fun validateBatch(chip: FeedChip, raw: List<FeedItem>): ValidatedBatch =
-        kotlinx.coroutines.coroutineScope {
-            val mutex = Mutex()
-            val semaphore = Semaphore(VALIDATION_CONCURRENCY)
-            val accepted = mutableListOf<Pair<FeedItem, FeedItemExtras>>()
-            raw.take(VALIDATION_BATCH).map { item ->
-                async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        val extras = runCatching { passesValidation(chip, item) }.getOrNull()
-                        if (extras != null) mutex.withLock { accepted += item to extras }
-                    }
-                }
-            }.joinAll()
-            ValidatedBatch(
-                items = accepted.map { it.first },
-                extras = accepted.associate { it.first.kinopoiskId to it.second }
-            )
+        withContext(Dispatchers.IO) {
+            val needsAnimeGenres = chip == FeedChip.ANIME || chip == FeedChip.ALL
+            val limit = if (needsAnimeGenres) ANIME_CLASSIFY_BATCH else VALIDATION_BATCH
+            val slice = raw.take(limit)
+            val prepared = if (needsAnimeGenres) {
+                runCatching { repository.classifyAnimeCandidates(slice) }.getOrDefault(slice)
+            } else slice
+            val accepted = prepared.filter { passesValidation(chip, it) }
+            ValidatedBatch(accepted, emptyMap(), slice.size)
         }
 
-    /** Проба постера при валидации: маленький размер — дёшево по трафику и декоду. */
-    private val posterProbeSize = run {
-        val dm = appContext.resources.displayMetrics
-        (dm.widthPixels / 4).coerceIn(180, 320) to (dm.heightPixels / 4).coerceIn(270, 480)
-    }
-
-    /** Карточка прошла гарды и постер-пробу — возвращаем её extras; иначе null. */
-    private suspend fun passesValidation(chip: FeedChip, item: FeedItem): FeedItemExtras? {
-        // Синтетические аниме-id проходят только в аниме/хентай/общий показ.
-        if (item.isAnime && chip !in setOf(FeedChip.ANIME, FeedChip.HENTAI, FeedChip.ALL)) return null
-        if (!item.isAnime && (item.rating == null || item.rating < MIN_KP_RATING)) return null
-        if (item.posterUrl.isNullOrBlank()) return null
-
-        // Постер обязан загрузиться; маленькая проба кладёт оригинал в дисковый кэш,
-        // так что экранный запрос потом не пойдёт в сеть повторно.
-        val (probeW, probeH) = posterProbeSize
-        val posterResult = runCatching {
-            kotlinx.coroutines.withTimeoutOrNull(POSTER_PROBE_TIMEOUT_MS) {
-                appContext.imageLoader.execute(
-                    ImageRequest.Builder(appContext)
-                        .data(item.posterUrl)
-                        .size(probeW, probeH)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .build()
-                )
-            }
-        }.getOrNull()
-        if (posterResult !is coil.request.SuccessResult) return null
-
-        // Детали обязательны: без жанров валидация бессмысленна — не рискуем.
-        val extras = loadExtras(item, withStills = false) ?: return null
-        if (extras.genres.isEmpty() && extras.fullPosterUrl == null && extras.description == null) return null
-        if (violatesSectionTaste(chip, extras.genres)) return null
-        // Каталог хентая (включая теги) чистит аниме-подачу и общий показ ДО показа.
-        if ((chip == FeedChip.ANIME || chip == FeedChip.ALL) &&
-            HentaiStreamResolver.isKnownHentai(item.originalTitle, item.title)
-        ) return null
-
-        // Карточка войдёт в ленту уже обогащённой: греем только полноразмерный постер —
-        // фоновую картинку карточки. Кадры доберутся лениво, когда карточку покажут.
-        preloadImages(listOf(extras.fullPosterUrl))
-        return extras
+    /** Быстрый локальный гард: рейтинг, постер, раздел и 18+. */
+    private fun passesValidation(chip: FeedChip, item: FeedItem): Boolean {
+        if (item.kinopoiskId <= 0) return false
+        if (item.posterUrl.isNullOrBlank()) return false
+        if (!item.isAnime && (item.rating == null || item.rating < MIN_KP_RATING)) return false
+        // Для аниме жанры обязательны: без них нельзя отличить хентай от обычного тайтла.
+        if (chip == FeedChip.ANIME && item.genres.isEmpty()) return false
+        if (chip == FeedChip.HENTAI && !item.isAdultContent && !item.genres.hasHentaiGenre()) return false
+        if (violatesSectionTaste(chip, item)) return false
+        // В обычных разделах взрослый тайтл не должен появляться даже с пустыми жанрами.
+        if (chip != FeedChip.HENTAI && item.isAdultContent) return false
+        return true
     }
 
     /** Тихо пометить карточку (гард/битый постер): уйдёт из ленты, когда её пролистают. */
@@ -1064,6 +1258,9 @@ class FeedViewModel(
         }
         launchScreen {
             try {
+                // Не запускаем тяжёлый поиск клипа, если пользователь уже пролистал карточку.
+                kotlinx.coroutines.delay(700)
+                if (uiState.items.getOrNull(uiState.currentPageIndex)?.kinopoiskId != id) return@launchScreen
                 val state = resolveClip(item)
                 mutateState { st -> st.copy(clipStates = st.clipStates + (id to state)) }
                 // Карточка без видео живёт кадрами — добираем их сразу после
@@ -1132,7 +1329,7 @@ class FeedViewModel(
             val ctx = runCatching { repository.tasteContextFor(item.kinopoiskId) }
                 .onFailure { Log.w(TAG, "react context failed: ${it.javaClass.simpleName}") }
                 .getOrNull()
-            val genres = cachedGenres.ifEmpty { ctx?.genres.orEmpty() }
+            val genres = (item.genres.ifEmpty { cachedGenres }).ifEmpty { ctx?.genres.orEmpty() }
                 .map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
             val countries = ctx?.countries.orEmpty()
             val decade = ctx?.year?.let(interests::decadeOf)
@@ -1143,12 +1340,19 @@ class FeedViewModel(
                 }
             } else emptyList()
 
-            // Реверс прежнего голоса (лайк вносил +0.5, дизлайк −0.8).
+            // Реверс прежнего голоса в весах профиля. Вектор вкуса ниже заменяет
+            // голос целиком, поэтому повторный лайк/дизлайк не удваивает SAR-память.
             if (previous != null) {
-                interests.applyVoteDelta(genres, countries, decade, if (previous) -InterestProfileStore.LIKE_DELTA else -InterestProfileStore.DISLIKE_DELTA)
+                interests.applyVoteDelta(
+                    genres, countries, decade,
+                    if (previous) -InterestProfileStore.LIKE_DELTA else -InterestProfileStore.DISLIKE_DELTA
+                )
             }
             if (!turningOff) {
-                interests.applyVoteDelta(genres, countries, decade, if (liked) InterestProfileStore.LIKE_DELTA else InterestProfileStore.DISLIKE_DELTA)
+                interests.applyVoteDelta(
+                    genres, countries, decade,
+                    if (liked) InterestProfileStore.LIKE_DELTA else InterestProfileStore.DISLIKE_DELTA
+                )
             }
 
             // Вектор вкуса (SAR + центроид): голос по КОНКРЕТНОМУ тайтлу, не по жанрам в среднем.
@@ -1163,10 +1367,12 @@ class FeedViewModel(
                 franchiseKey = franchiseKeyOf(item.title),
                 ratingPrior = item.rating?.let { ((it - 6.5) / 5.0).coerceIn(-0.4, 0.4) } ?: 0.0
             )
-            if (previous != null && turningOff) {
+            if (turningOff) {
                 taste.undoVote(item.kinopoiskId, features, previous)
+                interests.removeReaction(item.kinopoiskId)
             } else {
                 taste.applyVote(item.kinopoiskId, features, liked)
+                interests.setReaction(item.kinopoiskId, liked)
             }
 
             // Лайк = тайтл источник «Похожих» + запись для страницы «мои лайки».
@@ -1182,7 +1388,7 @@ class FeedViewModel(
                         section = chip.name
                     )
                 )
-            } else if (turningOff || !liked) {
+            } else {
                 interests.removeLikedTitle(item.kinopoiskId)
             }
             seedIdsCache = null
@@ -1195,6 +1401,21 @@ class FeedViewModel(
                 }
             )
             FeedDiagnostics.maybeAutoWrite(appContext, interests)
+        }
+    }
+
+    /** Скрыть тайтл: «не интересно» или «уже смотрел». */
+    fun hideItem(item: FeedItem, reason: String) {
+        interests.hideTitle(item.kinopoiskId)
+        seenCandidateIds.add(item.kinopoiskId)
+        uiState = uiState.copy(
+            items = uiState.items.filterNot { it.kinopoiskId == item.kinopoiskId },
+            pendingDropIds = uiState.pendingDropIds - item.kinopoiskId,
+            currentPageIndex = uiState.currentPageIndex.coerceAtLeast(0)
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            cache.clear(uiState.selectedChip)
+            FeedDiagnostics.record("скрыто ($reason): «${item.title}»")
         }
     }
 
@@ -1229,26 +1450,21 @@ class FeedViewModel(
     companion object {
         private const val TAG = "FeedViewModel"
         private const val SEED_MAX = 8
-        private const val MIN_BATCH = 12
+        private const val MIN_BATCH = 6
         private const val MAX_PAGES_PER_LOAD = 10
         private const val RESCUE_PAGES_MAX = 4
 
         /** Жёсткий порог рейтинга Кинопоиска: пустышки и мусор в ленту не проходят. */
         private const val MIN_KP_RATING = 6.5
 
-        /** Сколько кандидатов проверяется за один цикл добора. */
-        private const val VALIDATION_BATCH = 28
+        /** Сколько кандидатов принимается за один локальный цикл добора. */
+        private const val VALIDATION_BATCH = 24
 
-        /** Параллельная валидация: детали+постер одновременно. */
-        private const val VALIDATION_CONCURRENCY = 8
-
-        /** Потолок ожидания одной пробы постера — валидация не зависает на битой ссылке. */
-        private const val POSTER_PROBE_TIMEOUT_MS = 10_000L
+        /** Аниме-кандидаты требуют details для жанров — пачка меньше, чтобы не ждать. */
+        private const val ANIME_CLASSIFY_BATCH = 8
 
         /** Сколько карточек ленты раздела держится в дисковом кэше для мгновенного показа. */
-        private const val CACHE_MAX_ITEMS = 40
-
-        private const val ENRICH_TIMEOUT_MS = 25_000L
+        private const val CACHE_MAX_ITEMS = 60
 
         /** Порядок первичного опроса вкусов по разделам. */
         private val ONBOARDING_ORDER = listOf(FeedChip.FILMS, FeedChip.SERIES, FeedChip.ANIME)

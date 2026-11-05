@@ -794,6 +794,9 @@ fun KinoApp() {
                                         onLoadTastes = feedVm::tasteSnapshot,
                                         onLoadLiked = feedVm::likedTitles,
                                         onRemoveLiked = feedVm::removeLikedEntry,
+                                        onRetry = feedVm::retryLoad,
+                                        onHide = feedVm::hideItem,
+                                        onRefreshLibrary = feedVm::refreshLibraryTastes,
                                         onPlan = { item -> feedVm.planForLater(item) { vm.refreshAfterPlayerClosed() } }
                                     )
                                 },
@@ -1227,6 +1230,9 @@ fun KinoApp() {
                                 onLoadTastes = feedVm::tasteSnapshot,
                                 onLoadLiked = feedVm::likedTitles,
                                 onRemoveLiked = feedVm::removeLikedEntry,
+                                onRetry = feedVm::retryLoad,
+                                onHide = feedVm::hideItem,
+                                onRefreshLibrary = feedVm::refreshLibraryTastes,
                                 onPlan = { item -> feedVm.planForLater(item) { vm.refreshAfterPlayerClosed() } }
                             )
                         }

@@ -76,6 +76,13 @@ class InterestProfileStore(context: Context) {
         prefs.edit().putStringSet(KEY_ONBOARDED_CHIPS, updated).apply()
     }
 
+    /** Версия алгоритма обучения: при обновлении ленты старый профиль переучивается. */
+    fun enrichVersion(): Int = prefs.getInt(KEY_ENRICH_VERSION, 0)
+
+    fun setEnrichVersion(version: Int) {
+        prefs.edit().putInt(KEY_ENRICH_VERSION, version).apply()
+    }
+
     /** Когда в последний раз прогоняли обогащение истории (мс эпохи), 0 = никогда. */
     fun lastEnrichedAt(): Long = prefs.getLong(KEY_ENRICHED_AT, 0L)
 
@@ -152,6 +159,7 @@ class InterestProfileStore(context: Context) {
      * Единая математика сигнала: затухание всех старых весов + сдвиг выбранных ключей.
      * Используется для лайков/дизлайков по любому измерению (жанр, страна, декада).
      */
+    @Synchronized
     private fun bump(mapKey: String, keys: List<String>, delta: Double) {
         if (keys.isEmpty()) return
         val current = readMap(mapKey).toMutableMap()
@@ -177,32 +185,50 @@ class InterestProfileStore(context: Context) {
     }
 
     // ---- жанры ----
-    fun weights(): Map<String, Double> = readMap(KEY_WEIGHTS)
+    /**
+     * Итоговые веса = явные голоса/онбординг + последний выученный слой библиотеки.
+     * Выученный слой заменяется целиком, а не прибавляется к прошлому: иначе каждые
+     * 6 часов одни и те же тайтлы раздували веса до MAX_W.
+     */
+    fun weights(): Map<String, Double> = mergeMaps(readMap(KEY_WEIGHTS), readMap(KEY_LEARNED_WEIGHTS))
     fun weightOf(genre: String): Double = weights()[genre.trim().lowercase()] ?: 0.0
     fun applyFeedback(genres: List<String>, liked: Boolean) =
         bump(KEY_WEIGHTS, genres, if (liked) LIKE_DELTA else DISLIKE_DELTA)
-    fun applyLearned(learned: Map<String, Double>) = learnInto(KEY_WEIGHTS, learned)
+    @Synchronized
+    fun applyLearned(learned: Map<String, Double>) =
+        writeMap(KEY_LEARNED_WEIGHTS, learned.mapValues { it.value.coerceIn(MIN_W, MAX_W) })
 
     // ---- страны (названия как в справочнике Кинопоиска, lowercase) ----
-    fun countryWeights(): Map<String, Double> = readMap(KEY_COUNTRIES)
+    fun countryWeights(): Map<String, Double> = mergeMaps(readMap(KEY_COUNTRIES), readMap(KEY_LEARNED_COUNTRIES))
     fun applyCountryFeedback(countries: List<String>, liked: Boolean) =
         bump(KEY_COUNTRIES, countries, if (liked) LIKE_DELTA else DISLIKE_DELTA)
-    fun applyLearnedCountries(learned: Map<String, Double>) = learnInto(KEY_COUNTRIES, learned)
+    @Synchronized
+    fun applyLearnedCountries(learned: Map<String, Double>) =
+        writeMap(KEY_LEARNED_COUNTRIES, learned.mapValues { it.value.coerceIn(MIN_W, MAX_W) })
 
     // ---- десятилетия ("1980s", "1990s", ...) — косвенный сигнал возраста ----
-    fun decadeWeights(): Map<String, Double> = readMap(KEY_DECADES)
+    fun decadeWeights(): Map<String, Double> = mergeMaps(readMap(KEY_DECADES), readMap(KEY_LEARNED_DECADES))
     fun applyDecadeFeedback(decades: List<String>, liked: Boolean) =
         bump(KEY_DECADES, decades, if (liked) LIKE_DELTA else DISLIKE_DELTA)
-    fun applyLearnedDecades(learned: Map<String, Double>) = learnInto(KEY_DECADES, learned)
+    @Synchronized
+    fun applyLearnedDecades(learned: Map<String, Double>) =
+        writeMap(KEY_LEARNED_DECADES, learned.mapValues { it.value.coerceIn(MIN_W, MAX_W) })
+
+    private fun mergeMaps(explicit: Map<String, Double>, learned: Map<String, Double>): Map<String, Double> {
+        if (learned.isEmpty()) return explicit
+        val result = explicit.toMutableMap()
+        learned.forEach { (k, v) -> result[k] = (result[k] ?: 0.0) + v }
+        return result
+    }
 
     /**
      * Центрированные веса: из каждого вычитается среднее по оси. Абсолютный дрейф
      * (много дизлайков утянули всё в минус) больше не душит выбор — сравнение идёт
      * «насколько лучше/хуже среднего вкуса», а не относительно нуля.
      */
-    fun centeredWeights(): Map<String, Double> = readMap(KEY_WEIGHTS).centered()
-    fun centeredCountryWeights(): Map<String, Double> = readMap(KEY_COUNTRIES).centered()
-    fun centeredDecadeWeights(): Map<String, Double> = readMap(KEY_DECADES).centered()
+    fun centeredWeights(): Map<String, Double> = weights().centered()
+    fun centeredCountryWeights(): Map<String, Double> = countryWeights().centered()
+    fun centeredDecadeWeights(): Map<String, Double> = decadeWeights().centered()
 
     private fun Map<String, Double>.centered(): Map<String, Double> {
         if (size < 2) return this
@@ -281,16 +307,119 @@ class InterestProfileStore(context: Context) {
     /** Совместимость со старым API сидов. */
     fun likedSeedIds(): List<Int> = likedTitles().map { it.id }
 
+    // ==================== реакции, скрытые, дизлайки ====================
+
+    /** Голос по тайтлу из фида: true = лайк, false = дизлайк, null = не голосовал. */
+    fun reactionFor(id: Int): Boolean? = reactions()[id]
+
+    fun reactions(): Map<Int, Boolean> {
+        val raw = prefs.getString(KEY_REACTIONS, null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                for (key in obj.keys()) {
+                    val id = key.toIntOrNull() ?: continue
+                    put(id, obj.optBoolean(key, false))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    /** Сохраняет голос; false дополнительно попадает в 30-дневный cooldown дизлайков. */
+    fun setReaction(id: Int, liked: Boolean) {
+        if (id <= 0) return
+        val obj = JSONObject(prefs.getString(KEY_REACTIONS, null) ?: "{}")
+        obj.put(id.toString(), liked)
+        prefs.edit().putString(KEY_REACTIONS, obj.toString()).apply()
+        if (liked) clearDisliked(id) else markDisliked(id)
+    }
+
+    fun removeReaction(id: Int) {
+        val obj = JSONObject(prefs.getString(KEY_REACTIONS, null) ?: "{}")
+        obj.remove(id.toString())
+        prefs.edit().putString(KEY_REACTIONS, obj.toString()).apply()
+        clearDisliked(id)
+    }
+
+    /** Тайтлы, которые пользователь явно скрыл («не интересно» / «уже смотрел»). */
+    fun hiddenIds(): Set<Int> = readIdSet(KEY_HIDDEN)
+
+    fun hideTitle(id: Int) {
+        if (id <= 0) return
+        writeIdSet(KEY_HIDDEN, hiddenIds() + id)
+    }
+
+    fun unhideTitle(id: Int) {
+        writeIdSet(KEY_HIDDEN, hiddenIds() - id)
+    }
+
+    /** Дизлайки с cooldown: не показываем повторно, пока тайтл «не остыл». */
+    fun dislikedIds(): Set<Int> {
+        val raw = prefs.getString(KEY_DISLIKED, null) ?: return emptySet()
+        val now = System.currentTimeMillis()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildSet {
+                for (key in obj.keys()) {
+                    val id = key.toIntOrNull() ?: continue
+                    if (now - obj.optLong(key, 0L) < DISLIKE_COOLDOWN_MS) add(id)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    fun markDisliked(id: Int) {
+        if (id <= 0) return
+        val obj = JSONObject(prefs.getString(KEY_DISLIKED, null) ?: "{}")
+        obj.put(id.toString(), System.currentTimeMillis())
+        // Чистим старые записи, чтобы файл не рос бесконечно.
+        val now = System.currentTimeMillis()
+        val keys = obj.keys().asSequence().toList()
+        keys.forEach { key ->
+            if (now - obj.optLong(key, 0L) >= DISLIKE_COOLDOWN_MS) obj.remove(key)
+        }
+        prefs.edit().putString(KEY_DISLIKED, obj.toString()).apply()
+    }
+
+    fun clearDisliked(id: Int) {
+        val obj = JSONObject(prefs.getString(KEY_DISLIKED, null) ?: "{}")
+        obj.remove(id.toString())
+        prefs.edit().putString(KEY_DISLIKED, obj.toString()).apply()
+    }
+
+    private fun readIdSet(key: String): Set<Int> {
+        val raw = prefs.getString(key, null) ?: return emptySet()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildSet {
+                for (k in obj.keys()) k.toIntOrNull()?.let { add(it) }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    private fun writeIdSet(key: String, ids: Set<Int>) {
+        val obj = JSONObject()
+        ids.forEach { obj.put(it.toString(), System.currentTimeMillis()) }
+        prefs.edit().putString(key, obj.toString()).apply()
+    }
+
     companion object {
         const val PREFS_NAME = "feed_recommendation_prefs"
         const val KEY_WEIGHTS = "genre_weights"
         const val KEY_ADULT_CONFIRMED = "adult_confirmed"
         const val KEY_ENRICHED_AT = "enriched_at"
+        const val KEY_ENRICH_VERSION = "enrich_version"
         const val KEY_SEEN_FEED = "seen_feed_ids"
         const val KEY_ONBOARDED_CHIPS = "onboarded_chips"
         const val KEY_COUNTRIES = "country_weights"
         const val KEY_DECADES = "decade_weights"
         const val KEY_LIKED_SEEDS = "liked_seed_ids"
+        const val KEY_REACTIONS = "feed_reactions"
+        const val KEY_HIDDEN = "feed_hidden_ids"
+        const val KEY_DISLIKED = "feed_disliked_ids"
+        const val KEY_LEARNED_WEIGHTS = "learned_genre_weights"
+        const val KEY_LEARNED_COUNTRIES = "learned_country_weights"
+        const val KEY_LEARNED_DECADES = "learned_decade_weights"
         const val KEY_KP_TYPE_PROBE = "kp_type_probe_index"
         const val MAX_W = 6.0
         const val MIN_W = -6.0
@@ -302,5 +431,6 @@ class InterestProfileStore(context: Context) {
         const val SEEN_TTL_MS = 7L * 24L * 60L * 60L * 1000L
         const val SEEN_MAX = 400
         const val LIKED_SEEDS_MAX = 100
+        const val DISLIKE_COOLDOWN_MS = 30L * 24L * 60L * 60L * 1000L
     }
 }

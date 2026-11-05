@@ -29,13 +29,18 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -117,12 +122,14 @@ internal fun FeedCard(
     onOpenDetails: () -> Unit,
     onPlan: () -> Unit,
     planned: Boolean,
-    onToggleSound: () -> Unit
+    onToggleSound: () -> Unit,
+    onHide: (String) -> Unit
 ) {
     val stills = extras?.stills.orEmpty()
     var stillIndex by remember(item.kinopoiskId) { mutableIntStateOf(0) }
     var manualStill by remember(item.kinopoiskId) { mutableStateOf(false) }
     var holdAutoUntil by remember(item.kinopoiskId) { mutableLongStateOf(0L) }
+    var showCardMenu by remember(item.kinopoiskId) { mutableStateOf(false) }
 
     // Автокарусель кадров; после ручного листания пауза 12 секунд.
     LaunchedEffect(stills.size, isActive) {
@@ -229,12 +236,12 @@ internal fun FeedCard(
                     color = Color.Black.copy(alpha = 0.65f)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("К видео", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                        Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("К видео", color = Color.White, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -311,27 +318,27 @@ internal fun FeedCard(
                 }
         )
 
-        // Правая панель реакций — опущена ниже, к нижней трети карточки.
+        // Правая панель реакций — крупные кнопки 52dp, как основные действия приложения.
         // Карточка не удаляется по голосу: можно вернуться и переголосовать.
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 12.dp, bottom = 150.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             FeedActionButton(icon = { tint ->
                 Icon(
                     Icons.Filled.ThumbUp, "Нравится",
                     tint = if (reaction == true) LikeGreen else tint,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(26.dp)
                 )
             }, onClick = { onReact(true) })
             FeedActionButton(icon = { tint ->
                 Icon(
                     Icons.Filled.ThumbDown, "Не нравится",
                     tint = if (reaction == false) DislikeRed else tint,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(26.dp)
                 )
             }, onClick = { onReact(false) })
             // «В планах» под голосами: тумблер, активная — залита акцентом.
@@ -340,7 +347,7 @@ internal fun FeedCard(
                     if (planned) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                     "В планы",
                     tint = if (planned) MaterialTheme.colorScheme.primary else tint,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(26.dp)
                 )
             }, onClick = onPlan)
             if (rutubeReady) {
@@ -349,9 +356,40 @@ internal fun FeedCard(
                         if (soundOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                         "Звук",
                         tint = tint,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(26.dp)
                     )
                 }, onClick = onToggleSound)
+            }
+            Box {
+                FeedActionButton(icon = { tint ->
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        "Ещё",
+                        tint = tint,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }, onClick = { showCardMenu = true })
+                DropdownMenu(
+                    expanded = showCardMenu,
+                    onDismissRequest = { showCardMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Скрыть из ленты") },
+                        leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
+                        onClick = {
+                            showCardMenu = false
+                            onHide("не интересно")
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Уже смотрел") },
+                        leadingIcon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
+                        onClick = {
+                            showCardMenu = false
+                            onHide("уже смотрел")
+                        }
+                    )
+                }
             }
         }
 
@@ -368,12 +406,12 @@ internal fun FeedCard(
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = onOpenDetails,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(4.dp))
-                Text("Смотреть", fontWeight = FontWeight.Bold, maxLines = 1)
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Смотреть", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             }
         }
     }
@@ -514,8 +552,8 @@ private fun FeedInfoBlock(item: FeedItem, extras: FeedItemExtras?, expanded: Boo
             model = sizedModel(extras?.fullPosterUrl ?: item.posterUrl),
             contentDescription = null,
             modifier = Modifier
-                .width(72.dp)
-                .height(106.dp)
+                .width(80.dp)
+                .height(118.dp)
                 .clip(RoundedCornerShape(12.dp)),
             contentScale = ContentScale.Crop
         )
@@ -544,7 +582,9 @@ private fun FeedInfoBlock(item: FeedItem, extras: FeedItemExtras?, expanded: Boo
                     }
                 }
                 val typeLabel = when {
+                    item.isAdultContent -> "18+"
                     item.isAnime -> "Аниме"
+                    item.genres.any { it.contains("мульт", ignoreCase = true) } -> "Мультик"
                     item.isSeriesLike -> "Сериал"
                     item.contentType == "MOVIE" -> "Фильм"
                     else -> null
@@ -565,7 +605,8 @@ private fun FeedInfoBlock(item: FeedItem, extras: FeedItemExtras?, expanded: Boo
                     )
                 }
             }
-            val genresLine = extras?.genres?.take(if (expanded) 6 else 3)?.joinToString(" · ")
+            val genresLine = (extras?.genres?.takeIf { it.isNotEmpty() } ?: item.genres)
+                .take(if (expanded) 6 else 3).joinToString(" · ")
             if (!genresLine.isNullOrBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -618,22 +659,22 @@ private fun StillNavArrow(
 ) {
     Surface(
         modifier = modifier
-            .size(38.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         shape = CircleShape,
         color = Color.Black.copy(alpha = 0.35f)
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
+            Icon(icon, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(26.dp))
         }
     }
 }
 
 @Composable
 private fun FeedActionButton(icon: @Composable (Color) -> Unit, onClick: () -> Unit) {
-    Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.45f)) {
-        androidx.compose.material3.IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
+    Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.50f)) {
+        androidx.compose.material3.IconButton(onClick = onClick, modifier = Modifier.size(52.dp)) {
             icon(Color.White)
         }
     }

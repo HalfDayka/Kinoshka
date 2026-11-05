@@ -40,8 +40,12 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -113,6 +117,9 @@ fun RecommendationFeedScreen(
     onRemoveLiked: (hd.kinoshka.app.data.feed.LikedTitle) -> Unit,
     onSelectGenre: (String?) -> Unit,
     onSurprise: () -> Unit,
+    onRetry: () -> Unit = onLoadMore,
+    onHide: (FeedItem, String) -> Unit = { _, _ -> },
+    onRefreshLibrary: () -> Unit = {},
     // Секция внутри HomeScreen: общая пилюля уже есть выше — свою не рисуем,
     // интенсивность скролла отдаём ей наружу для физики.
     showNavPill: Boolean = true,
@@ -120,6 +127,16 @@ fun RecommendationFeedScreen(
 ) {
     // Первый показ за сессию: обогащение интересов + визард вкусов.
     LaunchedEffect(Unit) { onOpened() }
+    // Возврат из карточки/плеера: ON_RESUME пересобирает исключения и реакции,
+    // даже если HomeScreen остался в композиции под details-маршрутом.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) onOpened()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var showTastes by remember { mutableStateOf(false) }
     var showLiked by remember { mutableStateOf(false) }
     var showGenres by remember { mutableStateOf(false) }
@@ -133,7 +150,13 @@ fun RecommendationFeedScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         when {
-            state.loading && state.items.isEmpty() -> FeedSkeletonLoader()
+            state.errorMessage != null && state.items.isEmpty() -> FeedErrorState(
+                message = state.errorMessage,
+                onRetry = onRetry,
+                onShareDiagnostics = onShareDiagnostics
+            )
+            state.loading && state.items.isEmpty() -> FeedSkeletonLoader(state.libraryStudy)
+            state.items.isEmpty() -> FeedEmptyHint(onRetry = onRetry)
             else -> FeedPagerContent(
                 state = state,
                 onLoadMore = onLoadMore,
@@ -145,10 +168,23 @@ fun RecommendationFeedScreen(
                 onToggleSound = onToggleSound,
                 onResetSeen = onResetSeen,
                 onShareDiagnostics = onShareDiagnostics,
+                onHide = onHide,
                 onPagerScrolling = {
                     feedScrollIntensity = it
                     onScrollIntensity(it)
                 }
+            )
+        }
+
+        // Библиотека изучается фоном: отдельный ненавязчивый индикатор,
+        // который не блокирует карточки и не путается с загрузкой ленты.
+        if (state.libraryStudy.running && state.items.isNotEmpty()) {
+            LibraryStudyBanner(
+                study = state.libraryStudy,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 64.dp)
             )
         }
 
@@ -159,6 +195,7 @@ fun RecommendationFeedScreen(
             onShowLiked = { showLiked = true },
             onShowGenres = { showGenres = true },
             onSurprise = onSurprise,
+            onRefreshLibrary = onRefreshLibrary,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -166,7 +203,13 @@ fun RecommendationFeedScreen(
         )
 
         if (showTastes) {
-            TasteInsightsDialog(tastes = onLoadTastes(), onDismiss = { showTastes = false })
+            val tastes = remember(state.libraryStudy.lastFinishedAt) { onLoadTastes() }
+            TasteInsightsDialog(
+                tastes = tastes,
+                study = state.libraryStudy,
+                onRefresh = onRefreshLibrary,
+                onDismiss = { showTastes = false }
+            )
         }
 
         // Sheet жанров раздела (справочник его источника) — срез ленты по жанру.
@@ -257,8 +300,9 @@ fun RecommendationFeedScreen(
 
         // Полноценная страница «Мои лайки»: разделы как в рекомендациях, сетка постеров.
         if (showLiked) {
+            val entries = remember { onLoadLiked() }
             LikedFeedPage(
-                entries = onLoadLiked(),
+                entries = entries,
                 adultUnlocked = state.adultUnlocked,
                 onClose = { showLiked = false },
                 onOpen = onOpenDetails,
@@ -293,6 +337,7 @@ private fun FeedPagerContent(
     onToggleSound: () -> Unit,
     onResetSeen: () -> Unit,
     onShareDiagnostics: () -> Unit,
+    onHide: (FeedItem, String) -> Unit,
     onPagerScrolling: (Float) -> Unit = {}
 ) {
     val items = state.items
@@ -367,7 +412,8 @@ private fun FeedPagerContent(
                     onReact = { liked -> onReact(item, liked) },
                     onOpenDetails = { onOpenDetails(item.kinopoiskId) },
                     onPlan = { onPlan(item) },
-                    onToggleSound = onToggleSound
+                    onToggleSound = onToggleSound,
+                    onHide = { reason -> onHide(item, reason) }
                 )
             }
 
@@ -445,48 +491,53 @@ private fun FeedSectionDropdown(
     onShowLiked: () -> Unit,
     onShowGenres: () -> Unit,
     onSurprise: () -> Unit,
+    onRefreshLibrary: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var actionsExpanded by remember { mutableStateOf(false) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp)
     ) {
         Box {
-            // Стеклянная пилюля выбранного раздела: название + стрелка вниз.
+            // Крупная пилюля раздела: 44dp — как основные контролы приложения.
             Surface(
                 shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.45f),
-                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { expanded = true }
+                color = Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable { expanded = true }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                    modifier = Modifier.padding(start = 16.dp, end = 8.dp)
                 ) {
                     Text(
                         state.selectedChip.title,
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.titleMedium
                     )
                     Icon(
                         Icons.Filled.ArrowDropDown,
                         contentDescription = "Выбрать раздел",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(22.dp)
+                        tint = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
-                shadowElevation = 6.dp
+                shadowElevation = 8.dp
             ) {
                 SECTION_CHIPS.forEach { chip ->
                     DropdownMenuItem(
                         text = {
                             Text(
-                                chip.title,
+                                if (chip == FeedChip.HENTAI) "${chip.title} · 18+" else chip.title,
                                 fontWeight = if (chip == state.selectedChip) FontWeight.Bold else FontWeight.Normal
                             )
                         },
@@ -508,63 +559,66 @@ private fun FeedSectionDropdown(
             }
         }
         Spacer(Modifier.weight(1f))
-        // Инструменты раздела: срез по жанру его справочника + «Мне повезет».
-        // У «Всё» единого справочника нет (смесь KP и Шикимори) — там только кубик.
         if (state.selectedChip != FeedChip.ALL) {
             Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.45f),
-                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onShowGenres() }
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier.size(48.dp).clip(CircleShape).clickable { onShowGenres() }
             ) {
-                Icon(
-                    Icons.Filled.FilterList,
-                    contentDescription = "Жанры: ${state.selectedChip.title}",
-                    tint = if (state.genreKey != null) MaterialTheme.colorScheme.primary
-                    else Color.White.copy(alpha = 0.9f),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp).size(18.dp)
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.FilterList,
+                        contentDescription = "Жанры: ${state.selectedChip.title}",
+                        tint = if (state.genreKey != null) MaterialTheme.colorScheme.primary
+                        else Color.White.copy(alpha = 0.95f),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+        Box {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier.size(48.dp).clip(CircleShape).clickable { actionsExpanded = true }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "Ещё",
+                        tint = Color.White.copy(alpha = 0.95f),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            DropdownMenu(
+                expanded = actionsExpanded,
+                onDismissRequest = { actionsExpanded = false },
+                shadowElevation = 8.dp
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Мне повезёт") },
+                    leadingIcon = { Icon(Icons.Filled.Casino, contentDescription = null) },
+                    onClick = { actionsExpanded = false; onSurprise() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Мои вкусы") },
+                    leadingIcon = { Icon(Icons.Filled.Insights, contentDescription = null) },
+                    onClick = { actionsExpanded = false; onShowTastes() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Мои лайки") },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Favorite, contentDescription = null, tint = Color(0xFFEF5350))
+                    },
+                    onClick = { actionsExpanded = false; onShowLiked() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Обновить вкусы из библиотеки") },
+                    onClick = { actionsExpanded = false; onRefreshLibrary() }
                 )
             }
-            Spacer(Modifier.width(6.dp))
-        }
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = Color.Black.copy(alpha = 0.45f),
-            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onSurprise() }
-        ) {
-            Icon(
-                Icons.Filled.Casino,
-                contentDescription = "Мне повезет",
-                tint = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp).size(18.dp)
-            )
-        }
-        Spacer(Modifier.width(6.dp))
-        // Кнопка «мои вкусы»: что система выучила из голосов.
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = Color.Black.copy(alpha = 0.45f),
-            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onShowTastes() }
-        ) {
-            Icon(
-                Icons.Filled.Insights,
-                contentDescription = "Мои вкусы",
-                tint = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp).size(18.dp)
-            )
-        }
-        Spacer(Modifier.width(6.dp))
-        // Кнопка «мои лайки»: все лайкнутые тайтлы по жанрам.
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = Color.Black.copy(alpha = 0.45f),
-            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onShowLiked() }
-        ) {
-            Icon(
-                Icons.Filled.Favorite,
-                contentDescription = "Мои лайки",
-                tint = Color(0xFFEF5350).copy(alpha = 0.95f),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp).size(18.dp)
-            )
         }
     }
 }
@@ -764,31 +818,45 @@ private fun LikedGridCard(
     }
 }
 
-/** Диалог «что система про вас поняла»: топ измерений вкуса по модулю вклада. */
+/** Диалог «что система про вас поняла»: человекочитаемые вкусы и источник сигнала. */
 @Composable
-private fun TasteInsightsDialog(tastes: List<Pair<String, Double>>, onDismiss: () -> Unit) {
+private fun TasteInsightsDialog(
+    tastes: List<Pair<String, Double>>,
+    study: LibraryStudyState,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Ваши вкусы") },
         text = {
-            if (tastes.isEmpty()) {
-                Text("Пока пусто: поставьте несколько лайков или дизлайков.")
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tastes.forEach { (dim, w) ->
-                        val label = dim.substringAfter(':').let { name ->
-                            when (dim.substringBefore(':')) {
-                                "g" -> name
-                                "c" -> "$name (страна)"
-                                "d" -> "$name (эпоха)"
-                                "t" -> when (name) {
-                                    "ANIME" -> "аниме"
-                                    "MOVIE" -> "фильмы"
-                                    else -> "сериалы"
-                                }
-                                else -> name
-                            }
-                        }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (study.running) {
+                        "Изучаем библиотеку: ${study.processed}/${study.total}"
+                    } else if (study.failed) {
+                        "Не удалось изучить библиотеку — попробуйте обновить вкусы."
+                    } else if (study.learnedTitles > 0) {
+                        "Библиотека изучена: ${study.learnedTitles} тайтлов"
+                    } else if (study.lastFinishedAt > 0L) {
+                        "Библиотека уже изучена — можно обновить вкусы."
+                    } else {
+                        "Поставьте несколько лайков или дизлайков — профиль станет точнее."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (study.running) {
+                    LinearProgressIndicator(
+                        progress = { study.progress },
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                }
+                val visible = tastes.filter { kotlin.math.abs(it.second) >= 0.05 }.take(12)
+                if (visible.isEmpty()) {
+                    Text("Пока пусто: изучение библиотеки и голоса появятся здесь.")
+                } else {
+                    visible.forEach { (dim, w) ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 Modifier
@@ -797,11 +865,20 @@ private fun TasteInsightsDialog(tastes: List<Pair<String, Double>>, onDismiss: (
                                     .background(if (w >= 0) Color(0xFF66BB6A) else DislikeRedFallback)
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(label, style = MaterialTheme.typography.bodyMedium)
-                            Spacer(Modifier.weight(1f))
                             Text(
-                                "%+.1f".format(w),
-                                style = MaterialTheme.typography.labelLarge,
+                                tasteDimensionLabel(dim),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                when {
+                                    w >= 1.2 -> "очень нравится"
+                                    w >= 0.35 -> "нравится"
+                                    w <= -1.2 -> "избегаете"
+                                    w <= -0.35 -> "реже"
+                                    else -> "нейтрально"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
                                 color = if (w >= 0) Color(0xFF66BB6A) else DislikeRedFallback,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -810,8 +887,31 @@ private fun TasteInsightsDialog(tastes: List<Pair<String, Double>>, onDismiss: (
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Понятно") } }
+        confirmButton = {
+            Row {
+                TextButton(onClick = onRefresh, enabled = !study.running) {
+                    Text("Обновить вкусы")
+                }
+                TextButton(onClick = onDismiss) { Text("Понятно") }
+            }
+        }
     )
+}
+
+private fun tasteDimensionLabel(dim: String): String {
+    val name = dim.substringAfter(':', dim)
+    return when (dim.substringBefore(':')) {
+        "g" -> name.replaceFirstChar { it.uppercase() }
+        "c" -> "$name (страна)".replaceFirstChar { it.uppercase() }
+        "d" -> name
+        "h" -> "Тег: $name"
+        "t" -> when (name) {
+            "ANIME" -> "Аниме"
+            "MOVIE" -> "Фильмы"
+            else -> "Сериалы"
+        }
+        else -> name
+    }
 }
 
 private val DislikeRedFallback = Color(0xFFEF5350)
@@ -902,7 +1002,7 @@ private fun TastesOnboardingDialog(
 
 /** Анимированный скелетон первой загрузки: пульсирующая «плёнка» в духе коротких видео. */
 @Composable
-private fun FeedSkeletonLoader() {
+private fun FeedSkeletonLoader(study: LibraryStudyState) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "feed_skeleton")
     val pulse by transition.animateFloat(
         initialValue = 0.25f,
@@ -929,10 +1029,93 @@ private fun FeedSkeletonLoader() {
             }
             Spacer(Modifier.height(20.dp))
             Text(
-                "Подбираем рекомендации по вашим интересам…",
-                color = Color.White.copy(alpha = 0.75f),
+                if (study.running) "Изучаем вашу библиотеку…" else "Подбираем рекомендации по вашим интересам…",
+                color = Color.White.copy(alpha = 0.85f),
                 style = MaterialTheme.typography.bodyMedium
             )
+            if (study.running) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    if (study.total > 0) "${study.processed} из ${study.total} тайтлов" else "Собираем сигналы вкуса",
+                    color = Color.White.copy(alpha = 0.6f),
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { if (study.total > 0) study.progress else 0f },
+                    modifier = Modifier.width(220.dp).height(4.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = Color.White.copy(alpha = 0.15f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryStudyBanner(study: LibraryStudyState, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = Color.Black.copy(alpha = 0.72f)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                if (study.total > 0) "Изучаем библиотеку · ${study.processed}/${study.total}"
+                else "Изучаем библиотеку…",
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge
+            )
+        }
+    }
+}
+
+@Composable
+private fun FeedErrorState(
+    message: String,
+    onRetry: () -> Unit,
+    onShareDiagnostics: () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 120.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                Icons.Filled.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(42.dp)
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                message,
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Проверьте подключение и попробуйте снова.",
+                color = Color.White.copy(alpha = 0.65f),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(Modifier.height(18.dp))
+            Button(onClick = onRetry, modifier = Modifier.height(52.dp)) {
+                Text("Повторить")
+            }
+            TextButton(onClick = onShareDiagnostics) {
+                Text("Поделиться диагностикой", color = Color.White.copy(alpha = 0.65f))
+            }
         }
     }
 }
@@ -1045,13 +1228,19 @@ private fun FeedEmptyHint(onRetry: () -> Unit) {
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                "Лента догружается…",
+                "Здесь пока пусто",
                 color = Color.White.copy(alpha = 0.85f),
-                style = MaterialTheme.typography.titleSmall
+                style = MaterialTheme.typography.titleMedium
             )
             Spacer(Modifier.height(8.dp))
-            TextButton(onClick = onRetry) {
-                Text("Обновить", color = MaterialTheme.colorScheme.primary)
+            Text(
+                "Попробуйте обновить ленту или выбрать другой раздел.",
+                color = Color.White.copy(alpha = 0.6f),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = onRetry, modifier = Modifier.height(48.dp)) {
+                Text("Обновить")
             }
         }
     }
