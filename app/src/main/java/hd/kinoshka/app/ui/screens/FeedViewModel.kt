@@ -32,7 +32,6 @@ import hd.kinoshka.app.data.feed.RutubeClipSource
 import hd.kinoshka.app.data.local.UserStateStore
 import hd.kinoshka.app.data.repo.AnimeRepository
 import hd.kinoshka.app.data.repo.FilmsRepository
-import hd.kinoshka.app.data.source.HentaiStreamResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -190,6 +189,7 @@ class FeedViewModel(
 
     /** Уход с экрана ленты: остановить всё, что крутилось под неё. */
     fun onScreenClosed() {
+        if (uiState.items.isNotEmpty()) persistFeedCache(uiState.selectedChip)
         loadJob?.cancel()
         prefetchJob?.cancel()
         // libraryJob НЕ отменяем: изучение библиотеки — фоновый процесс, который
@@ -248,11 +248,6 @@ class FeedViewModel(
             selectChip(uiState.selectedChip)
         }
         launchLibraryStudy(force = false)
-        if (uiState.selectedChip == FeedChip.HENTAI) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { HentaiStreamResolver.preloadCatalog() }
-            }
-        }
     }
 
     private fun matchesLibraryTitle(item: FeedItem, excludedTitles: Set<String>): Boolean {
@@ -417,6 +412,9 @@ class FeedViewModel(
             return
         }
         if (chip == uiState.selectedChip && uiState.items.isNotEmpty()) return
+        // Уходим с текущего раздела — фиксируем его позицию, чтобы возврат
+        // не начинался с первой карточки.
+        if (uiState.items.isNotEmpty()) persistFeedCache(uiState.selectedChip)
         // Жанр запоминается за разделом: подсветка и справочник — свои у каждого чипса.
         // Синхронно — только мгновенная обратная связь (таб, скелетон); сам перезапуск
         // уходит в restartFeed (там дожимается старая джоба).
@@ -427,11 +425,6 @@ class FeedViewModel(
             loading = true,
             errorMessage = null
         )
-        if (chip == FeedChip.HENTAI) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { HentaiStreamResolver.preloadCatalog() }
-            }
-        }
         if (chip != FeedChip.ALL) loadGenreOptionsIfNeeded(chip)
         restartFeed(chip)
     }
@@ -759,11 +752,16 @@ class FeedViewModel(
         pageIndex = snapshot.pageIndex
         val freshIds = fresh.map { it.kinopoiskId }.toSet()
         val reactions = runCatching { interests.reactions() }.getOrDefault(uiState.reactions)
+        val restoredIndex = (snapshot.lastItemId ?: runCatching { cache.loadPosition(chip) }.getOrNull())
+            ?.let { id -> fresh.indexOfFirst { it.kinopoiskId == id } }
+            ?.takeIf { it >= 0 }
+            ?: 0
         mutateState { st ->
             if (st.items.isNotEmpty()) st else st.copy(
                 items = fresh,
                 extras = snapshot.extras.filterKeys { it in freshIds },
                 reactions = reactions,
+                currentPageIndex = restoredIndex,
                 loading = false,
                 loadingMore = false,
                 canLoadMore = true,
@@ -789,9 +787,12 @@ class FeedViewModel(
         val ids = items.map { it.kinopoiskId }.toSet()
         val extras = uiState.extras.filterKeys { it in ids }
         val savedPageIndex = pageIndex
+        val lastItemId = uiState.items.getOrNull(uiState.currentPageIndex)
+            ?.takeIf { it.kinopoiskId !in uiState.pendingDropIds }
+            ?.kinopoiskId
         viewModelScope.launch(Dispatchers.IO) {
             cacheSaveLock.withLock {
-                runCatching { cache.save(chip, items, extras, savedPageIndex) }
+                runCatching { cache.save(chip, items, extras, savedPageIndex, lastItemId) }
             }
         }
     }
@@ -977,12 +978,19 @@ class FeedViewModel(
     /** Карточка стала текущей: позиция в стейт + коммит отложенных удалений + обогащение. */
     fun onItemShown(items: List<FeedItem>, index: Int) {
         val item = items.getOrNull(index) ?: return
-        if (uiState.currentPageIndex != index) {
+        val changed = uiState.currentPageIndex != index
+        if (changed) {
             uiState = uiState.copy(currentPageIndex = index)
+            // Периодически фиксируем позицию, чтобы даже убийство процесса не
+            // возвращало ленту к первой карточке.
+            if (index > 0 && index % 5 == 0) persistFeedCache(uiState.selectedChip)
         }
         commitPendingDrops(items, index)
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { interests.markSeenInFeed(setOf(item.kinopoiskId)) }
+            runCatching {
+                interests.markSeenInFeed(setOf(item.kinopoiskId))
+                cache.savePosition(uiState.selectedChip, item.kinopoiskId)
+            }
         }
         ensureExtras(item)
         ensureClip(item)
@@ -1218,14 +1226,15 @@ class FeedViewModel(
      */
     private suspend fun loadExtras(item: FeedItem, withStills: Boolean = true): FeedItemExtras? {
         val shikimoriId = item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
-        // Теги хентая из каталога hanime: чипы на карточке + измерения вкуса 18+.
-        val hentaiTags = if (item.isAdultContent) {
-            runCatching { HentaiStreamResolver.hentaiTags(item.originalTitle, item.title) }
-                .getOrDefault(emptyList())
-        } else emptyList()
+        // Теги хентая берём только из уже подготовленной карточки. Каталог hanime
+        // (4+ МБ JSON) не грузим на каждую карточку ленты: это и было причиной
+        // тяжёлого старта/краша при листании 18+.
+        val hentaiTags = item.tags
         val extras = if (item.isAnime && shikimoriId > 0) {
             val details = runCatching { anime.details(shikimoriId) }.getOrNull()
-            val screenshots = if (withStills) {
+            // Для 18+ не тянем пачку полноэкранных кадров: при быстром листании
+            // это лишний декод/память и главный кандидат на падение.
+            val screenshots = if (withStills && !item.isAdultContent) {
                 runCatching { anime.screenshots(shikimoriId) }.getOrDefault(emptyList())
             } else emptyList()
             FeedItemExtras(
@@ -1239,7 +1248,7 @@ class FeedViewModel(
             )
         } else {
             val details = runCatching { films.details(item.kinopoiskId) }.getOrNull()
-            val images = if (withStills) {
+            val images = if (withStills && !item.isAdultContent) {
                 runCatching { films.images(item.kinopoiskId) }.getOrDefault(emptyList())
             } else emptyList()
             FeedItemExtras(
@@ -1360,12 +1369,7 @@ class FeedViewModel(
                 .map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
             val countries = ctx?.countries.orEmpty()
             val decade = ctx?.year?.let(interests::decadeOf)
-            val tags = if (chip == FeedChip.HENTAI) {
-                item.tags.ifEmpty {
-                    runCatching { HentaiStreamResolver.hentaiTags(item.originalTitle, item.title) }
-                        .getOrDefault(emptyList())
-                }
-            } else emptyList()
+            val tags = if (chip == FeedChip.HENTAI) item.tags else emptyList()
 
             // Реверс прежнего голоса в весах профиля. Вектор вкуса ниже заменяет
             // голос целиком, поэтому повторный лайк/дизлайк не удваивает SAR-память.

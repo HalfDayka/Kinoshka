@@ -21,7 +21,9 @@ class FeedCacheStore(context: Context) {
     data class Snapshot(
         val items: List<FeedItem>,
         val extras: Map<Int, FeedItemExtras>,
-        val pageIndex: Int
+        val pageIndex: Int,
+        /** Последняя открытая карточка: возврат продолжает с неё, а не с начала. */
+        val lastItemId: Int? = null
     )
 
     fun load(chip: FeedChip): Snapshot? {
@@ -30,7 +32,13 @@ class FeedCacheStore(context: Context) {
         return snapshot?.takeIf { it.items.isNotEmpty() }
     }
 
-    fun save(chip: FeedChip, items: List<FeedItem>, extras: Map<Int, FeedItemExtras>, pageIndex: Int) {
+    fun save(
+        chip: FeedChip,
+        items: List<FeedItem>,
+        extras: Map<Int, FeedItemExtras>,
+        pageIndex: Int,
+        lastItemId: Int? = null
+    ) {
         if (items.isEmpty()) return
         runCatching {
             val arr = JSONArray()
@@ -43,18 +51,30 @@ class FeedCacheStore(context: Context) {
                 .put("items", arr)
                 .put("extras", extrasObj)
                 .put("page", pageIndex)
+                .put("last", lastItemId ?: 0)
                 .put("savedAt", System.currentTimeMillis())
             prefs.edit().putString(key(chip), obj.toString()).apply()
         }
     }
 
     fun clear(chip: FeedChip) {
-        prefs.edit().remove(key(chip)).apply()
+        prefs.edit().remove(key(chip)).remove(positionKey(chip)).apply()
     }
 
     fun clearAll() {
         prefs.edit().clear().apply()
     }
+
+    /** Лёгкая позиция последней карточки: пишется на каждый свайп, без перезаписи списка. */
+    fun savePosition(chip: FeedChip, itemId: Int) {
+        if (itemId <= 0) return
+        prefs.edit().putInt(positionKey(chip), itemId).apply()
+    }
+
+    fun loadPosition(chip: FeedChip): Int? =
+        prefs.getInt(positionKey(chip), 0).takeIf { it > 0 }
+
+    private fun positionKey(chip: FeedChip) = "feed_position_${chip.name}"
 
     private fun key(chip: FeedChip) = "feed_cache_${chip.name}"
 
@@ -100,7 +120,7 @@ class FeedCacheStore(context: Context) {
                 )
             }
         }
-        return Snapshot(items, extras, obj.optInt("page", 0))
+        return Snapshot(items, extras, obj.optInt("page", 0), obj.optInt("last", 0).takeIf { it > 0 })
     }
 
     private fun itemJson(item: FeedItem): JSONObject = JSONObject()
