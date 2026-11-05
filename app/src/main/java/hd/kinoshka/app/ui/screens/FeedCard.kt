@@ -48,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,14 +74,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -141,6 +146,21 @@ internal fun FeedCard(
     var manualStill by remember(item.kinopoiskId) { mutableStateOf(false) }
     var holdAutoUntil by remember(item.kinopoiskId) { mutableLongStateOf(0L) }
     var showCardMenu by remember(item.kinopoiskId) { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var lifecycleResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> lifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> lifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Автокарусель кадров; после ручного листания пауза 12 секунд.
     LaunchedEffect(stills.size, isActive) {
@@ -161,10 +181,10 @@ internal fun FeedCard(
 
     val rutubeReady = clipState is FeedClipState.RutubeReady
     val youtubeKey = (clipState as? FeedClipState.YouTubeReady)?.videoKey
-    val inlineActive = isActive && inlineStream != null
+    val inlineActive = isActive && lifecycleResumed && inlineStream != null
     // Видео скрывается, когда пользователь листает кадры вручную.
-    val showRutube = isActive && rutubeReady && !manualStill && inlineStream == null
-    val showYouTube = isActive && youtubeKey != null && !manualStill && inlineStream == null
+    val showRutube = isActive && lifecycleResumed && rutubeReady && !manualStill && inlineStream == null
+    val showYouTube = isActive && lifecycleResumed && youtubeKey != null && !manualStill && inlineStream == null
     val showStills = stills.isNotEmpty() && !showRutube && !showYouTube && inlineStream == null
     val hasInline = inlineStream != null
     val backgroundPoster = extras?.fullPosterUrl ?: item.posterUrl
@@ -186,7 +206,11 @@ internal fun FeedCard(
         label = "feed_media_height"
     )
     val mediaTop by animateDpAsState(
-        targetValue = if (showStills) 0.dp else 80.dp,
+        targetValue = when {
+            showStills -> 0.dp
+            hasInline -> (-64).dp
+            else -> 80.dp
+        },
         animationSpec = tween(320),
         label = "feed_media_top"
     )
@@ -195,6 +219,7 @@ internal fun FeedCard(
         animationSpec = tween(320),
         label = "feed_media_corner"
     )
+    val mediaAlignment = if (hasInline) Alignment.Center else Alignment.TopCenter
 
     var inlinePlayer by remember(inlineStream?.url) { mutableStateOf<ExoPlayer?>(null) }
     var inlinePosition by remember(inlineStream?.url) { mutableLongStateOf(0L) }
@@ -222,7 +247,7 @@ internal fun FeedCard(
             modifier = Modifier
                 .width(mediaWidth)
                 .height(mediaHeight)
-                .align(Alignment.TopCenter)
+                .align(mediaAlignment)
                 .offset(y = mediaTop)
                 .clip(RoundedCornerShape(mediaCorner))
                 .background(Color.Black)
@@ -261,19 +286,6 @@ internal fun FeedCard(
                                 )
                             }
                     )
-                    if (inlineDuration > 0L) {
-                        Slider(
-                            value = (inlinePosition.toFloat() / inlineDuration.toFloat())
-                                .coerceIn(0f, 1f),
-                            onValueChange = { fraction ->
-                                inlinePlayer?.seekTo((fraction * inlineDuration).toLong())
-                            },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
                 }
             }
 
@@ -386,6 +398,29 @@ internal fun FeedCard(
         }
         }
 
+        if (hasInline && inlineDuration > 0L) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(y = mediaHeight / 2f + 12.dp - 64.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+            ) {
+                Slider(
+                    value = (inlinePosition.toFloat() / inlineDuration.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = { fraction ->
+                        inlinePlayer?.seekTo((fraction * inlineDuration).toLong())
+                    },
+                    modifier = Modifier.fillMaxWidth().height(22.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                    )
+                )
+            }
+        }
+
         // Градиентные скримы для читаемости.
         Box(
             modifier = Modifier
@@ -412,21 +447,24 @@ internal fun FeedCard(
                 )
         )
 
-        // Тап-зоны поверх медиа-слоёв, но под кнопками.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(item.kinopoiskId) {
-                    detectTapGestures { offset ->
-                        val fraction = offset.x / size.width.toFloat()
-                        when {
-                            fraction < 0.33f -> stepStill(-1)
-                            fraction > 0.66f -> stepStill(+1)
-                            else -> onToggleExpanded()
+        // Тап-зоны поверх медиа-слоёв, но под кнопками. В inline-режиме
+        // они отключены: иначе перехватывают паузу, удержание и слайдер.
+        if (!hasInline) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(item.kinopoiskId) {
+                        detectTapGestures { offset ->
+                            val fraction = offset.x / size.width.toFloat()
+                            when {
+                                fraction < 0.33f -> stepStill(-1)
+                                fraction > 0.66f -> stepStill(+1)
+                                else -> onToggleExpanded()
+                            }
                         }
                     }
-                }
-        )
+            )
+        }
 
         // Правая панель реакций — крупные кнопки 52dp, как основные действия приложения.
         // Карточка не удаляется по голосу: можно вернуться и переголосовать.
@@ -588,9 +626,12 @@ private fun RutubeHlsPlayer(
             player = ExoPlayer.Builder(context).build().apply {
                 val dataSource = DefaultHttpDataSource.Factory()
                     .setDefaultRequestProperties(headers)
-                setMediaSource(
+                val source = if (url.contains(".m3u8", ignoreCase = true)) {
+                    HlsMediaSource.Factory(dataSource).createMediaSource(MediaItem.fromUri(url))
+                } else {
                     DefaultMediaSourceFactory(dataSource).createMediaSource(MediaItem.fromUri(url))
-                )
+                }
+                setMediaSource(source)
                 repeatMode = Player.REPEAT_MODE_ONE
                 volume = 0f
                 playWhenReady = true
@@ -610,7 +651,7 @@ private fun RutubeHlsPlayer(
         factory = { ctx ->
             PlayerView(ctx).apply {
                 useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 setShutterBackgroundColor(android.graphics.Color.BLACK)
             }
         },
