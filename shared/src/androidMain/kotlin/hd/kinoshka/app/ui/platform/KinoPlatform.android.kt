@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
@@ -120,8 +121,20 @@ actual fun KinoFreeOrientationEffect() {
         val activity = context.findActivity()
         val previousOrientation = activity?.requestedOrientation
             ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        activity?.requestedOrientation =
+        // Полноэкранные картинки не должны вращаться от наклона телефона,
+        // если системный автоповорот выключен. При включённом — разрешаем сенсор.
+        val autoRotate = runCatching {
+            Settings.System.getInt(
+                context.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                0
+            ) == 1
+        }.getOrDefault(false)
+        activity?.requestedOrientation = if (autoRotate) {
             ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
         onDispose {
             activity?.requestedOrientation = previousOrientation
         }

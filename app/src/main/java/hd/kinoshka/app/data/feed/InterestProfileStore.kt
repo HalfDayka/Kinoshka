@@ -428,8 +428,8 @@ class InterestProfileStore(context: Context) {
         const val LIKE_DELTA = 0.5
         const val DISLIKE_DELTA = -0.8
         const val DECAY = 0.98
-        const val SEEN_TTL_MS = 7L * 24L * 60L * 60L * 1000L
-        const val SEEN_MAX = 400
+        const val SEEN_TTL_MS = 90L * 24L * 60L * 60L * 1000L
+        const val SEEN_MAX = 2000
         const val LIKED_SEEDS_MAX = 100
         const val DISLIKE_COOLDOWN_MS = 30L * 24L * 60L * 60L * 1000L
     }

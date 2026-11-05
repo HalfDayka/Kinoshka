@@ -473,9 +473,15 @@ class FeedRepository(
     ): List<FeedItem> {
         if (items.size <= 1) return items
         val taste = tasteOf(chip)
-        val feats = items.associate { it.kinopoiskId to tasteFeaturesOf(it) }
+        // Одна франшиза — один сезон в выдаче, и по возможности самый ранний.
+        val uniqueItems = items
+            .groupBy { franchiseKeyOf(it.title) ?: "id:${it.kinopoiskId}" }
+            .flatMap { (_, group) ->
+                if (group.size == 1) group else group.sortedBy { seasonOrdinalOf(it.title) }.take(1)
+            }
+        val feats = uniqueItems.associate { it.kinopoiskId to tasteFeaturesOf(it) }
         val scores = feats.mapValues { (_, f) -> taste.scoreOf(f) }
-        val rest = ArrayDeque(items.sortedByDescending { scores[it.kinopoiskId]!!.total })
+        val rest = ArrayDeque(uniqueItems.sortedByDescending { scores[it.kinopoiskId]!!.total })
         val selectedDims = mutableListOf<Set<String>>()
         val usedFranchises = reservedFranchises.toMutableSet()
         val ranked = mutableListOf<FeedItem>()
@@ -516,6 +522,11 @@ class FeedRepository(
      * упёрлась в виденное и партия выходит тощей.
      */
     suspend fun rescuePopular(pageIndex: Int, chip: FeedChip = FeedChip.FILMS): List<FeedItem> = withContext(Dispatchers.IO) {
+        if (chip == FeedChip.CARTOONS) {
+            // Не тратим 4 страницы общего популярного: почти всё отсеется гардом
+            // «мультфильм». Спасаем именно мульт-выдачей.
+            return@withContext filterCandidates(kpCartoonsPage(pageIndex).map { it.copy(section = chip) })
+        }
         val collection = when (chip) {
             FeedChip.FILMS -> "TOP_POPULAR_MOVIES"
             FeedChip.SERIES -> "TOP_POPULAR_TV_SHOWS"
@@ -651,20 +662,36 @@ class FeedRepository(
     private suspend fun kpCartoonsPage(pageIndex: Int): List<FeedItem> {
         // Ручной срез sheet: жанр + обязательный «мультфильм» (проверка по details).
         kpGenreByChip[FeedChip.CARTOONS]?.let { fixedId -> return kpCartoonsFilteredPage(fixedId, pageIndex) }
-        val genreId = cartoonGenreId() ?: return emptyList()
         val slot = pageIndex - 1
         val order = ORDERS[slot % ORDERS.size]
         val windows = orderedYearWindows()
         val years = windows[(slot / ORDERS.size) % windows.size]
-        return kpSearchTyped(
-            order = order,
-            typeHint = null,
-            genreId = genreId,
-            yearFrom = years.first,
-            yearTo = years.second,
-            page = pageIndex,
-            adult = false
-        ).withReason("Мультики · $order · ${years.first}–${years.second}")
+        val genreId = cartoonGenreId()
+        val primary = if (genreId != null) {
+            kpSearchTyped(
+                order = order,
+                typeHint = null,
+                genreId = genreId,
+                yearFrom = years.first,
+                yearTo = years.second,
+                page = pageIndex,
+                adult = false
+            )
+        } else emptyList()
+        // Жанр «мультфильм» иногда пуст на узкой странице/окне. Добираем
+        // клиентским мульт-фильтром, иначе лента мультиков кончается слишком рано.
+        val page = primary.ifEmpty {
+            runCatching {
+                films.search(
+                    order = order,
+                    type = "CARTOON",
+                    yearFrom = years.first,
+                    yearTo = years.second,
+                    page = pageIndex
+                ).map { it.toFeedItem(false, contentTypeHint = "CARTOON") }
+            }.getOrDefault(emptyList())
+        }
+        return page.withReason("Мультики · $order · ${years.first}–${years.second}")
             .map {
                 it.copy(
                     sourceGenre = "мультфильм",

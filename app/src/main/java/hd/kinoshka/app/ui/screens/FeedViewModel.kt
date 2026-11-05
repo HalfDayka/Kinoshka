@@ -217,6 +217,8 @@ class FeedViewModel(
     // Дедуп кандидатов чешется из нескольких фоновых джобов (добор/префетч):
     // обычный HashSet под конкурентной записью терял записи и пробивал дедуп ленты.
     private val seenCandidateIds: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Франшизы, уже показанные в текущей ленте: один сезон — один раз. */
+    private val seenFranchises: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val inFlightClips: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val inFlightExtras: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** Соседи, чьи детали уже прогреты — повторный свайп не бьёт по сети. */
@@ -284,9 +286,14 @@ class FeedViewModel(
             var removedAny = false
             mutateState { st ->
                 val currentId = st.items.getOrNull(st.currentPageIndex)?.kinopoiskId
-                val kept = st.items.filterNot { item ->
+                val filtered = st.items.filterNot { item ->
                     item.kinopoiskId in excluded || matchesLibraryTitle(item, excludedTitles)
                 }
+                val kept = filtered
+                    .groupBy { franchiseKeyOf(it.title) ?: "id:${it.kinopoiskId}" }
+                    .flatMap { (_, group) ->
+                        if (group.size == 1) group else group.sortedBy { it.year ?: Int.MAX_VALUE }.take(1)
+                    }
                 val removed = st.items.size - kept.size
                 if (removed == 0 && reactions == st.reactions) return@mutateState st
                 removedAny = removed > 0
@@ -478,6 +485,7 @@ class FeedViewModel(
                 loadJob?.cancelAndJoin()
                 prefetchJob?.cancelAndJoin()
                 pendingBatch = null
+                seenFranchises.clear()
                 mutateState {
                     it.copy(
                         selectedChip = chip,
@@ -634,6 +642,7 @@ class FeedViewModel(
 
                     loaded.filter { item ->
                         item.kinopoiskId !in seenCandidateIds &&
+                            franchiseAllowed(item) &&
                             rawCandidates.none { it.kinopoiskId == item.kinopoiskId } &&
                             uiState.items.none { it.kinopoiskId == item.kinopoiskId }
                     }.forEach { rawCandidates += it }
@@ -649,6 +658,7 @@ class FeedViewModel(
                             rawCandidates.subList(0, validated.consumed.coerceAtMost(rawCandidates.size)).clear()
                         }
                         seenCandidateIds.addAll(validated.items.map { it.kinopoiskId })
+                        rememberFranchises(validated.items)
                         collected += validated.items
                         collectedExtras += validated.extras
                         if (validated.items.isNotEmpty() && coroutineContext.isActive) {
@@ -678,6 +688,7 @@ class FeedViewModel(
                         if (freshRaw.isEmpty()) continue
                         val freshValidated = validateBatch(chip, freshRaw.take(VALIDATION_BATCH))
                         freshValidated.items.forEach { seenCandidateIds.add(it.kinopoiskId) }
+                        rememberFranchises(freshValidated.items)
                         collected += freshValidated.items
                         collectedExtras += freshValidated.extras
                     }
@@ -763,6 +774,7 @@ class FeedViewModel(
             )
         }
         if (freshIds.isEmpty()) return false
+        rememberFranchises(batch.items.filter { it.kinopoiskId in freshIds })
         // Только принятая партия сдвигает глобальную ротацию. Если префетч выброшен
         // при смене раздела, страница не «потеряется» вместе с ним.
         if (batch.pageIndex > pageIndex) pageIndex = batch.pageIndex
@@ -789,15 +801,21 @@ class FeedViewModel(
         // Кэш мог пережить просмотр тайтла: не показываем то, что уже в библиотеке.
         val excluded = runCatching { repository.libraryExcludedIds() }.getOrDefault(emptySet())
         val excludedTitles = runCatching { repository.libraryExcludedTitles() }.getOrDefault(emptySet())
-        val fresh = snapshot.items.filterNot { item ->
+        val freshFiltered = snapshot.items.filterNot { item ->
             item.kinopoiskId in excluded || matchesLibraryTitle(item, excludedTitles)
         }
+        val fresh = freshFiltered
+            .groupBy { franchiseKeyOf(it.title) ?: "id:${it.kinopoiskId}" }
+            .flatMap { (_, group) ->
+                if (group.size == 1) group else group.sortedBy { it.year ?: Int.MAX_VALUE }.take(1)
+            }
         if (fresh.size < 4) {
             cache.clear(chip)
             return false
         }
         pageIndex = snapshot.pageIndex
         val freshIds = fresh.map { it.kinopoiskId }.toSet()
+        rememberFranchises(fresh)
         val reactions = runCatching { interests.reactions() }.getOrDefault(uiState.reactions)
         val restoredIndex = (snapshot.lastItemId ?: runCatching { cache.loadPosition(chip) }.getOrNull())
             ?.let { id -> fresh.indexOfFirst { it.kinopoiskId == id } }
@@ -920,6 +938,7 @@ class FeedViewModel(
                 if (loaded == null) continue
                 loaded.filter { item ->
                     item.kinopoiskId !in seenCandidateIds &&
+                        franchiseAllowed(item) &&
                         raw.none { it.kinopoiskId == item.kinopoiskId } &&
                         uiState.items.none { it.kinopoiskId == item.kinopoiskId }
                 }.forEach { raw += it }
@@ -1031,6 +1050,19 @@ class FeedViewModel(
         uiState = uiState.copy(
             expandedIds = if (itemId in current) current - itemId else current + itemId
         )
+    }
+
+    private fun franchiseKey(item: FeedItem): String? = franchiseKeyOf(item.title)
+
+    private fun franchiseAllowed(item: FeedItem): Boolean =
+        franchiseKey(item)?.let { it !in seenFranchises } ?: true
+
+    private fun rememberFranchise(item: FeedItem) {
+        franchiseKey(item)?.let { seenFranchises.add(it) }
+    }
+
+    private fun rememberFranchises(items: List<FeedItem>) {
+        items.forEach(::rememberFranchise)
     }
 
     /** Карточка стала текущей: позиция в стейт + коммит отложенных удалений + обогащение. */

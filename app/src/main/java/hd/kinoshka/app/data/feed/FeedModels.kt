@@ -175,6 +175,23 @@ fun FeedItem.detectedSection(): FeedChip {
 }
 
 /**
+ * Грубая, но полезная для ленты оценка номера сезона по названию:
+ * «2 сезон»/«Season 2»/«Ванпанчмен 2» → 2, без маркера → 1.
+ * Нужна, чтобы из одной франшизы показывать самый ранний доступный сезон.
+ */
+fun seasonOrdinalOf(rawTitle: String?): Int {
+    val t = rawTitle.orEmpty().trim().lowercase()
+    if (t.isBlank()) return 1
+    Regex("""(?:сезон|season)\s*(\d{1,2})""").find(t)?.groupValues?.getOrNull(1)
+        ?.toIntOrNull()?.let { return it.coerceIn(1, 99) }
+    Regex("""^\s*(\d{1,2})\s*(?:сезон|season)""").find(t)?.groupValues?.getOrNull(1)
+        ?.toIntOrNull()?.let { return it.coerceIn(1, 99) }
+    // Хвостовой номер сиквела: «Ванпанчмен 2», «Форма голоса 2».
+    val tail = Regex("""(?:^|\s)(\d{1,2})$""").find(t)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    return if (tail != null && tail in 2..30) tail else 1
+}
+
+/**
  * Пункт sheet жанров ленты. key — id жанра справочника (KP/Shikimori) или
  * локализованный тег хентай-каталога; интерпретация зависит от раздела.
  */
