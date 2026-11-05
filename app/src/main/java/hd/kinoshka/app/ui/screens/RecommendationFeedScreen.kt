@@ -2,9 +2,15 @@ package hd.kinoshka.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -42,7 +48,10 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +61,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +78,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +132,7 @@ fun RecommendationFeedScreen(
     onRetry: () -> Unit = onLoadMore,
     onHide: (FeedItem, String) -> Unit = { _, _ -> },
     onRefreshLibrary: () -> Unit = {},
+    onRefreshNoticeConsumed: () -> Unit = {},
     // Секция внутри HomeScreen: общая пилюля уже есть выше — свою не рисуем,
     // интенсивность скролла отдаём ей наружу для физики.
     showNavPill: Boolean = true,
@@ -170,6 +182,7 @@ fun RecommendationFeedScreen(
                 onResetSeen = onResetSeen,
                 onShareDiagnostics = onShareDiagnostics,
                 onHide = onHide,
+                onRefreshNoticeConsumed = onRefreshNoticeConsumed,
                 onPagerScrolling = {
                     feedScrollIntensity = it
                     onScrollIntensity(it)
@@ -342,18 +355,29 @@ private fun FeedPagerContent(
     onResetSeen: () -> Unit,
     onShareDiagnostics: () -> Unit,
     onHide: (FeedItem, String) -> Unit,
+    onRefreshNoticeConsumed: () -> Unit,
     onPagerScrolling: (Float) -> Unit = {}
 ) {
     val items = state.items
     val pagerState = rememberPagerState(pageCount = { items.size })
+    var pagerReady by remember { mutableStateOf(false) }
+    var refreshedVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(state.refreshNonce) {
+        if (state.refreshNonce > 0) {
+            refreshedVisible = true
+            awaitFrames(2_600L)
+            refreshedVisible = false
+            onRefreshNoticeConsumed()
+        }
+    }
     // Лента только вперёд: уже просмотренные карточки сверху не листаем.
     // maxVisitedPage защищает от возврата на предыдущий экран; восстановленная
     // позиция сразу считается достигнутой.
     var maxVisitedPage by remember {
         mutableIntStateOf(state.currentPageIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
     }
-    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress, items.size) {
-        if (pagerState.isScrollInProgress || items.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress, items.size, pagerReady) {
+        if (!pagerReady || pagerState.isScrollInProgress || items.isEmpty()) return@LaunchedEffect
         val current = pagerState.currentPage.coerceIn(0, items.lastIndex)
         if (current > maxVisitedPage) {
             maxVisitedPage = current
@@ -379,7 +403,6 @@ private fun FeedPagerContent(
 
     // Позиция восстанавливается ДО первого onItemShown — иначе показ нулевой карточки
     // затрёт сохранённый индекс. Возврат на экран продолжает с места остановки.
-    var pagerReady by remember { mutableStateOf(false) }
     LaunchedEffect(items.isNotEmpty()) {
         if (items.isNotEmpty()) {
             val target = state.currentPageIndex.coerceIn(0, items.lastIndex)
@@ -467,6 +490,34 @@ private fun FeedPagerContent(
                     onShareDiagnostics = onShareDiagnostics
                 )
             }
+
+            AnimatedVisibility(
+                visible = refreshedVisible,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 112.dp),
+                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 }
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Лента обновлена — листайте дальше",
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -478,29 +529,58 @@ private fun FeedEndCard(
     onShareDiagnostics: () -> Unit
 ) {
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = Color.Black.copy(alpha = 0.72f)
+        modifier = modifier.fillMaxWidth(0.88f),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 8.dp
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)
         ) {
-            Text(
-                "Вы всё посмотрели",
-                color = Color.White,
-                style = MaterialTheme.typography.titleSmall
-            )
-            Spacer(Modifier.height(6.dp))
-            TextButton(onClick = onResetSeen) {
-                Text("Показать всё заново", color = MaterialTheme.colorScheme.primary)
-            }
-            TextButton(onClick = onShareDiagnostics) {
-                Text(
-                    "Поделиться диагностикой рекомендаций",
-                    color = Color.White.copy(alpha = 0.65f),
-                    style = MaterialTheme.typography.labelSmall
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+            ) {
+                Icon(
+                    Icons.Filled.Refresh,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(14.dp).size(28.dp)
                 )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Вы дошли до конца",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Обновите ленту — появятся новые рекомендации.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = onResetSeen,
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Обновить ленту", fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onShareDiagnostics,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Поделиться диагностикой")
             }
         }
     }
@@ -1116,35 +1196,73 @@ private fun FeedErrorState(
     onShareDiagnostics: () -> Unit
 ) {
     Box(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 120.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                Icons.Filled.Warning,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(42.dp)
-            )
-            Spacer(Modifier.height(14.dp))
-            Text(
-                message,
-                color = Color.White,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Проверьте подключение и попробуйте снова.",
-                color = Color.White.copy(alpha = 0.65f),
-                style = MaterialTheme.typography.bodySmall
-            )
-            Spacer(Modifier.height(18.dp))
-            Button(onClick = onRetry, modifier = Modifier.height(52.dp)) {
-                Text("Повторить")
-            }
-            TextButton(onClick = onShareDiagnostics) {
-                Text("Поделиться диагностикой", color = Color.White.copy(alpha = 0.65f))
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 10.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 24.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                ) {
+                    Icon(
+                        Icons.Filled.WifiOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(16.dp).size(30.dp)
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "Не удалось загрузить ленту",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    message,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Проверьте Wi-Fi или мобильную сеть и попробуйте снова.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Повторить", fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onShareDiagnostics,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Поделиться диагностикой")
+                }
             }
         }
     }
@@ -1273,5 +1391,15 @@ private fun FeedEmptyHint(onRetry: () -> Unit) {
                 Text("Обновить")
             }
         }
+    }
+}
+
+/** Пауза через кадры: не поднимает DefaultExecutor и лишний поток. */
+private suspend fun awaitFrames(millis: Long) {
+    val start = withFrameNanos { it }
+    var now = start
+    val target = millis.coerceAtLeast(1L) * 1_000_000L
+    while (now - start < target) {
+        withFrameNanos { now = it }
     }
 }

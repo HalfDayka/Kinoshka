@@ -797,6 +797,7 @@ fun KinoApp() {
                                         onRetry = feedVm::retryLoad,
                                         onHide = feedVm::hideItem,
                                         onRefreshLibrary = feedVm::refreshLibraryTastes,
+                                        onRefreshNoticeConsumed = feedVm::clearRefreshNotice,
                                         onPlan = { item -> feedVm.planForLater(item) { vm.refreshAfterPlayerClosed() } }
                                     )
                                 },
@@ -1233,6 +1234,7 @@ fun KinoApp() {
                                 onRetry = feedVm::retryLoad,
                                 onHide = feedVm::hideItem,
                                 onRefreshLibrary = feedVm::refreshLibraryTastes,
+                                onRefreshNoticeConsumed = feedVm::clearRefreshNotice,
                                 onPlan = { item -> feedVm.planForLater(item) { vm.refreshAfterPlayerClosed() } }
                             )
                         }
@@ -2780,3 +2782,4 @@ private fun isTvDevice(context: Context): Boolean {
 object DownloadsNav {
     var openRequest by androidx.compose.runtime.mutableStateOf(0)
 }
+

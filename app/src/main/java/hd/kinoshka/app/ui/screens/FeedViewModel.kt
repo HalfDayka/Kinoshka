@@ -91,6 +91,8 @@ data class FeedUiState(
     /** Счётчик коммитов удалений — сигнал экрану скорректировать позицию пейджера. */
     val dropCommitToken: Int = 0,
     val errorMessage: String? = null,
+    /** Счётчик ручных обновлений ленты: экран показывает «Лента обновлена». */
+    val refreshNonce: Int = 0,
     /** Звук включён для нативного Rutube-клипа (YouTube всегда muted). */
     val soundOn: Boolean = false
 )
@@ -869,8 +871,19 @@ class FeedViewModel(
         cache.clearAll()
         // selectChip() здесь не подходит: он делает ранний return, если раздел тот же
         // и в списке уже есть карточки, — кнопка «Показать всё заново» не работала.
-        uiState = uiState.copy(loading = true, errorMessage = null)
+        uiState = uiState.copy(
+            loading = true,
+            errorMessage = null,
+            refreshNonce = uiState.refreshNonce + 1
+        )
         restartFeed(uiState.selectedChip)
+    }
+
+    /** Экран показал «Лента обновлена» — сбрасываем одноразовый флаг. */
+    fun clearRefreshNotice() {
+        if (uiState.refreshNonce != 0) {
+            uiState = uiState.copy(refreshNonce = 0)
+        }
     }
 
     /** Повтор после ошибки: список пуст, поэтому снимаем флаг canLoadMore. */
@@ -1517,13 +1530,30 @@ class FeedViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val text = runCatching { FeedDiagnostics.buildReport(appContext, interests) }
                 .getOrElse { "Не удалось собрать диагностику: ${it.message}" }
-            runCatching {
-                val intent = Intent(Intent.ACTION_SEND).apply {
+            val shareResult = runCatching {
+                val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, text)
+                    putExtra(Intent.EXTRA_SUBJECT, "Диагностика рекомендаций Киношки")
+                }
+                val chooser = Intent.createChooser(send, "Диагностика рекомендаций").apply {
+                    // Chooser — отдельный intent: флаг нужен именно на нём, иначе
+                    // запуск из application context молча падал.
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                appContext.startActivity(Intent.createChooser(intent, "Диагностика рекомендаций"))
+                withContext(Dispatchers.Main) {
+                    appContext.startActivity(chooser)
+                }
+            }
+            shareResult.onFailure { e ->
+                Log.w(TAG, "share diagnostics failed: ${e.javaClass.simpleName}")
+                viewModelScope.launch(Dispatchers.Main) {
+                    android.widget.Toast.makeText(
+                        appContext,
+                        "Не удалось открыть «Поделиться». Попробуйте ещё раз.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
     }

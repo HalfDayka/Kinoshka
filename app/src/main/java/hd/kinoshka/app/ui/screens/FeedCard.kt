@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.webkit.WebView
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -69,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -158,6 +160,29 @@ internal fun FeedCard(
     val showYouTube = isActive && youtubeKey != null && !manualStill
     val showStills = stills.isNotEmpty() && !showRutube && !showYouTube
     val backgroundPoster = extras?.fullPosterUrl ?: item.posterUrl
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+    val compactWidth = screenWidthDp * 0.70f
+    val mediaWidth by animateDpAsState(
+        targetValue = if (showStills) screenWidthDp else compactWidth,
+        animationSpec = tween(320),
+        label = "feed_media_width"
+    )
+    val mediaHeight by animateDpAsState(
+        targetValue = if (showStills) screenHeightDp else compactWidth * 1.5f,
+        animationSpec = tween(320),
+        label = "feed_media_height"
+    )
+    val mediaTop by animateDpAsState(
+        targetValue = if (showStills) 0.dp else 80.dp,
+        animationSpec = tween(320),
+        label = "feed_media_top"
+    )
+    val mediaCorner by animateDpAsState(
+        targetValue = if (showStills) 0.dp else 24.dp,
+        animationSpec = tween(320),
+        label = "feed_media_corner"
+    )
 
     // clipToBounds: Ken Burns-зум и блюр кадра рисуются за края страницы —
     // без клипа соседние тайтлы в пейджере налазят друг на друга.
@@ -167,19 +192,15 @@ internal fun FeedCard(
             .clipToBounds()
             .background(Color.Black)
     ) {
-        // Обложка живёт в компактной карточке, а скриншоты — на весь экран.
+        // Обложка плавно увеличивается до полноэкранного кадра; обратно — так же.
         Box(
-            modifier = if (showStills) {
-                Modifier.fillMaxSize().background(Color.Black)
-            } else {
-                Modifier
-                    .fillMaxWidth(0.70f)
-                    .aspectRatio(2f / 3f)
-                    .align(Alignment.TopCenter)
-                    .offset(y = 80.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(Color.Black)
-            }
+            modifier = Modifier
+                .width(mediaWidth)
+                .height(mediaHeight)
+                .align(Alignment.TopCenter)
+                .offset(y = mediaTop)
+                .clip(RoundedCornerShape(mediaCorner))
+                .background(Color.Black)
         ) {
             // Слой 0: постер с медленным зумом — ВСЕГДА снизу. Пока кадры/видео не готовы,
             // пользователь видит живую картинку вместо серого/чёрного экрана.
