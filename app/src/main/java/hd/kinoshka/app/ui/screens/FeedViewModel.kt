@@ -35,6 +35,7 @@ import hd.kinoshka.app.data.repo.AnimeRepository
 import hd.kinoshka.app.data.repo.FilmsRepository
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.DdbbStreamResolver
+import hd.kinoshka.app.data.source.HentaiStreamResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1228,7 +1229,17 @@ class FeedViewModel(
     }
 
     private suspend fun resolveInlineStream(item: FeedItem): FeedInlineStream? = withContext(Dispatchers.IO) {
-        if (item.isAdultContent) return@withContext null
+        if (item.isAdultContent) {
+            val stream = runCatching {
+                HentaiStreamResolver.resolve(item.originalTitle, item.title)
+            }.getOrNull() ?: return@withContext null
+            val episode = stream.episodes.firstOrNull()
+            return@withContext FeedInlineStream(
+                url = episode?.url ?: stream.url,
+                headers = stream.headers,
+                title = item.title
+            )
+        }
         if (item.isAnime) {
             val shikimoriId = item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
             if (shikimoriId <= 0) return@withContext null
@@ -1254,7 +1265,14 @@ class FeedViewModel(
         } else {
             val stream = runCatching { DdbbStreamResolver.resolveMovieStream(item.kinopoiskId) }.getOrNull()
                 ?: return@withContext null
-            FeedInlineStream(stream.url, stream.headers, item.title)
+            val episode = stream.episodeTracks
+                .filter { it.playerUrl.isNotBlank() }
+                .minWithOrNull(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+            FeedInlineStream(
+                url = episode?.playerUrl ?: stream.url,
+                headers = stream.headers,
+                title = item.title
+            )
         }
     }
 

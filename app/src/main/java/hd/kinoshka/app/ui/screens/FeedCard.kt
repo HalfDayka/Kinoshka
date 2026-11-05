@@ -47,6 +47,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,7 +79,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import hd.kinoshka.app.data.feed.FeedClipState
@@ -163,31 +166,48 @@ internal fun FeedCard(
     val showRutube = isActive && rutubeReady && !manualStill && inlineStream == null
     val showYouTube = isActive && youtubeKey != null && !manualStill && inlineStream == null
     val showStills = stills.isNotEmpty() && !showRutube && !showYouTube && inlineStream == null
-    val showFullMedia = showStills || inlineStream != null
+    val hasInline = inlineStream != null
     val backgroundPoster = extras?.fullPosterUrl ?: item.posterUrl
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
     val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
     val compactWidth = screenWidthDp * 0.70f
     val mediaWidth by animateDpAsState(
-        targetValue = if (showFullMedia) screenWidthDp else compactWidth,
+        targetValue = if (showStills || hasInline) screenWidthDp else compactWidth,
         animationSpec = tween(320),
         label = "feed_media_width"
     )
     val mediaHeight by animateDpAsState(
-        targetValue = if (showFullMedia) screenHeightDp else compactWidth * 1.5f,
+        targetValue = when {
+            showStills -> screenHeightDp
+            hasInline -> screenWidthDp * 9f / 16f
+            else -> compactWidth * 1.5f
+        },
         animationSpec = tween(320),
         label = "feed_media_height"
     )
     val mediaTop by animateDpAsState(
-        targetValue = if (showFullMedia) 0.dp else 80.dp,
+        targetValue = if (showStills) 0.dp else 80.dp,
         animationSpec = tween(320),
         label = "feed_media_top"
     )
     val mediaCorner by animateDpAsState(
-        targetValue = if (showFullMedia) 0.dp else 24.dp,
+        targetValue = if (showStills) 0.dp else 24.dp,
         animationSpec = tween(320),
         label = "feed_media_corner"
     )
+
+    var inlinePlayer by remember(inlineStream?.url) { mutableStateOf<ExoPlayer?>(null) }
+    var inlinePosition by remember(inlineStream?.url) { mutableLongStateOf(0L) }
+    var inlineDuration by remember(inlineStream?.url) { mutableLongStateOf(0L) }
+    LaunchedEffect(inlinePlayer, isActive) {
+        while (isActive && inlinePlayer != null) {
+            awaitFrames(500L)
+            inlinePlayer?.let { player ->
+                inlinePosition = player.currentPosition.coerceAtLeast(0L)
+                inlineDuration = player.duration.coerceAtLeast(0L)
+            }
+        }
+    }
 
     // clipToBounds: Ken Burns-зум и блюр кадра рисуются за края страницы —
     // без клипа соседние тайтлы в пейджере налазят друг на друга.
@@ -216,9 +236,44 @@ internal fun FeedCard(
                 key(inlineStream.url) {
                     RutubeHlsPlayer(
                         url = inlineStream.url,
+                        headers = inlineStream.headers,
                         soundOn = soundOn,
-                        active = inlineActive
+                        active = inlineActive,
+                        onPlayerChanged = { inlinePlayer = it }
                     )
+                    // Тап — пауза/воспроизведение, удержание — 2x, нижний слайдер — перемотка.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(inlineStream.url) {
+                                detectTapGestures(
+                                    onPress = {
+                                        tryAwaitRelease()
+                                        inlinePlayer?.setPlaybackSpeed(1f)
+                                    },
+                                    onLongPress = {
+                                        inlinePlayer?.setPlaybackSpeed(2f)
+                                    },
+                                    onTap = {
+                                        val player = inlinePlayer ?: return@detectTapGestures
+                                        if (player.isPlaying) player.pause() else player.play()
+                                    }
+                                )
+                            }
+                    )
+                    if (inlineDuration > 0L) {
+                        Slider(
+                            value = (inlinePosition.toFloat() / inlineDuration.toFloat())
+                                .coerceIn(0f, 1f),
+                            onValueChange = { fraction ->
+                                inlinePlayer?.seekTo((fraction * inlineDuration).toLong())
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
 
@@ -519,23 +574,35 @@ private fun StillDots(count: Int, current: Int, modifier: Modifier = Modifier) {
 
 /** Нативный плеер Rutube HLS: зациклен, звук управляется кнопкой панели. */
 @Composable
-private fun RutubeHlsPlayer(url: String, soundOn: Boolean, active: Boolean) {
+private fun RutubeHlsPlayer(
+    url: String,
+    headers: Map<String, String> = emptyMap(),
+    soundOn: Boolean,
+    active: Boolean,
+    onPlayerChanged: (ExoPlayer?) -> Unit = {}
+) {
     val context = LocalContext.current
-    // Плеер живёт только у активной карточки: при потере активности release() сразу,
-    // а не когда страницу выкинет pager-кэш. Иначе спам навигацией держал N плееров
-    // с HLS-буферами поверх кроссфейда NavHost — чёрный экран на слабых GPU.
     var player by remember(url) { mutableStateOf<ExoPlayer?>(null) }
     DisposableEffect(url, active) {
         if (active) {
             player = ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(url))
+                val dataSource = DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(headers)
+                setMediaSource(
+                    DefaultMediaSourceFactory(dataSource).createMediaSource(MediaItem.fromUri(url))
+                )
                 repeatMode = Player.REPEAT_MODE_ONE
                 volume = 0f
                 playWhenReady = true
                 prepare()
             }
+            onPlayerChanged(player)
         }
-        onDispose { player?.release(); player = null }
+        onDispose {
+            onPlayerChanged(null)
+            player?.release()
+            player = null
+        }
     }
     LaunchedEffect(soundOn) { player?.volume = if (soundOn) 1f else 0f }
 
@@ -543,7 +610,7 @@ private fun RutubeHlsPlayer(url: String, soundOn: Boolean, active: Boolean) {
         factory = { ctx ->
             PlayerView(ctx).apply {
                 useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 setShutterBackgroundColor(android.graphics.Color.BLACK)
             }
         },

@@ -5583,6 +5583,7 @@ private fun HentaiSourceScreen(
         custom: hd.kinoshka.app.data.source.CustomSource
     ) -> Unit = { _, _, _, _ -> }
 ) {
+    var showSources by remember { mutableStateOf(false) }
     KinoFullscreenDialog(onDismissRequest = onBack) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -5694,6 +5695,20 @@ private fun HentaiSourceScreen(
                             }
                         }
                     }
+                    if (canonical != null) {
+                        item(key = "sources_toggle") {
+                            TextButton(
+                                onClick = { showSources = !showSources },
+                                modifier = Modifier.padding(start = 8.dp)
+                            ) {
+                                Text(
+                                    if (showSources) "Скрыть источники и озвучки"
+                                    else "Источники и озвучки"
+                                )
+                            }
+                        }
+                    }
+                    if (canonical == null || showSources) {
                     grouped.forEach { (language, providers) ->
                         item(key = "lang_header_$language") {
                             Text(
@@ -5849,10 +5864,11 @@ private fun HentaiSourceScreen(
                     }
                     // Свои 18+ источники — отдельной группой после языковых: та же карточка
                     // (бейдж-буква вместо иконки провайдера), свои ретрай/плей/скачивание.
+                    }
                     val shownCustoms = customSources.values
                         .filter { it.id in customStates }
                         .sortedBy { it.name.lowercase() }
-                    if (shownCustoms.isNotEmpty()) {
+                    if (shownCustoms.isNotEmpty() && (showSources || canonical == null)) {
                         item(key = "lang_header_custom") {
                             Text(
                                 text = "🧩 Свои",
