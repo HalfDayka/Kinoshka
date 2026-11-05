@@ -89,8 +89,8 @@ class KinoApplication : Application(), ImageLoaderFactory {
         hd.kinoshka.app.data.source.JsPluginStore.init(filesDir)
         // Кэш витрины каталога плагинов — там же.
         hd.kinoshka.app.data.source.PluginCatalog.init(filesDir)
-        // Каталог hanime (теги/трейлер/кадры 18+) прогревается фоном со старта.
-        hd.kinoshka.app.data.source.HentaiStreamResolver.warmCatalogAsync()
+        // Каталог hanime (теги/трейлер/кадры 18+) больше не греется на старте:
+        // он нужен только разделу «Хентай» и грузится при его открытии.
 
         // Офлайн-библиотека: подхват персистентного списка скачанных серий.
         hd.kinoshka.app.data.download.EpisodeDownloadManager.init(this)

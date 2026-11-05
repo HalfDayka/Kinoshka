@@ -836,6 +836,8 @@ private fun TasteInsightsDialog(
                         "Изучаем библиотеку: ${study.processed}/${study.total}"
                     } else if (study.failed) {
                         "Не удалось изучить библиотеку — попробуйте обновить вкусы."
+                    } else if (!study.done && study.total > study.processed && study.lastFinishedAt > 0L) {
+                        "Продолжаем изучение: ${study.processed}/${study.total}"
                     } else if (study.learnedTitles > 0) {
                         "Библиотека изучена: ${study.learnedTitles} тайтлов"
                     } else if (study.lastFinishedAt > 0L) {

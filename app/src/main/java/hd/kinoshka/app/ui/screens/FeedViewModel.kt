@@ -16,6 +16,7 @@ import hd.kinoshka.app.data.feed.FeedCacheStore
 import hd.kinoshka.app.data.feed.FeedChip
 import hd.kinoshka.app.data.feed.FeedClipState
 import hd.kinoshka.app.data.feed.FeedDiagnostics
+import hd.kinoshka.app.data.feed.FeedFeatureCache
 import hd.kinoshka.app.data.feed.FeedItem
 import hd.kinoshka.app.data.feed.FeedItemExtras
 import hd.kinoshka.app.data.feed.TasteFeatures
@@ -118,6 +119,7 @@ class FeedViewModel(
         .associateWith { TasteVectorStore(appContext, it.name) }
     private val repository = FeedRepository(
         films, anime, userState, interests,
+        FeedFeatureCache(appContext),
         tasteOf = { chip -> tastes[chip] ?: tastes.getValue(FeedChip.FILMS) }
     )
 
@@ -253,6 +255,15 @@ class FeedViewModel(
         }
     }
 
+    private fun matchesLibraryTitle(item: FeedItem, excludedTitles: Set<String>): Boolean {
+        fun key(raw: String?): String =
+            raw.orEmpty().lowercase().replace(Regex("[^a-zа-яё0-9]+"), "")
+        val title = key(item.title)
+        val original = key(item.originalTitle)
+        return (title.length >= 3 && title in excludedTitles) ||
+            (original.length >= 3 && original in excludedTitles)
+    }
+
     /**
      * Возврат на ленту (из карточки/плеера): убираем из текущего списка то, что уже
      * попало в библиотеку, и подхватываем сохранённые голоса. Кэш раздела инвалидируется.
@@ -261,12 +272,15 @@ class FeedViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             seedIdsCache = null
             val excluded = repository.libraryExcludedIds()
+            val excludedTitles = repository.libraryExcludedTitles()
             val reactions = runCatching { interests.reactions() }.getOrDefault(uiState.reactions)
-            if (excluded.isEmpty() && reactions == uiState.reactions) return@launch
+            if (excluded.isEmpty() && excludedTitles.isEmpty() && reactions == uiState.reactions) return@launch
             var removedAny = false
             mutateState { st ->
                 val currentId = st.items.getOrNull(st.currentPageIndex)?.kinopoiskId
-                val kept = st.items.filterNot { it.kinopoiskId in excluded }
+                val kept = st.items.filterNot { item ->
+                    item.kinopoiskId in excluded || matchesLibraryTitle(item, excludedTitles)
+                }
                 val removed = st.items.size - kept.size
                 if (removed == 0 && reactions == st.reactions) return@mutateState st
                 removedAny = removed > 0
@@ -331,12 +345,14 @@ class FeedViewModel(
                 }
             }
             val learnedOk = result.getOrDefault(false)
+            val snapshot = uiState.libraryStudy
+            val complete = learnedOk && (snapshot.total == 0 || snapshot.processed >= snapshot.total)
             val failed = result.isFailure || !learnedOk
             mutateState { st ->
                 st.copy(
                     libraryStudy = st.libraryStudy.copy(
                         running = false,
-                        done = !failed,
+                        done = !failed && complete,
                         failed = failed,
                         learnedTitles = if (failed) st.libraryStudy.learnedTitles else st.libraryStudy.processed,
                         lastFinishedAt = System.currentTimeMillis()
@@ -350,6 +366,14 @@ class FeedViewModel(
                 FeedDiagnostics.record(
                     "библиотека изучена: ${uiState.libraryStudy.processed}/${uiState.libraryStudy.total}"
                 )
+                // Вся библиотека может не влезть в один 20-секундный проход.
+                // Продолжаем фоном, не заставляя пользователя снова открывать ленту.
+                if (!complete) {
+                    viewModelScope.launch {
+                        kotlinx.coroutines.delay(1_500L)
+                        launchLibraryStudy(force = false)
+                    }
+                }
             }
         }
     }
@@ -724,7 +748,10 @@ class FeedViewModel(
         if (snapshot.items.isEmpty()) return false
         // Кэш мог пережить просмотр тайтла: не показываем то, что уже в библиотеке.
         val excluded = runCatching { repository.libraryExcludedIds() }.getOrDefault(emptySet())
-        val fresh = snapshot.items.filterNot { it.kinopoiskId in excluded }
+        val excludedTitles = runCatching { repository.libraryExcludedTitles() }.getOrDefault(emptySet())
+        val fresh = snapshot.items.filterNot { item ->
+            item.kinopoiskId in excluded || matchesLibraryTitle(item, excludedTitles)
+        }
         if (fresh.size < 4) {
             cache.clear(chip)
             return false
@@ -1001,9 +1028,9 @@ class FeedViewModel(
      */
     private fun prefetchNeighbors(items: List<FeedItem>, index: Int) {
         val near = listOfNotNull(items.getOrNull(index - 1), items.getOrNull(index + 1))
-        val far = listOfNotNull(items.getOrNull(index - 2), items.getOrNull(index + 2))
-        // Постеры соседей греем сразу; ошибка загрузки = карточка без картинки не дойдёт до пользователя.
-        (near + far).forEach { neighbor ->
+        // Прогреваем только ближайшие постеры: ±2 давали лишние декоды и лишние
+        // потоки Coil на быстром свайпе, особенно на старте.
+        near.forEach { neighbor ->
             preloadImages(listOf(neighbor.posterUrl), neighbor.kinopoiskId)
         }
         near.forEach { neighbor ->
@@ -1414,6 +1441,31 @@ class FeedViewModel(
             currentPageIndex = uiState.currentPageIndex.coerceAtLeast(0)
         )
         viewModelScope.launch(Dispatchers.IO) {
+            if (reason == "не интересно") {
+                // «Не интересно» — мягкий отрицательный голос, а не просто скрытие.
+                val chip = repository.sectionOf(item)
+                val ctx = runCatching { repository.tasteContextFor(item.kinopoiskId) }.getOrNull()
+                val genres = item.genres.ifEmpty { ctx?.genres.orEmpty() }
+                val countries = ctx?.countries.orEmpty()
+                val decade = ctx?.year?.let(interests::decadeOf)
+                interests.applyVoteDelta(genres, countries, decade, InterestProfileStore.DISLIKE_DELTA * 0.5)
+                val taste = tastes[chip] ?: tastes.getValue(FeedChip.FILMS)
+                taste.applyVote(
+                    itemId = item.kinopoiskId,
+                    features = TasteFeatures(
+                        dims = buildSet {
+                            genres.forEach { add("g:${normalizeGenre(it)}") }
+                            item.tags.forEach { add("h:${it.trim().lowercase()}") }
+                            countries.forEach { add("c:$it") }
+                            decade?.let { add("d:$it") }
+                            add(if (item.isAnime) "t:ANIME" else if (item.contentType == "MOVIE") "t:MOVIE" else "t:SERIES")
+                        },
+                        franchiseKey = franchiseKeyOf(item.title),
+                        ratingPrior = item.rating?.let { ((it - 6.5) / 5.0).coerceIn(-0.4, 0.4) } ?: 0.0
+                    ),
+                    liked = false
+                )
+            }
             cache.clear(uiState.selectedChip)
             FeedDiagnostics.record("скрыто ($reason): «${item.title}»")
         }

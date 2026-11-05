@@ -41,6 +41,7 @@ class FeedRepository(
     private val anime: AnimeRepository,
     private val userState: UserStateStore,
     private val interests: InterestProfileStore,
+    private val featureCache: FeedFeatureCache,
     /** Вектор вкуса своего раздела у каждого чипса — аниме-вкусы не путаются с фильмами. */
     private val tasteOf: (FeedChip) -> TasteVectorStore
 ) {
@@ -75,9 +76,9 @@ class FeedRepository(
             return@withContext true
         }
 
-        // Учим не «первые 10», а всю библиотеку порциями. Старые сигналы заменяются,
-        // а не прибавляются к ним: иначе веса упирались в MAX_W и переставали что-либо значить.
-        val ids = recentIds.take(ENRICH_MAX_TITLES)
+        // Учим всю библиотеку. Признаки тайтлов кэшируются на диск, поэтому повторные
+        // запуски не ходят в сеть за уже изученными тайтлами.
+        val ids = recentIds.toList()
         val profileById = profiles.associateBy { it.kinopoiskId }
         val learned = learnTastes(ids, profileById, onProgress)
         if (learned.isEmpty()) {
@@ -97,11 +98,16 @@ class FeedRepository(
             }
         }
         // Разделы без новых сигналов не должны жить со старым библиотечным prior.
-        FeedChip.entries.filter { it != FeedChip.ALL && it !in learned.bySection }.forEach { chip ->
-            tasteOf(chip).applyLibrarySignals(emptyMap(), emptyMap(), emptyMap())
+        // При частичном проходе остальные разделы ещё не обработаны — их prior не трогаем.
+        if (learned.complete) {
+            FeedChip.entries.filter { it != FeedChip.ALL && it !in learned.bySection }.forEach { chip ->
+                tasteOf(chip).applyLibrarySignals(emptyMap(), emptyMap(), emptyMap())
+            }
+            interests.setEnrichedAt(now)
+            interests.setEnrichVersion(ENRICH_VERSION)
+        } else {
+            Log.i(TAG, "library study paused: ${learned.processed}/${learned.total}, continue next run")
         }
-        interests.setEnrichedAt(now)
-        interests.setEnrichVersion(ENRICH_VERSION)
         Log.i(
             TAG,
             "interests enriched: ${learned.genres.size}g/${learned.countries.size}c/" +
@@ -115,7 +121,10 @@ class FeedRepository(
         val genres: Map<String, Double> = emptyMap(),
         val countries: Map<String, Double> = emptyMap(),
         val decades: Map<String, Double> = emptyMap(),
-        val bySection: Map<FeedChip, TasteSignals> = emptyMap()
+        val bySection: Map<FeedChip, TasteSignals> = emptyMap(),
+        val processed: Int = 0,
+        val total: Int = 0,
+        val complete: Boolean = true
     ) {
         fun isEmpty(): Boolean = genres.isEmpty() && countries.isEmpty() && decades.isEmpty()
     }
@@ -133,8 +142,14 @@ class FeedRepository(
         val bySection = HashMap<FeedChip, MutableSectionSignals>()
         var processed = 0
         val total = ids.size
+        val startedAt = System.currentTimeMillis()
+        var timedOut = false
         onProgress(0, total)
         ids.chunked(ENRICH_CONCURRENCY).forEach { chunk ->
+            if (System.currentTimeMillis() - startedAt > ENRICH_TIME_BUDGET_MS) {
+                timedOut = true
+                return@forEach
+            }
             chunk.map { id ->
                 launch(Dispatchers.IO) {
                     val profile = profiles[id]
@@ -171,7 +186,10 @@ class FeedRepository(
             genres = genres,
             countries = countries,
             decades = decades,
-            bySection = bySection.mapValues { (_, s) -> TasteSignals(s.genres, s.countries, s.decades) }
+            bySection = bySection.mapValues { (_, s) -> TasteSignals(s.genres, s.countries, s.decades) },
+            processed = processed,
+            total = total,
+            complete = !timedOut && processed >= total
         )
     }
 
@@ -217,26 +235,43 @@ class FeedRepository(
         val type: String? = null
     )
 
-    suspend fun tasteContextFor(id: Int): TasteContext = runCatching {
-        if (isAnimeId(id)) {
-            val d = anime.details(id - hd.kinoshka.app.data.model.ANIME_ID_OFFSET)
-            TasteContext(
-                genres = d.genres.orEmpty().mapNotNull {
-                    it.russian?.trim()?.takeIf { name -> name.isNotBlank() } ?: it.name.trim()
-                },
-                countries = listOf("япония"),
-                year = d.airedOn?.take(4)?.toIntOrNull()
-            )
-        } else {
-            val d = films.details(id)
-            TasteContext(
-                genres = d.genres.orEmpty().mapNotNull { it.genre?.trim()?.lowercase() },
-                countries = d.countries.orEmpty().mapNotNull { it.country?.trim()?.lowercase() },
-                year = d.year,
-                type = d.type
-            )
+    suspend fun tasteContextFor(id: Int): TasteContext {
+        featureCache.get(id)?.let { cached ->
+            return TasteContext(cached.genres, cached.countries, cached.year, cached.type)
         }
-    }.getOrDefault(TasteContext(emptyList(), emptyList(), null))
+        return runCatching {
+            if (isAnimeId(id)) {
+                val d = anime.details(id - hd.kinoshka.app.data.model.ANIME_ID_OFFSET)
+                TasteContext(
+                    genres = d.genres.orEmpty().mapNotNull {
+                        it.russian?.trim()?.takeIf { name -> name.isNotBlank() } ?: it.name.trim()
+                    },
+                    countries = listOf("япония"),
+                    year = d.airedOn?.take(4)?.toIntOrNull()
+                )
+            } else {
+                val d = films.details(id)
+                TasteContext(
+                    genres = d.genres.orEmpty().mapNotNull { it.genre?.trim()?.lowercase() },
+                    countries = d.countries.orEmpty().mapNotNull { it.country?.trim()?.lowercase() },
+                    year = d.year,
+                    type = d.type
+                )
+            }
+        }.getOrDefault(TasteContext(emptyList(), emptyList(), null)).also { ctx ->
+            if (ctx.genres.isNotEmpty() || ctx.countries.isNotEmpty() || ctx.year != null) {
+                featureCache.put(
+                    id,
+                    FeedFeatureCache.Entry(
+                        genres = ctx.genres,
+                        countries = ctx.countries,
+                        year = ctx.year,
+                        type = ctx.type
+                    )
+                )
+            }
+        }
+    }
 
     /** Публичный доступ для обратной связи лайков: жанры конкретного тайтла. */
     suspend fun genresFor(id: Int): List<String> = withContext(Dispatchers.IO) { tasteContextFor(id).genres }
@@ -275,12 +310,19 @@ class FeedRepository(
             if (pageIndex <= SEED_PAGES && seedIds.isNotEmpty()) {
                 val existing = items.map { it.kinopoiskId }.toSet()
                 val excluded = excludedIds()
+                val excludedTitles = libraryExcludedTitles()
                 val seeds = runCatching {
                     kotlinx.coroutines.withTimeoutOrNull(1_500L) { seedItems(seedIds) }
                 }.getOrNull().orEmpty()
                     .asSequence()
                     .filter { it.isShowable(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)) }
                     .filter { it.kinopoiskId !in excluded && it.kinopoiskId !in existing }
+                    .filterNot { seed ->
+                        val key = titleKey(seed.title)
+                        val originalKey = titleKey(seed.originalTitle)
+                        (key.length >= 3 && key in excludedTitles) ||
+                            (originalKey.length >= 3 && originalKey in excludedTitles)
+                    }
                     // Сид обязан принадлежать текущему разделу: иначе в «Сериалы»
                     // приезжал фильм, а в «Фильмы» — сериал.
                     .filter { sectionOf(it) == chip }
@@ -320,12 +362,19 @@ class FeedRepository(
                 } else 0
                 if (seedBudget > 0) {
                     val excluded = excludedIds()
+                    val excludedTitles = libraryExcludedTitles()
                     val seeds = runCatching {
-                    kotlinx.coroutines.withTimeoutOrNull(1_500L) { seedItems(seedIds) }
-                }.getOrNull().orEmpty()
+                        kotlinx.coroutines.withTimeoutOrNull(1_500L) { seedItems(seedIds) }
+                    }.getOrNull().orEmpty()
                         .asSequence()
                         .filter { it.isShowable(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)) }
                         .filter { it.kinopoiskId !in excluded }
+                        .filterNot { seed ->
+                            val key = titleKey(seed.title)
+                            val originalKey = titleKey(seed.originalTitle)
+                            (key.length >= 3 && key in excludedTitles) ||
+                                (originalKey.length >= 3 && originalKey in excludedTitles)
+                        }
                         .take(seedBudget)
                         .toList()
                     reserved += seeds.mapNotNull { franchiseKeyOf(it.title) }
@@ -382,11 +431,18 @@ class FeedRepository(
     /** Общие отсечения партии: битые id, история/виденное, без постера/анонсы, нелюбимые страны. */
     private suspend fun filterCandidates(raw: List<FeedItem>): List<FeedItem> {
         val excluded = excludedIds()
+        val excludedTitles = libraryExcludedTitles()
         val hideRussian = runCatching { userState.getUserPreferences().hideRussianContent }.getOrDefault(false)
         val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
         val dislikedCountries = runCatching { dislikedCountryNames() }.getOrDefault(emptySet())
         return raw
             .filter { it.kinopoiskId > 0 && it.kinopoiskId !in excluded }
+            .filterNot { item ->
+                val key = titleKey(item.title)
+                val originalKey = titleKey(item.originalTitle)
+                (key.length >= 3 && key in excludedTitles) ||
+                    (originalKey.length >= 3 && originalKey in excludedTitles)
+            }
             .filter { it.isShowable(currentYear) } // без постера/инфо и невышедшие — мимо
             .distinctBy { it.kinopoiskId }
             // Страна, которую стабильно листаешь мимо (вес < порога), больше не приходит.
@@ -934,21 +990,35 @@ class FeedRepository(
                         async(Dispatchers.IO) {
                             if (!item.isAnime || item.genres.isNotEmpty()) return@async item
                             val shikimoriId = item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
-                            val details = runCatching { anime.details(shikimoriId) }.getOrNull()
-                            val genres = details?.genres.orEmpty()
+                            val cached = featureCache.get(item.kinopoiskId)
+                            val details = if (cached == null) {
+                                runCatching { anime.details(shikimoriId) }.getOrNull()
+                            } else null
+                            val genres = cached?.genres ?: details?.genres.orEmpty()
                                 .mapNotNull {
                                     it.russian?.trim()?.takeIf { name -> name.isNotBlank() } ?: it.name.trim()
                                 }
                                 .filter { it.isNotBlank() }
                                 .distinct()
+                            val contentType = cached?.type ?: when (details?.kind?.lowercase()) {
+                                "movie" -> "MOVIE"
+                                "tv" -> "TV_SERIES"
+                                else -> details?.kind?.uppercase()
+                            }
+                            if (cached == null && (genres.isNotEmpty() || contentType != null)) {
+                                featureCache.put(
+                                    item.kinopoiskId,
+                                    FeedFeatureCache.Entry(
+                                        genres = genres,
+                                        year = item.year,
+                                        type = contentType
+                                    )
+                                )
+                            }
                             item.copy(
                                 genres = genres,
                                 isAdultContent = item.isAdultContent || genres.hasHentaiGenre(),
-                                contentType = item.contentType ?: when (details?.kind?.lowercase()) {
-                                    "movie" -> "MOVIE"
-                                    "tv" -> "TV_SERIES"
-                                    else -> details?.kind?.uppercase()
-                                }
+                                contentType = item.contentType ?: contentType
                             )
                         }
                     }.awaitAll()
@@ -1078,10 +1148,28 @@ class FeedRepository(
 
     /** Исключения, которые не зависят от показов во фиде: библиотека, скрытые, дизлайки. */
     suspend fun libraryExcludedIds(): Set<Int> = runCatching {
-        userState.getHistory().map { it.kinopoiskId }.toSet() +
-            userState.getProfiles().map { it.kinopoiskId }.toSet() +
-            interests.hiddenIds() +
-            interests.dislikedIds()
+        val historyIds = runCatching { userState.getHistory().map { it.kinopoiskId } }
+            .getOrDefault(emptyList())
+            .toSet()
+        val profileIds = runCatching { userState.getProfiles().map { it.kinopoiskId } }
+            .getOrDefault(emptyList())
+            .toSet()
+        historyIds + profileIds + interests.hiddenIds() + interests.dislikedIds()
+    }.getOrDefault(emptySet())
+
+    /** Нормализованный ключ названия: ловит просмотренное даже при другом id источника. */
+    private fun titleKey(raw: String?): String =
+        raw.orEmpty().lowercase().replace(Regex("[^a-zа-яё0-9]+"), "")
+
+    /** Названия тайтлов из библиотеки/истории — страховка от разных id одного тайтла. */
+    suspend fun libraryExcludedTitles(): Set<String> = runCatching {
+        val history = runCatching { userState.getHistory().map { it.title } }
+            .getOrDefault(emptyList())
+        val profiles = runCatching { userState.getProfiles().map { it.title } }
+            .getOrDefault(emptyList())
+        (history + profiles).mapNotNull { raw ->
+            titleKey(raw).takeIf { it.length >= 3 }
+        }.toSet()
     }.getOrDefault(emptySet())
 
     suspend fun excludedIdsSnapshot(): Set<Int> = excludedIds()
@@ -1201,17 +1289,17 @@ class FeedRepository(
     companion object {
         private const val TAG = "FeedRepository"
         private const val ENRICH_TTL_MS = 6L * 60L * 60L * 1000L
-        private const val ENRICH_VERSION = 2
-        private const val ENRICH_MAX_TITLES = 120
-        private const val ENRICH_CONCURRENCY = 4
+        private const val ENRICH_VERSION = 3
+        private const val ENRICH_CONCURRENCY = 2
+        private const val ENRICH_TIME_BUDGET_MS = 20_000L
         private const val HISTORY_BASE_WEIGHT = 0.5
         private const val SEEDED_COUNT = 6
         private const val SEED_PAGES = 2
-        private const val SEED_MAX_SOURCES = 4
+        private const val SEED_MAX_SOURCES = 2
         private const val TOP_GENRES = 4
         private const val SHIKI_MIN_SCORE = 7
         /** Сколько аниме-кандидатов параллельно добирают жанры из details. */
-        private const val ANIME_CLASSIFY_CONCURRENCY = 8
+        private const val ANIME_CLASSIFY_CONCURRENCY = 4
         /** Сколько верхних аниме-кандидатов обогащаем до ранжирования. */
         private const val ANIME_RANK_BATCH = 8
         /** Потолки добора жанровых срезов: мультики и хентай по тегу. */
