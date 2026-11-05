@@ -56,6 +56,10 @@ class FeedFeatureCache(context: Context) {
         }
     }
 
+    fun clear() {
+        prefs.edit().clear().apply()
+    }
+
     private fun JSONArray?.stringList(): List<String> {
         if (this == null) return emptyList()
         return (0 until length()).mapNotNull { i ->

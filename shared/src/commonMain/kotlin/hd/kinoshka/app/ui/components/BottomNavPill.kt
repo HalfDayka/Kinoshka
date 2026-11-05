@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,7 +53,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import hd.kinoshka.app.ui.platform.rememberReduceMotion
-import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -154,7 +154,7 @@ fun BottomNavPill(
     LaunchedEffect(selectedIndex) {
         if (!calm && count > 0) {
             stretchPulse = 1f
-            delay(140)
+            awaitFrames(140L)
             stretchPulse = 0f
         } else {
             stretchPulse = 0f
@@ -446,7 +446,20 @@ fun ScrollIntensityEffect(
                 (prevPos.first.toLong() * 100000L + prevPos.second)
         )
         onIntensity((dPos.toFloat() / dtMs * 1000f / fullStrengthPxPerSec).coerceIn(0f, 1f))
-        delay(idleTimeoutMs)
+        awaitFrames(idleTimeoutMs)
         onIntensity(0f)
+    }
+}
+
+/**
+ * Ожидание в кадрах вместо kotlinx.coroutines.delay: не поднимает DefaultExecutor
+ * и не создаёт дополнительный поток, когда UI-поток уже перегружен.
+ */
+private suspend fun awaitFrames(millis: Long) {
+    val start = withFrameNanos { it }
+    var now = start
+    val target = millis.coerceAtLeast(1L) * 1_000_000L
+    while (now - start < target) {
+        withFrameNanos { now = it }
     }
 }

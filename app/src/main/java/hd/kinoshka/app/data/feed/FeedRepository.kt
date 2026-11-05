@@ -46,6 +46,11 @@ class FeedRepository(
     private val tasteOf: (FeedChip) -> TasteVectorStore
 ) {
 
+    /** Ручное «Обновить вкусы»: заставляем перечитать признаки всей библиотеки. */
+    fun invalidateFeatureCache() {
+        featureCache.clear()
+    }
+
     // ============================ интересы ============================
 
     /**

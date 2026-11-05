@@ -64,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -342,6 +343,25 @@ private fun FeedPagerContent(
 ) {
     val items = state.items
     val pagerState = rememberPagerState(pageCount = { items.size })
+    // Лента только вперёд: уже просмотренные карточки сверху не листаем.
+    // maxVisitedPage защищает от возврата на предыдущий экран; восстановленная
+    // позиция сразу считается достигнутой.
+    var maxVisitedPage by remember {
+        mutableIntStateOf(state.currentPageIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
+    }
+    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress, items.size) {
+        if (pagerState.isScrollInProgress || items.isEmpty()) return@LaunchedEffect
+        val current = pagerState.currentPage.coerceIn(0, items.lastIndex)
+        if (current > maxVisitedPage) {
+            maxVisitedPage = current
+        } else if (current < maxVisitedPage) {
+            runCatching { pagerState.scrollToPage(maxVisitedPage.coerceAtMost(items.lastIndex)) }
+        }
+    }
+    LaunchedEffect(state.currentPageIndex, items.size) {
+        if (state.currentPageIndex > maxVisitedPage) maxVisitedPage = state.currentPageIndex
+        maxVisitedPage = maxVisitedPage.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    }
     // Интенсивность свайпа по реальному смещению карточки: жест без движения не в счёт.
     ScrollIntensityEffect(
         positionIndex = pagerState.currentPage,
@@ -375,6 +395,7 @@ private fun FeedPagerContent(
     LaunchedEffect(state.dropCommitToken) {
         if (state.dropCommitToken > 0 && items.isNotEmpty()) {
             val target = state.currentPageIndex.coerceIn(0, items.lastIndex)
+            maxVisitedPage = target
             runCatching { pagerState.scrollToPage(target) }
         }
     }
@@ -891,7 +912,7 @@ private fun TasteInsightsDialog(
         },
         confirmButton = {
             Row {
-                TextButton(onClick = onRefresh, enabled = !study.running) {
+                TextButton(onClick = onRefresh, enabled = true) {
                     Text("Обновить вкусы")
                 }
                 TextButton(onClick = onDismiss) { Text("Понятно") }
@@ -1199,13 +1220,13 @@ private fun GenreRow(title: String, selected: Boolean, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 11.dp)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.bodyMedium,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             modifier = Modifier.weight(1f)
         )
@@ -1214,7 +1235,7 @@ private fun GenreRow(title: String, selected: Boolean, onClick: () -> Unit) {
                 Icons.Filled.Check,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }

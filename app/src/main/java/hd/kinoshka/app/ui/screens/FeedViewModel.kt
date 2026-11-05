@@ -214,6 +214,8 @@ class FeedViewModel(
     private val warmedIds = mutableSetOf<Int>()
     private var loadJob: kotlinx.coroutines.Job? = null
     private var libraryJob: kotlinx.coroutines.Job? = null
+    private var libraryForceQueued = false
+    private var libraryRefreshInProgress = false
     private var openedOnce = false
     private val cacheSaveLock = Mutex()
 
@@ -309,6 +311,7 @@ class FeedViewModel(
     /** Отдельная загрузка изучения библиотеки: прогресс виден, лента не блокируется. */
     private fun launchLibraryStudy(force: Boolean) {
         if (libraryJob?.isActive == true) return
+        if (force) libraryRefreshInProgress = true
         libraryJob = viewModelScope.launch(Dispatchers.IO) {
             // Первая страница ленты имеет приоритет: изучение библиотеки стартует,
             // когда карточки уже показаны (но не ждёт бесконечно при ошибке/онбординге).
@@ -355,6 +358,12 @@ class FeedViewModel(
                 )
             }
             seedIdsCache = null
+            if (libraryForceQueued) {
+                libraryForceQueued = false
+                repository.invalidateFeatureCache()
+                launchLibraryStudy(force = true)
+                return@launch
+            }
             if (failed) {
                 FeedDiagnostics.record("изучение библиотеки не удалось: ${result.exceptionOrNull()?.javaClass?.simpleName}")
             } else {
@@ -368,6 +377,12 @@ class FeedViewModel(
                         kotlinx.coroutines.delay(1_500L)
                         launchLibraryStudy(force = false)
                     }
+                } else if (libraryRefreshInProgress) {
+                    // После ручного обновления вкусов пересобираем ленту,
+                    // чтобы изменения были видны сразу, а не через сутки.
+                    libraryRefreshInProgress = false
+                    cache.clearAll()
+                    restartFeed(uiState.selectedChip)
                 }
             }
         }
@@ -375,6 +390,15 @@ class FeedViewModel(
 
     /** Ручное обновление вкусов из настроек ленты. */
     fun refreshLibraryTastes() {
+        if (libraryJob?.isActive == true) {
+            // Не теряем нажатие: текущий проход закончится и сразу пойдёт принудительный.
+            libraryForceQueued = true
+            uiState = uiState.copy(
+                libraryStudy = uiState.libraryStudy.copy(running = true)
+            )
+            return
+        }
+        repository.invalidateFeatureCache()
         launchLibraryStudy(force = true)
     }
 
@@ -487,7 +511,7 @@ class FeedViewModel(
                 FeedChip.ANIME -> runCatching { repository.animeGenreOptions() }.getOrDefault(emptyList())
                 FeedChip.HENTAI -> runCatching { repository.hentaiTagOptions() }.getOrDefault(emptyList())
                 else -> runCatching { repository.kpGenreOptions() }.getOrDefault(emptyList())
-            }
+            }.sortedBy { it.title.lowercase() }
             if (options.isNotEmpty()) {
                 mutateState { st -> st.copy(genreOptions = options) }
             } else {

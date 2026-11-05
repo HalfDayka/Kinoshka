@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +58,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -134,7 +137,7 @@ internal fun FeedCard(
     // Автокарусель кадров; после ручного листания пауза 12 секунд.
     LaunchedEffect(stills.size, isActive) {
         while (stills.size > 1 && isActive) {
-            kotlinx.coroutines.delay(4_000)
+            awaitFrames(4_000L)
             if (System.currentTimeMillis() >= holdAutoUntil) {
                 stillIndex = (stillIndex + 1) % stills.size
             }
@@ -164,9 +167,20 @@ internal fun FeedCard(
             .clipToBounds()
             .background(Color.Black)
     ) {
-        // Слой 0: постер с медленным зумом — ВСЕГДА снизу. Пока кадры/видео не готовы,
-        // пользователь видит живую картинку вместо серого/чёрного экрана.
-        KenBurnsPoster(posterUrl = sizedModel(backgroundPoster))
+        // Обложка/кадры/видео живут в карточке, а не растягиваются на весь экран:
+        // так постер не теряет качество и не выглядит как размытые обои.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.70f)
+                .aspectRatio(2f / 3f)
+                .align(Alignment.TopCenter)
+                .offset(y = 80.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color.Black)
+        ) {
+            // Слой 0: постер с медленным зумом — ВСЕГДА снизу. Пока кадры/видео не готовы,
+            // пользователь видит живую картинку вместо серого/чёрного экрана.
+            KenBurnsPoster(posterUrl = sizedModel(backgroundPoster))
 
         // Слой 2: карусель кадров — кадр целиком (Fit) поверх размытого дубля той же картинки.
         if (showStills) {
@@ -230,7 +244,7 @@ internal fun FeedCard(
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 200.dp)
+                        .padding(bottom = 16.dp)
                         .clip(RoundedCornerShape(50))
                         .clickable { manualStill = false },
                     color = Color.Black.copy(alpha = 0.65f)
@@ -269,11 +283,12 @@ internal fun FeedCard(
             CircularProgressIndicator(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(bottom = 180.dp, end = 24.dp)
+                    .padding(bottom = 16.dp, end = 16.dp)
                     .size(20.dp),
                 strokeWidth = 2.dp,
                 color = Color.White.copy(alpha = 0.8f)
             )
+        }
         }
 
         // Градиентные скримы для читаемости.
@@ -424,7 +439,7 @@ private fun KenBurnsPoster(posterUrl: Any?) {
     val transition = rememberInfiniteTransition(label = "ken_burns")
     val scale by transition.animateFloat(
         initialValue = 1f,
-        targetValue = 1.14f,
+        targetValue = 1.06f,
         animationSpec = infiniteRepeatable(tween(9000), RepeatMode.Reverse),
         label = "poster_scale"
     )
@@ -677,5 +692,15 @@ private fun FeedActionButton(icon: @Composable (Color) -> Unit, onClick: () -> U
         androidx.compose.material3.IconButton(onClick = onClick, modifier = Modifier.size(52.dp)) {
             icon(Color.White)
         }
+    }
+}
+
+/** Пауза в кадрах вместо delay: не поднимает DefaultExecutor и лишний поток. */
+private suspend fun awaitFrames(millis: Long) {
+    val start = withFrameNanos { it }
+    var now = start
+    val target = millis.coerceAtLeast(1L) * 1_000_000L
+    while (now - start < target) {
+        withFrameNanos { now = it }
     }
 }
