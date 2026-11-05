@@ -326,6 +326,9 @@ fun RecommendationFeedScreen(
     }
 }
 
+/** Сколько карточек назад разрешено вернуться, не открывая всю историю заново. */
+private const val BACK_SCROLL_LIMIT = 2
+
 @Composable
 private fun FeedPagerContent(
     state: FeedUiState,
@@ -354,8 +357,12 @@ private fun FeedPagerContent(
         val current = pagerState.currentPage.coerceIn(0, items.lastIndex)
         if (current > maxVisitedPage) {
             maxVisitedPage = current
-        } else if (current < maxVisitedPage) {
-            runCatching { pagerState.scrollToPage(maxVisitedPage.coerceAtMost(items.lastIndex)) }
+        } else {
+            // Немного назад — можно (2 карточки), всю историю — нельзя.
+            val minAllowed = (maxVisitedPage - BACK_SCROLL_LIMIT).coerceAtLeast(0)
+            if (current < minAllowed) {
+                runCatching { pagerState.scrollToPage(minAllowed.coerceAtMost(items.lastIndex)) }
+            }
         }
     }
     LaunchedEffect(state.currentPageIndex, items.size) {

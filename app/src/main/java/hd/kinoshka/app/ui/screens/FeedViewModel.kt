@@ -498,6 +498,7 @@ class FeedViewModel(
 
     /** Раздел, для которого уже загружен справочник жанров (сброс при смене чипса). */
     private var genresLoadedFor: FeedChip? = null
+    private val genreOptionsByChip = mutableMapOf<FeedChip, List<hd.kinoshka.app.data.feed.GenreOption>>()
 
     /**
      * Sheet жанров раздела: справочник его источника тянется один раз.
@@ -505,16 +506,28 @@ class FeedViewModel(
      */
     fun loadGenreOptionsIfNeeded(chip: FeedChip) {
         if (chip == FeedChip.ALL || genresLoadedFor == chip) return
+        genreOptionsByChip[chip]?.let { cached ->
+            genresLoadedFor = chip
+            uiState = uiState.copy(genreOptions = cached)
+            return
+        }
         genresLoadedFor = chip
         viewModelScope.launch(Dispatchers.IO) {
+            // Диск-кэш показываем сразу, сеть догоняет в фоне.
+            runCatching { cache.loadGenres(chip) }.getOrNull()?.let { cached ->
+                genreOptionsByChip[chip] = cached
+                mutateState { st -> if (st.selectedChip == chip) st.copy(genreOptions = cached) else st }
+            }
             val options = when (chip) {
                 FeedChip.ANIME -> runCatching { repository.animeGenreOptions() }.getOrDefault(emptyList())
                 FeedChip.HENTAI -> runCatching { repository.hentaiTagOptions() }.getOrDefault(emptyList())
                 else -> runCatching { repository.kpGenreOptions() }.getOrDefault(emptyList())
             }.sortedBy { it.title.lowercase() }
             if (options.isNotEmpty()) {
-                mutateState { st -> st.copy(genreOptions = options) }
-            } else {
+                genreOptionsByChip[chip] = options
+                runCatching { cache.saveGenres(chip, options) }
+                mutateState { st -> if (st.selectedChip == chip) st.copy(genreOptions = options) else st }
+            } else if (genreOptionsByChip[chip].isNullOrEmpty()) {
                 genresLoadedFor = null // справочник не приехал — ретрай при следующем входе
             }
         }

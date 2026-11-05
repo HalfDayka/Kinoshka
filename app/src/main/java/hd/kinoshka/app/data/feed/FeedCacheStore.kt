@@ -74,6 +74,35 @@ class FeedCacheStore(context: Context) {
     fun loadPosition(chip: FeedChip): Int? =
         prefs.getInt(positionKey(chip), 0).takeIf { it > 0 }
 
+    /** Справочник жанров раздела: показываем мгновенно при повторном открытии sheet. */
+    fun loadGenres(chip: FeedChip): List<GenreOption>? {
+        val raw = prefs.getString(genreKey(chip), null) ?: return null
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val key = o.optString("k").takeIf { it.isNotBlank() } ?: continue
+                    val title = o.optString("t").takeIf { it.isNotBlank() } ?: continue
+                    add(GenreOption(key, title))
+                }
+            }
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun saveGenres(chip: FeedChip, options: List<GenreOption>) {
+        if (options.isEmpty()) return
+        runCatching {
+            val arr = JSONArray()
+            options.forEach { option ->
+                arr.put(JSONObject().put("k", option.key).put("t", option.title))
+            }
+            prefs.edit().putString(genreKey(chip), arr.toString()).apply()
+        }
+    }
+
+    private fun genreKey(chip: FeedChip) = "feed_genres_${chip.name}"
+
     private fun positionKey(chip: FeedChip) = "feed_position_${chip.name}"
 
     private fun key(chip: FeedChip) = "feed_cache_${chip.name}"

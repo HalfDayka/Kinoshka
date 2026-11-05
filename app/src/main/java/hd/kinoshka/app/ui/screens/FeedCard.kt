@@ -167,16 +167,19 @@ internal fun FeedCard(
             .clipToBounds()
             .background(Color.Black)
     ) {
-        // Обложка/кадры/видео живут в карточке, а не растягиваются на весь экран:
-        // так постер не теряет качество и не выглядит как размытые обои.
+        // Обложка живёт в компактной карточке, а скриншоты — на весь экран.
         Box(
-            modifier = Modifier
-                .fillMaxWidth(0.70f)
-                .aspectRatio(2f / 3f)
-                .align(Alignment.TopCenter)
-                .offset(y = 80.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color.Black)
+            modifier = if (showStills) {
+                Modifier.fillMaxSize().background(Color.Black)
+            } else {
+                Modifier
+                    .fillMaxWidth(0.70f)
+                    .aspectRatio(2f / 3f)
+                    .align(Alignment.TopCenter)
+                    .offset(y = 80.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.Black)
+            }
         ) {
             // Слой 0: постер с медленным зумом — ВСЕГДА снизу. Пока кадры/видео не готовы,
             // пользователь видит живую картинку вместо серого/чёрного экрана.

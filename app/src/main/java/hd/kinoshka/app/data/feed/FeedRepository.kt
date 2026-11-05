@@ -75,6 +75,11 @@ class FeedRepository(
         history.forEach { recentIds.add(it.kinopoiskId) }
         profiles.forEach { recentIds.add(it.kinopoiskId) }
         interests.likedSeedIds().forEach { recentIds.add(it) }
+        runCatching {
+            userState.getShikimoriRatesSnapshot()?.rates.orEmpty()
+                .filter { it.targetType.equals("Anime", ignoreCase = true) }
+                .forEach { recentIds.add(it.targetId + hd.kinoshka.app.data.model.ANIME_ID_OFFSET) }
+        }
         if (recentIds.isEmpty()) {
             interests.setEnrichedAt(now)
             onProgress(0, 0)
@@ -1159,7 +1164,14 @@ class FeedRepository(
         val profileIds = runCatching { userState.getProfiles().map { it.kinopoiskId } }
             .getOrDefault(emptyList())
             .toSet()
-        historyIds + profileIds + interests.hiddenIds() + interests.dislikedIds()
+        // Shikimori-рейты — отдельный источник «Просмотренного» в библиотеке:
+        // они могут ещё не быть adopted в профили, но в ленте повторяться не должны.
+        val rateIds = runCatching {
+            userState.getShikimoriRatesSnapshot()?.rates.orEmpty()
+                .filter { it.targetType.equals("Anime", ignoreCase = true) }
+                .map { it.targetId + hd.kinoshka.app.data.model.ANIME_ID_OFFSET }
+        }.getOrDefault(emptyList()).toSet()
+        historyIds + profileIds + rateIds + interests.hiddenIds() + interests.dislikedIds()
     }.getOrDefault(emptySet())
 
     /** Нормализованный ключ названия: ловит просмотренное даже при другом id источника. */
@@ -1172,7 +1184,14 @@ class FeedRepository(
             .getOrDefault(emptyList())
         val profiles = runCatching { userState.getProfiles().map { it.title } }
             .getOrDefault(emptyList())
-        (history + profiles).mapNotNull { raw ->
+        val rates = runCatching {
+            userState.getShikimoriRatesSnapshot()?.rates.orEmpty()
+                .filter { it.targetType.equals("Anime", ignoreCase = true) }
+                .mapNotNull { rate ->
+                    rate.anime?.let { anime -> anime.russian?.takeIf { it.isNotBlank() } ?: anime.name }
+                }
+        }.getOrDefault(emptyList())
+        (history + profiles + rates).mapNotNull { raw ->
             titleKey(raw).takeIf { it.length >= 3 }
         }.toSet()
     }.getOrDefault(emptySet())
