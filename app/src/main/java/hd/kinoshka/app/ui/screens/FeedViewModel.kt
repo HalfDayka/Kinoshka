@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class LibraryStudyState(
     val running: Boolean = false,
@@ -1206,7 +1207,6 @@ class FeedViewModel(
     /** Лениво резолвит поток для текущей карточки; результат живёт в сессии. */
     fun ensureInlineStream(item: FeedItem) {
         if (!uiState.inlineMode) return
-        if (item.isAdultContent) return
         if (item.kinopoiskId in uiState.inlineStreams || item.kinopoiskId in uiState.inlineLoading) return
         uiState = uiState.copy(inlineLoading = uiState.inlineLoading + item.kinopoiskId)
         launchScreen {
@@ -1231,11 +1231,21 @@ class FeedViewModel(
     private suspend fun resolveInlineStream(item: FeedItem): FeedInlineStream? = withContext(Dispatchers.IO) {
         if (item.isAdultContent) {
             val stream = runCatching {
-                HentaiStreamResolver.resolve(item.originalTitle, item.title)
-            }.getOrNull() ?: return@withContext null
+                withTimeoutOrNull(25_000L) {
+                    HentaiStreamResolver.resolveInline(item.originalTitle, item.title)
+                }
+            }.onFailure {
+                Log.w("FeedViewModel", "inline hentai resolve failed for ${item.title}", it)
+            }.getOrNull()
+            if (stream == null) {
+                Log.i("FeedViewModel", "inline hentai: no stream for ${item.originalTitle} / ${item.title}")
+                return@withContext null
+            }
             val episode = stream.episodes.firstOrNull()
+            val url = episode?.url ?: stream.url
+            Log.i("FeedViewModel", "inline hentai: ${item.title} -> ${url.take(160)}")
             return@withContext FeedInlineStream(
-                url = episode?.url ?: stream.url,
+                url = url,
                 headers = stream.headers,
                 title = item.title
             )

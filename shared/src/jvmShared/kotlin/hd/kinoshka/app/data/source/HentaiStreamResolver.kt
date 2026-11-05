@@ -6,7 +6,12 @@ import hd.kinoshka.app.data.model.FilmImageItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -100,6 +105,10 @@ object HentaiStreamResolver {
 
     /** Потолок на весь шаг извлечения кадров: зависший retriever не должен держать «Кадры». */
     private const val VIDEO_FRAMES_TIMEOUT_MS = 60 * 1000L
+
+    /** Inline-плеер ленты: не ждём зависшие зеркала дольше этого. */
+    private const val INLINE_RESOLVE_TIMEOUT_MS = 20 * 1000L
+    private const val INLINE_SLOW_PROVIDER_DELAY_MS = 2_500L
 
     /** Каталог кэша приложения: кадры из видео и дисковая копия каталога hanime.
      *  Платформенно-нейтральная замена прежнему android.content.Context. */
@@ -249,8 +258,8 @@ object HentaiStreamResolver {
         withContext(Dispatchers.IO) {
             val queries = titleQueries(originalTitle, russianTitle)
             if (queries.isEmpty()) return@withContext null
-            resolveViaAllHentai(queries)?.let { return@withContext it }
             resolveViaHentaiDream(queries)?.let { return@withContext it }
+            resolveViaAllHentai(queries)?.let { return@withContext it }
             resolveViaAniStar(queries)?.let { return@withContext it }
             resolveViaHentaiz(queries)?.let { return@withContext it }
             resolveViaHanime1(queries)?.let { return@withContext it }
@@ -259,6 +268,84 @@ object HentaiStreamResolver {
             KLog.i(TAG, "no hentai stream found for $queries")
             null
         }
+
+    /**
+     * Быстрый резолв для inline-плеера в ленте: провайдеры опрашиваются параллельно,
+     * побеждает первый, отдавший ПРЯМОЙ видеофайл. Embed-страницы (VK/Mail.ru/Sibnet),
+     * которые иногда возвращает smarthard, ExoPlayer не проигрывает — их пропускаем.
+     * Медленные зеркала запускаются с задержкой, чтобы не тормозить успешный ответ.
+     */
+    suspend fun resolveInline(originalTitle: String?, russianTitle: String?): HentaiStream? =
+        withContext(Dispatchers.IO) {
+            val queries = titleQueries(originalTitle, russianTitle)
+            if (queries.isEmpty()) return@withContext null
+            // Уже разрешённый ранее поток (страница тайтла, прошлый показ) — без сети.
+            HentaiProvider.entries.forEach { provider ->
+                backupFor(provider, originalTitle, russianTitle)
+                    ?.takeIf { isDirectVideoUrl(it.url) }
+                    ?.let { return@withContext it }
+            }
+
+            val providers: List<Pair<HentaiProvider, suspend () -> HentaiStream?>> = listOf(
+                HentaiProvider.HENTAIDREAM to {
+                    resolveViaHentaiDream(queries, probeQualities = false)
+                },
+                HentaiProvider.HENTAIZ to { resolveViaHentaiz(queries) },
+                HentaiProvider.SMARTHARD to { resolveViaSmarthard(queries, shikimoriId = 0) },
+                HentaiProvider.ALLHENTAI to {
+                    resolveViaAllHentai(queries, probeQualities = false)
+                },
+                HentaiProvider.ANISTAR to { resolveViaAniStar(queries) },
+                HentaiProvider.HANIME1 to { resolveViaHanime1(queries) },
+                HentaiProvider.OPPAI to { resolveViaOppai(queries) }
+            )
+            val winner = withTimeoutOrNull(INLINE_RESOLVE_TIMEOUT_MS) {
+                channelFlow {
+                    suspend fun probe(provider: HentaiProvider, block: suspend () -> HentaiStream?) {
+                        val stream = runCatching { block() }
+                            .onFailure {
+                                KLog.w(
+                                    TAG,
+                                    "inline ${provider.name} failed: " +
+                                        (it.message ?: it.javaClass.simpleName)
+                                )
+                            }
+                            .getOrNull()
+                        if (stream == null) return
+                        if (isDirectVideoUrl(stream.url)) {
+                            send(provider to stream)
+                        } else {
+                            KLog.i(TAG, "inline ${provider.name}: skip non-direct ${stream.url.take(140)}")
+                        }
+                    }
+                    providers.take(3).forEach { (provider, block) ->
+                        launch(Dispatchers.IO) { probe(provider, block) }
+                    }
+                    launch(Dispatchers.IO) {
+                        delay(INLINE_SLOW_PROVIDER_DELAY_MS)
+                        providers.drop(3).forEach { (provider, block) ->
+                            launch { probe(provider, block) }
+                        }
+                    }
+                }.firstOrNull()
+            }
+            if (winner != null) {
+                val (provider, stream) = winner
+                seriesBackup[backupKey(provider, originalTitle, russianTitle)] = stream
+                KLog.i(TAG, "inline: ${provider.name} -> ${stream.url.take(140)}")
+                return@withContext stream
+            }
+            KLog.i(TAG, "inline: no direct stream for $queries")
+            null
+        }
+
+    /** Прямой файл/плейлист, а не embed-страница (VK, Mail.ru, Sibnet). */
+    private fun isDirectVideoUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        return lower.contains(".mp4") || lower.contains(".m3u8") ||
+            lower.contains(".webm") || lower.contains(".mkv")
+    }
 
     /**
      * Resolves through ONE chosen provider — the source sheet calls this so the user can see
@@ -468,7 +555,10 @@ object HentaiStreamResolver {
     }
 
     // ---- provider 1: allhentai.fun (RU CDN, episode playlists) ----
-    private suspend fun resolveViaAllHentai(queries: List<String>): HentaiStream? {
+    private suspend fun resolveViaAllHentai(
+        queries: List<String>,
+        probeQualities: Boolean = true
+    ): HentaiStream? {
         for (query in queries) {
             val articles = runCatching { searchAllHentai(query) }
                 .onFailure { KLog.w(TAG, "ah search failed for \"$query\": ${it.javaClass.simpleName}") }
@@ -478,7 +568,7 @@ object HentaiStreamResolver {
                 ?.let { picked ->
                     val matched = articles.first { it.path == picked }
                     KLog.i(TAG, "allhentai matched \"${matched.label}\" (${matched.path}) for \"$query\"")
-                    fetchPlaylistStream(AH_BASE, matched.path)?.let { return it }
+                    fetchPlaylistStream(AH_BASE, matched.path, probeQualities)?.let { return it }
                 }
         }
         // Romaji/russian names often miss this site's transliterated catalog; retry with
@@ -495,7 +585,7 @@ object HentaiStreamResolver {
                 )?.let { picked ->
                     val matched = articles.first { it.path == picked }
                     KLog.i(TAG, "allhentai(alias=\"$alias\") matched \"${matched.label}\"")
-                    fetchPlaylistStream(AH_BASE, matched.path)?.let { return it }
+                    fetchPlaylistStream(AH_BASE, matched.path, probeQualities)?.let { return it }
                 }
             }
             break // one catalog lookup is enough to gather aliases
@@ -535,7 +625,10 @@ object HentaiStreamResolver {
     }
 
     // ---- provider 3: hentaidream.fun (RU CDN, same Playerjs/playlist pattern as allhentai) ----
-    private suspend fun resolveViaHentaiDream(queries: List<String>): HentaiStream? {
+    private suspend fun resolveViaHentaiDream(
+        queries: List<String>,
+        probeQualities: Boolean = true
+    ): HentaiStream? {
         for (query in queries) {
             val articles = runCatching { searchAllHentaiOn(HD_BASE, query) }
                 .onFailure { KLog.w(TAG, "hd search failed for \"$query\": ${it.javaClass.simpleName}") }
@@ -545,7 +638,7 @@ object HentaiStreamResolver {
                 ?.let { picked ->
                     val matched = articles.first { it.path == picked }
                     KLog.i(TAG, "hentaidream matched \"${matched.label}\" (${matched.path}) for \"$query\"")
-                    fetchPlaylistStream(HD_BASE, matched.path)?.let { return it }
+                    fetchPlaylistStream(HD_BASE, matched.path, probeQualities)?.let { return it }
                 }
         }
         return null
@@ -557,22 +650,27 @@ object HentaiStreamResolver {
         val episodes = AniStarResolver.findEpisodes(attempts) ?: return null
         KLog.i(TAG, "anistar: ${episodes.size} episode(s) for \"$queries\"")
         return anistarEpisodesToStream(queries.firstOrNull() ?: "AniStar", episodes)
+            .also { KLog.i(TAG, "anistar stream url: ${it?.url?.take(120)}") }
     }
 
     private fun anistarEpisodesToStream(
         query: String,
         episodes: List<AniStarResolver.AniStarEpisode>
-    ): HentaiStream {
-        val first = episodes.first()
-        val eps = episodes.mapIndexedNotNull { index, ep ->
+    ): HentaiStream? {
+        // Первая запись плейлиста бывает служебной (без файлов) — берём первую играбельную.
+        val playable = episodes.mapIndexedNotNull { index, ep ->
             val url = ep.bestUrl ?: return@mapIndexedNotNull null
+            Triple(index, ep, url)
+        }
+        val first = playable.firstOrNull() ?: return null
+        val eps = playable.map { (index, ep, url) ->
             HentaiEpisode(ep.label.ifBlank { "Серия ${index + 1}" }, url, ep.bestQuality)
         }
         return HentaiStream(
-            url = first.bestUrl ?: first.qualities.values.first(),
-            qualities = first.qualities,
+            url = first.third,
+            qualities = first.second.qualities,
             headers = AniStarResolver.streamHeaders(),
-            quality = first.bestQuality ?: "Auto",
+            quality = first.second.bestQuality ?: "Auto",
             title = query,
             episodes = eps.takeIf { it.size > 1 }.orEmpty()
         )
@@ -984,7 +1082,11 @@ object HentaiStreamResolver {
         return best.takeIf { it > 0 }
     }
 
-    private fun fetchPlaylistStream(base: String, path: String): HentaiStream? {
+    private fun fetchPlaylistStream(
+        base: String,
+        path: String,
+        probeQualities: Boolean = true
+    ): HentaiStream? {
         val body = httpGet(base + path, referer = "$base/") ?: return null
         val playlistPath = Regex("file:\"(/pl/[^\"]+playlist\\.txt)").find(body)?.groupValues?.get(1)
             ?: run { KLog.i(TAG, "article has no playerjs playlist"); return null }
@@ -1009,9 +1111,14 @@ object HentaiStreamResolver {
         if (episodes.isEmpty()) { KLog.i(TAG, "playlist empty"); return null }
         KLog.i(TAG, "playlist: ${episodes.size} episode(s)")
         // Плейлисты DLE не публикуют ренду — серии без метки пробиваются по голове файла
-        // (faststart-MP4 отдают moov первыми 128 КБ).
-        val withQuality = episodes.map { ep ->
-            if (ep.maxQuality == null) ep.copy(maxQuality = probeMp4Quality(ep.url, "$base/")) else ep
+        // (faststart-MP4 отдают moov первыми 128 КБ). Для inline-ленты пробы пропускаем:
+        // они добавляют секунды на каждую серию, а бейдж качества там не нужен.
+        val withQuality = if (probeQualities) {
+            episodes.map { ep ->
+                if (ep.maxQuality == null) ep.copy(maxQuality = probeMp4Quality(ep.url, "$base/")) else ep
+            }
+        } else {
+            episodes
         }
         val first = withQuality.first()
         return HentaiStream(

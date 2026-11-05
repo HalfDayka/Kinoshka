@@ -1,6 +1,7 @@
 package hd.kinoshka.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.util.Log
 import android.webkit.WebView
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.RepeatMode
@@ -224,12 +225,16 @@ internal fun FeedCard(
     var inlinePlayer by remember(inlineStream?.url) { mutableStateOf<ExoPlayer?>(null) }
     var inlinePosition by remember(inlineStream?.url) { mutableLongStateOf(0L) }
     var inlineDuration by remember(inlineStream?.url) { mutableLongStateOf(0L) }
+    // Состояние «играло/пауза» переживает release при уходе в фон: возвращаемся
+    // к тому же месту и тому же режиму, а не начинаем ролик заново.
+    var inlineWasPlaying by remember(inlineStream?.url) { mutableStateOf(true) }
     LaunchedEffect(inlinePlayer, isActive) {
         while (isActive && inlinePlayer != null) {
             awaitFrames(500L)
             inlinePlayer?.let { player ->
                 inlinePosition = player.currentPosition.coerceAtLeast(0L)
                 inlineDuration = player.duration.coerceAtLeast(0L)
+                inlineWasPlaying = player.playWhenReady
             }
         }
     }
@@ -264,6 +269,8 @@ internal fun FeedCard(
                         headers = inlineStream.headers,
                         soundOn = soundOn,
                         active = inlineActive,
+                        startPositionMs = inlinePosition,
+                        autoPlay = inlineWasPlaying,
                         onPlayerChanged = { inlinePlayer = it }
                     )
                     // Тап — пауза/воспроизведение, удержание — 2x, нижний слайдер — перемотка.
@@ -617,6 +624,8 @@ private fun RutubeHlsPlayer(
     headers: Map<String, String> = emptyMap(),
     soundOn: Boolean,
     active: Boolean,
+    startPositionMs: Long = 0L,
+    autoPlay: Boolean = true,
     onPlayerChanged: (ExoPlayer?) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -633,9 +642,16 @@ private fun RutubeHlsPlayer(
                 }
                 setMediaSource(source)
                 repeatMode = Player.REPEAT_MODE_ONE
-                volume = 0f
-                playWhenReady = true
+                // При пересоздании после фона возвращаем и громкость, и позицию:
+                // раньше volume оставался 0f, а playback начинался с нуля.
+                volume = if (soundOn) 1f else 0f
+                playWhenReady = autoPlay
                 prepare()
+                if (startPositionMs > 0L) seekTo(startPositionMs)
+                Log.i(
+                    "FeedCard",
+                    "inline player: pos=$startPositionMs autoPlay=$autoPlay sound=$soundOn"
+                )
             }
             onPlayerChanged(player)
         }

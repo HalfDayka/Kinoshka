@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit
 object AniStarResolver {
     private const val TAG = "AniStarResolver"
 
-    private const val DEFAULT_BASE = "https://v30.astar.bz"
+    private const val DEFAULT_BASE = "https://v31.astar.bz"
     private const val ADDRESS_PAGE = "https://anistar2.ew.r.appspot.com/"
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -96,10 +96,13 @@ object AniStarResolver {
                 episodesCache.remove(cacheKey)
             }
 
-            var episodes = findEpisodesInternal(attempts, currentBaseKey())
-            // Основной адрес мог переехать — раз за вызов пробуем адрес со страницы-заглушки.
+            // Обновляем адрес ДО первого поиска (не чаще раза в 10 минут): закешированный
+            // хост мог умереть, а один таймаут съедает весь бюджет inline-резолва в ленте.
+            refreshBase()
+            var episodes = runCatching { findEpisodesInternal(attempts, currentBaseKey()) }.getOrNull()
+            // Если поиск всё же не удался — пробуем ещё раз после обновления адреса.
             if (episodes == null && refreshBase()) {
-                episodes = findEpisodesInternal(attempts, currentBaseKey())
+                episodes = runCatching { findEpisodesInternal(attempts, currentBaseKey()) }.getOrNull()
             }
             if (episodes != null) {
                 episodesCache[cacheKey] = System.currentTimeMillis() to episodes
