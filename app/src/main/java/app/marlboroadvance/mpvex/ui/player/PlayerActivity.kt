@@ -50,7 +50,8 @@ import app.marlboroadvance.mpvex.domain.anime4k.Anime4KManager
 import app.marlboroadvance.mpvex.domain.anime4k.clearShaderChainRuntime
 import app.marlboroadvance.mpvex.preferences.PlayerPreferences
 import app.marlboroadvance.mpvex.preferences.SubtitlesPreferences
-import app.marlboroadvance.mpvex.ui.player.controls.PlayerControls
+import app.marlboroadvance.mpvex.ui.player.controls.KinoPlayerControls
+import app.marlboroadvance.mpvex.ui.player.controls.PlayerControlsHost
 import app.marlboroadvance.mpvex.ui.theme.MpvexTheme
 import app.marlboroadvance.mpvex.utils.history.RecentlyPlayedOps
 import app.marlboroadvance.mpvex.utils.media.HttpUtils
@@ -110,7 +111,10 @@ import java.io.File
 @Suppress("TooManyFunctions", "LargeClass")
 class PlayerActivity :
   AppCompatActivity(),
-  PlayerHost {
+  PlayerHost,
+  PlayerControlsHost {
+  override val activity: android.app.Activity get() = this
+
   // ==================== ViewModels and Bindings ====================
 
   /**
@@ -786,7 +790,7 @@ class PlayerActivity :
     app.mpvox.player.api.PlaybackHooksProvider.current = hooks
     binding.controls.setContent {
       MpvexTheme {
-        PlayerControls(
+        KinoPlayerControls(
           viewModel = viewModel,
           onBackPress = {
             isUserFinishing = true
@@ -5880,7 +5884,7 @@ class PlayerActivity :
   /**
    * Enters Picture-in-Picture mode and hides all overlay controls.
    */
-  fun enterPipModeHidingOverlay() {
+  override fun enterPipModeHidingOverlay() {
     if (isFinishing || isDestroyed) return
     runCatching {
       enterPipUIMode()
@@ -6275,7 +6279,9 @@ class PlayerActivity :
    * This works independently of the automaticBackgroundPlayback preference.
    */
   @RequiresApi(Build.VERSION_CODES.P)
-  fun triggerBackgroundPlayback() {
+  override fun isTvDevice(): Boolean = hd.kinoshka.app.util.isTvDevice(this)
+
+override fun triggerBackgroundPlayback() {
     if (fileName.isBlank() || !isReady) {
       Log.w(TAG, "Cannot trigger background playback: video not ready")
       return
@@ -6571,7 +6577,7 @@ class PlayerActivity :
    * Our resolved name always wins: mpv's raw media-title for HLS streams is the stream URL
    * (or a playlist entry), never a human title. MPV's value is only a last-resort fallback.
    */
-  fun getTitleForControls(): String {
+  override fun getTitleForControls(): String {
     if (fileName.isNotBlank() && fileName != "Unknown Video") return fileName
     val rawTitle = MPVLib.getPropertyString("media-title")
     if (!rawTitle.isNullOrBlank()) {
@@ -6888,3 +6894,4 @@ class PlayerActivity :
     const val TAG = "mpvex"
   }
 }
+

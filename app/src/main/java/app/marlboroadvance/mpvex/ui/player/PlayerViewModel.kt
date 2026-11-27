@@ -20,6 +20,7 @@ import hd.kinoshka.app.R
 import hd.kinoshka.app.data.model.AnimeEpisode
 import hd.kinoshka.app.data.model.FlatTranslation
 import app.marlboroadvance.mpvex.preferences.AudioPreferences
+import app.marlboroadvance.mpvex.ui.player.controls.PlayerControlsModel
 import app.marlboroadvance.mpvex.preferences.GesturePreferences
 import app.marlboroadvance.mpvex.preferences.PlayerPreferences
 import app.marlboroadvance.mpvex.preferences.SubtitlesPreferences
@@ -59,12 +60,6 @@ import kotlin.properties.ReadOnlyProperty
 import kotlin.reflect.KProperty
 
 
-enum class RepeatMode {
-  OFF,      // No repeat
-  ONE,      // Repeat current file
-  ALL       // Repeat all (playlist)
-}
-
 class PlayerViewModelProviderFactory(
   private val host: PlayerHost,
 ) : ViewModelProvider.Factory {
@@ -84,6 +79,7 @@ class PlayerViewModelProviderFactory(
 class PlayerViewModel(
   private val host: PlayerHost,
 ) : ViewModel(),
+  PlayerControlsModel,
   KoinComponent {
   private val playerPreferences: PlayerPreferences by inject()
   private val gesturePreferences: GesturePreferences by inject()
@@ -216,13 +212,13 @@ class PlayerViewModel(
   // Резюме просмотра: плеер больше не перематывает сам, а показывает пилюлю «Продолжить
   // с 12:34». null = подсказка скрыта/не нужна.
   private val _resumePromptPosition = MutableStateFlow<Int?>(null)
-  val resumePromptPosition: StateFlow<Int?> = _resumePromptPosition.asStateFlow()
+  override val resumePromptPosition: StateFlow<Int?> = _resumePromptPosition.asStateFlow()
 
   fun showResumePrompt(positionSeconds: Int) {
     _resumePromptPosition.value = positionSeconds.coerceAtLeast(1)
   }
 
-  fun dismissResumePrompt() {
+  override fun dismissResumePrompt() {
     _resumePromptPosition.value = null
   }
 
@@ -263,7 +259,7 @@ class PlayerViewModel(
   }
 
   private val _isLoadingStream = MutableStateFlow(false)
-  val isLoadingStream: StateFlow<Boolean> = _isLoadingStream.asStateFlow()
+  override val isLoadingStream: StateFlow<Boolean> = _isLoadingStream.asStateFlow()
 
   // PENDING_MOVIE: background stream resolve failed — retryable card over the player surface.
   private val _pendingResolveError = MutableStateFlow<String?>(null)
@@ -285,7 +281,7 @@ class PlayerViewModel(
   }
 
   private val _isAnimeModalOpen = MutableStateFlow(false)
-  val isAnimeModalOpen: StateFlow<Boolean> = _isAnimeModalOpen.asStateFlow()
+  override val isAnimeModalOpen: StateFlow<Boolean> = _isAnimeModalOpen.asStateFlow()
 
   var onAnimeEpisodeSelected: ((Int) -> Unit)? = null
   var onAnimeTranslationSelected: ((String) -> Unit)? = null
@@ -335,10 +331,10 @@ class PlayerViewModel(
   // always.
   val paused by MPVLib.propBoolean["pause"].collectAsState(viewModelScope)
   private val _pos = MutableStateFlow<Int?>(null)
-  val posFlow: StateFlow<Int?> = _pos.asStateFlow()
+  override val posFlow: StateFlow<Int?> = _pos.asStateFlow()
   val pos: Int? get() = _pos.value
   private val _duration = MutableStateFlow<Int?>(null)
-  val durationFlow: StateFlow<Int?> = _duration.asStateFlow()
+  override val durationFlow: StateFlow<Int?> = _duration.asStateFlow()
   val duration: Int? get() = _duration.value
 
   private var propertyPollJob: kotlinx.coroutines.Job? = null
@@ -364,13 +360,13 @@ class PlayerViewModel(
 
   // High-precision position and duration for smooth seekbar
   private val _precisePosition = MutableStateFlow(0f)
-  val precisePosition = _precisePosition.asStateFlow()
+  override val precisePosition = _precisePosition.asStateFlow()
 
   private val _preciseDuration = MutableStateFlow(0f)
-  val preciseDuration = _preciseDuration.asStateFlow()
+  override val preciseDuration = _preciseDuration.asStateFlow()
 
   // Audio state
-  val currentVolume = MutableStateFlow(host.audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+  override val currentVolume = MutableStateFlow(host.audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
   private val volumeBoostCap by MPVLib.propInt["volume-max"].collectAsState(viewModelScope)
 
   init {
@@ -395,7 +391,7 @@ class PlayerViewModel(
       }
     }
   }
-  val maxVolume = host.audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+  override val maxVolume = host.audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
 
   val subtitleTracks: StateFlow<List<TrackNode>> =
     MPVLib.propNode["track-list"]
@@ -411,7 +407,7 @@ class PlayerViewModel(
           ?: persistentListOf()
       }.stateIn(viewModelScope, SharingStarted.Lazily, persistentListOf())
 
-  val chapters: StateFlow<List<dev.vivvvek.seeker.Segment>> =
+  override val chapters: StateFlow<List<dev.vivvvek.seeker.Segment>> =
     MPVLib.propNode["chapter-list"]
       .map { node ->
         node?.toObject<List<ChapterNode>>(json)
@@ -425,25 +421,25 @@ class PlayerViewModel(
 
   // UI state
   private val _controlsShown = MutableStateFlow(false)
-  val controlsShown: StateFlow<Boolean> = _controlsShown.asStateFlow()
+  override val controlsShown: StateFlow<Boolean> = _controlsShown.asStateFlow()
 
   private val _seekBarShown = MutableStateFlow(false)
-  val seekBarShown: StateFlow<Boolean> = _seekBarShown.asStateFlow()
+  override val seekBarShown: StateFlow<Boolean> = _seekBarShown.asStateFlow()
 
   private val _areControlsLocked = MutableStateFlow(false)
-  val areControlsLocked: StateFlow<Boolean> = _areControlsLocked
+  override val areControlsLocked: StateFlow<Boolean> = _areControlsLocked
 
   private val _thermalWarning = MutableStateFlow<String?>(null)
-  val thermalWarning: StateFlow<String?> = _thermalWarning
+  override val thermalWarning: StateFlow<String?> = _thermalWarning
 
   private val _lagWarning = MutableStateFlow<String?>(null)
-  val lagWarning: StateFlow<String?> = _lagWarning
+  override val lagWarning: StateFlow<String?> = _lagWarning
 
   private val _shaderWarning = MutableStateFlow<String?>(null)
-  val shaderWarning: StateFlow<String?> = _shaderWarning
+  override val shaderWarning: StateFlow<String?> = _shaderWarning
 
   private val _shaderWarningPermanent = MutableStateFlow<String?>(null)
-  val shaderWarningPermanent: StateFlow<String?> = _shaderWarningPermanent
+  override val shaderWarningPermanent: StateFlow<String?> = _shaderWarningPermanent
 
   fun setThermalWarning(message: String?) {
     _thermalWarning.value = message
@@ -481,16 +477,16 @@ class PlayerViewModel(
     }
   }
 
-  fun setShaderWarningPermanent(message: String?) {
+  override fun setShaderWarningPermanent(message: String?) {
     _shaderWarningPermanent.value = message
   }
 
-  val playerUpdate = MutableStateFlow<PlayerUpdates>(PlayerUpdates.None)
-  val isBrightnessSliderShown = MutableStateFlow(false)
-  val isVolumeSliderShown = MutableStateFlow(false)
-  val volumeSliderTimestamp = MutableStateFlow(0L)
-  val brightnessSliderTimestamp = MutableStateFlow(0L)
-  val currentBrightness =
+  override val playerUpdate = MutableStateFlow<PlayerUpdates>(PlayerUpdates.None)
+  override val isBrightnessSliderShown = MutableStateFlow(false)
+  override val isVolumeSliderShown = MutableStateFlow(false)
+  override val volumeSliderTimestamp = MutableStateFlow(0L)
+  override val brightnessSliderTimestamp = MutableStateFlow(0L)
+  override val currentBrightness =
     MutableStateFlow(
       runCatching {
         Settings.System
@@ -499,15 +495,15 @@ class PlayerViewModel(
       }.getOrElse { 0f },
     )
 
-  val sheetShown = MutableStateFlow(Sheets.None)
-  val panelShown = MutableStateFlow(Panels.None)
+  override val sheetShown = MutableStateFlow(Sheets.None)
+  override val panelShown = MutableStateFlow(Panels.None)
 
   // Seek state
   private val _seekText = MutableStateFlow<String?>(null)
-  val seekText: StateFlow<String?> = _seekText.asStateFlow()
+  override val seekText: StateFlow<String?> = _seekText.asStateFlow()
 
   private val _doubleTapSeekAmount = MutableStateFlow(0)
-  val doubleTapSeekAmount: StateFlow<Int> = _doubleTapSeekAmount.asStateFlow()
+  override val doubleTapSeekAmount: StateFlow<Int> = _doubleTapSeekAmount.asStateFlow()
 
   private val _isSeekingForwards = MutableStateFlow(false)
   val isSeekingForwards: StateFlow<Boolean> = _isSeekingForwards.asStateFlow()
@@ -520,22 +516,22 @@ class PlayerViewModel(
   val totalFrames: StateFlow<Int> = _totalFrames.asStateFlow()
 
   private val _isFrameNavigationExpanded = MutableStateFlow(false)
-  val isFrameNavigationExpanded: StateFlow<Boolean> = _isFrameNavigationExpanded.asStateFlow()
+  override val isFrameNavigationExpanded: StateFlow<Boolean> = _isFrameNavigationExpanded.asStateFlow()
 
   private val _isSnapshotLoading = MutableStateFlow(false)
-  val isSnapshotLoading: StateFlow<Boolean> = _isSnapshotLoading.asStateFlow()
+  override val isSnapshotLoading: StateFlow<Boolean> = _isSnapshotLoading.asStateFlow()
 
   // Video zoom
   private val _videoZoom = MutableStateFlow(0f)
-  val videoZoom: StateFlow<Float> = _videoZoom.asStateFlow()
+  override val videoZoom: StateFlow<Float> = _videoZoom.asStateFlow()
 
   // Video aspect ratio (now persisted via preferences)
   private val _videoAspect = MutableStateFlow(playerPreferences.defaultVideoAspect.get())
-  val videoAspect: StateFlow<VideoAspect> = _videoAspect.asStateFlow()
+  override val videoAspect: StateFlow<VideoAspect> = _videoAspect.asStateFlow()
 
   // Current aspect ratio value (for custom ratios and tracking)
   private val _currentAspectRatio = MutableStateFlow(playerPreferences.defaultCustomAspectRatio.get())
-  val currentAspectRatio: StateFlow<Double> = _currentAspectRatio.asStateFlow()
+  override val currentAspectRatio: StateFlow<Double> = _currentAspectRatio.asStateFlow()
 
   // Timer
   private var timerJob: Job? = null
@@ -555,32 +551,32 @@ class PlayerViewModel(
 
   // Repeat and Shuffle state
   private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
-  val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
+  override val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
 
   private val _shuffleEnabled = MutableStateFlow(false)
-  val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
+  override val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
 
   // A-B Loop state
   private val _abLoopA = MutableStateFlow<Double?>(null)
-  val abLoopA: StateFlow<Double?> = _abLoopA.asStateFlow()
+  override val abLoopA: StateFlow<Double?> = _abLoopA.asStateFlow()
 
   private val _abLoopB = MutableStateFlow<Double?>(null)
-  val abLoopB: StateFlow<Double?> = _abLoopB.asStateFlow()
+  override val abLoopB: StateFlow<Double?> = _abLoopB.asStateFlow()
 
   private val _isABLoopExpanded = MutableStateFlow(false)
-  val isABLoopExpanded: StateFlow<Boolean> = _isABLoopExpanded.asStateFlow()
+  override val isABLoopExpanded: StateFlow<Boolean> = _isABLoopExpanded.asStateFlow()
 
   // More expandable menu state
   private val _isMoreExpanded = MutableStateFlow(false)
-  val isMoreExpanded: StateFlow<Boolean> = _isMoreExpanded.asStateFlow()
+  override val isMoreExpanded: StateFlow<Boolean> = _isMoreExpanded.asStateFlow()
 
   // Mirroring state
   private val _isMirrored = MutableStateFlow(false)
-  val isMirrored: StateFlow<Boolean> = _isMirrored.asStateFlow()
+  override val isMirrored: StateFlow<Boolean> = _isMirrored.asStateFlow()
 
   // Vertical flip state
   private val _isVerticalFlipped = MutableStateFlow(false)
-  val isVerticalFlipped: StateFlow<Boolean> = _isVerticalFlipped.asStateFlow()
+  override val isVerticalFlipped: StateFlow<Boolean> = _isVerticalFlipped.asStateFlow()
 
   init {
     // Track selection is now handled by TrackSelector in PlayerActivity
@@ -1055,7 +1051,7 @@ class PlayerViewModel(
 
   // ==================== Playback Control ====================
 
-  fun pauseUnpause() {
+  override fun pauseUnpause() {
     viewModelScope.launch(Dispatchers.IO) {
       val isPaused = MPVLib.getPropertyBoolean("pause") ?: false
       if (isPaused) {
@@ -1070,14 +1066,14 @@ class PlayerViewModel(
     }
   }
 
-  fun pause() {
+  override fun pause() {
     viewModelScope.launch(Dispatchers.IO) {
       MPVLib.setPropertyBoolean("pause", true)
       withContext(Dispatchers.Main) { host.abandonAudioFocus() }
     }
   }
 
-  fun unpause() {
+  override fun unpause() {
     viewModelScope.launch(Dispatchers.IO) {
       withContext(Dispatchers.Main) { host.requestAudioFocus() }
       MPVLib.setPropertyBoolean("pause", false)
@@ -1086,7 +1082,7 @@ class PlayerViewModel(
 
   // ==================== UI Control ====================
 
-  fun showControls() {
+  override fun showControls() {
     if (sheetShown.value != Sheets.None || panelShown.value != Panels.None) return
     try {
       if (playerPreferences.showSystemStatusBar.get()) {
@@ -1104,7 +1100,7 @@ class PlayerViewModel(
     _controlsShown.value = true
   }
 
-  fun hideControls() {
+  override fun hideControls() {
     try {
       if (playerPreferences.showSystemStatusBar.get()) {
         host.windowInsetsController.hide(WindowInsetsCompat.Type.statusBars())
@@ -1144,11 +1140,11 @@ class PlayerViewModel(
     _seekBarShown.value = false
   }
 
-  fun lockControls() {
+  override fun lockControls() {
     _areControlsLocked.value = true
   }
 
-  fun unlockControls() {
+  override fun unlockControls() {
     _areControlsLocked.value = false
   }
 
@@ -1201,11 +1197,11 @@ class PlayerViewModel(
     }
   }
 
-  fun seekBy(offset: Int) {
+  override fun seekBy(offset: Int) {
     coalesceSeek(offset)
   }
 
-  fun seekTo(position: Int) {
+  override fun seekTo(position: Int) {
     if (playbackEnded || endSeekRecovery) {
       queueSeekAfterEnd(position)
       return
@@ -1397,9 +1393,11 @@ class PlayerViewModel(
 
   // ==================== Video Aspect ====================
 
-  fun changeVideoAspect(
+  fun changeVideoAspect(aspect: VideoAspect) = changeVideoAspect(aspect, true)
+
+  override fun changeVideoAspect(
     aspect: VideoAspect,
-    showUpdate: Boolean = true,
+    showUpdate: Boolean,
   ) {
     when (aspect) {
       VideoAspect.Fit -> {
@@ -1461,7 +1459,7 @@ class PlayerViewModel(
 
   // ==================== Screen Rotation ====================
 
-  fun cycleScreenRotations() {
+  override fun cycleScreenRotations() {
     // Temporarily cycle orientation WITHOUT modifying preferences
     // Preferences remain the single source of truth and will be reapplied on next video
     host.hostRequestedOrientation =
@@ -1547,7 +1545,7 @@ class PlayerViewModel(
     setVideoPan(0f, 0f)
   }
 
-  fun resetVideoZoom() {
+  override fun resetVideoZoom() {
     setVideoZoom(0f)
   }
 
@@ -1570,7 +1568,7 @@ class PlayerViewModel(
       }
   }
 
-  fun toggleFrameNavigationExpanded() {
+  override fun toggleFrameNavigationExpanded() {
     val wasExpanded = _isFrameNavigationExpanded.value
     _isFrameNavigationExpanded.update { !it }
     // Update frame info and pause when expanding (going from false to true)
@@ -1592,7 +1590,7 @@ class PlayerViewModel(
     playerUpdate.value = PlayerUpdates.FrameInfo(_currentFrame.value, _totalFrames.value)
   }
 
-  fun frameStepForward() {
+  override fun frameStepForward() {
     viewModelScope.launch(Dispatchers.IO) {
       if (paused != true) {
         pauseUnpause()
@@ -1609,7 +1607,7 @@ class PlayerViewModel(
     }
   }
 
-  fun frameStepBackward() {
+  override fun frameStepBackward() {
     viewModelScope.launch(Dispatchers.IO) {
       if (paused != true) {
         pauseUnpause()
@@ -1628,7 +1626,7 @@ class PlayerViewModel(
 
   private var frameNavigationCollapseJob: Job? = null
 
-  fun resetFrameNavigationTimer() {
+  override fun resetFrameNavigationTimer() {
     frameNavigationCollapseJob?.cancel()
     frameNavigationCollapseJob = viewModelScope.launch {
       delay(10000) // 10 seconds
@@ -1638,7 +1636,7 @@ class PlayerViewModel(
     }
   }
 
-  fun takeSnapshot(context: Context) {
+  override fun takeSnapshot(context: Context) {
     viewModelScope.launch(Dispatchers.IO) {
       _isSnapshotLoading.value = true
       try {
@@ -1768,12 +1766,12 @@ class PlayerViewModel(
 
   // ==================== Playlist Management ====================
 
-  fun hasPlaylistSupport(): Boolean {
+  override fun hasPlaylistSupport(): Boolean {
     val playlistModeEnabled = playerPreferences.playlistMode.get()
     return playlistModeEnabled && ((host as? PlayerActivity)?.playlist?.isNotEmpty() ?: false)
   }
 
-  fun getPlaylistInfo(): String? {
+  override fun getPlaylistInfo(): String? {
     val activity = host as? PlayerActivity ?: return null
     if (activity.playlist.isEmpty()) return null
 
@@ -2094,15 +2092,15 @@ class PlayerViewModel(
     }
   }
 
-  fun hasNext(): Boolean = (host as? PlayerActivity)?.hasNext() ?: false
+  override fun hasNext(): Boolean = (host as? PlayerActivity)?.hasNext() ?: false
 
-  fun hasPrevious(): Boolean = (host as? PlayerActivity)?.hasPrevious() ?: false
+  override fun hasPrevious(): Boolean = (host as? PlayerActivity)?.hasPrevious() ?: false
 
-  fun playNext() {
+  override fun playNext() {
     (host as? PlayerActivity)?.playNext()
   }
 
-  fun playPrevious() {
+  override fun playPrevious() {
     (host as? PlayerActivity)?.playPrevious()
   }
 
@@ -2138,7 +2136,7 @@ class PlayerViewModel(
     }
   }
 
-  fun cycleRepeatMode() {
+  override fun cycleRepeatMode() {
     val hasPlaylist = (host as? PlayerActivity)?.playlist?.isNotEmpty() == true
 
     _repeatMode.value = when (_repeatMode.value) {
@@ -2154,7 +2152,7 @@ class PlayerViewModel(
     playerUpdate.value = PlayerUpdates.RepeatMode(_repeatMode.value)
   }
 
-  fun toggleShuffle() {
+  override fun toggleShuffle() {
     _shuffleEnabled.value = !_shuffleEnabled.value
     val activity = host as? PlayerActivity
 
@@ -2179,15 +2177,15 @@ class PlayerViewModel(
 
   // ==================== A-B Loop ====================
 
-  fun toggleABLoopExpanded() {
+  override fun toggleABLoopExpanded() {
     _isABLoopExpanded.update { !it }
   }
 
-  fun toggleMoreExpanded() {
+  override fun toggleMoreExpanded() {
     _isMoreExpanded.update { !it }
   }
 
-  fun setLoopA() {
+  override fun setLoopA() {
     if (_abLoopA.value != null) {
       // Toggle off - clear point A
       _abLoopA.value = null
@@ -2200,7 +2198,7 @@ class PlayerViewModel(
     MPVLib.setPropertyDouble("ab-loop-a", currentPos)
   }
 
-  fun setLoopB() {
+  override fun setLoopB() {
     if (_abLoopB.value != null) {
       // Toggle off - clear point B
       _abLoopB.value = null
@@ -2213,7 +2211,7 @@ class PlayerViewModel(
     MPVLib.setPropertyDouble("ab-loop-b", currentPos)
   }
 
-  fun clearABLoop() {
+  override fun clearABLoop() {
     val hadLoop = _abLoopA.value != null || _abLoopB.value != null
     _abLoopA.value = null
     _abLoopB.value = null
@@ -2221,7 +2219,7 @@ class PlayerViewModel(
     MPVLib.setPropertyString("ab-loop-b", "no")
   }
 
-  fun formatTimestamp(seconds: Double): String {
+  override fun formatTimestamp(seconds: Double): String {
     val totalSec = seconds.toInt()
     val h = totalSec / 3600
     val m = (totalSec % 3600) / 60
@@ -2231,7 +2229,7 @@ class PlayerViewModel(
 
   // ==================== Mirroring ====================
 
-  fun toggleMirroring() {
+  override fun toggleMirroring() {
     val newMirrorState = !_isMirrored.value
     _isMirrored.value = newMirrorState
     
@@ -2244,7 +2242,7 @@ class PlayerViewModel(
     playerUpdate.value = PlayerUpdates.ShowText(if (newMirrorState) "H-Flip On" else "H-Flip Off")
   }
 
-  fun toggleVerticalFlip() {
+  override fun toggleVerticalFlip() {
     val newState = !_isVerticalFlipped.value
     _isVerticalFlipped.value = newState
 

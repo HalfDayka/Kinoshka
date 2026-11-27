@@ -114,7 +114,9 @@ import app.marlboroadvance.mpvex.ui.player.PlayerViewModel
 import app.marlboroadvance.mpvex.ui.player.Sheets
 import app.marlboroadvance.mpvex.ui.player.VideoAspect
 import hd.kinoshka.app.data.model.AnimeEpisode
+import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeShaderControl
 import app.marlboroadvance.mpvex.ui.player.controls.components.BrightnessSlider
+import app.marlboroadvance.mpvex.ui.player.controls.components.CastButton
 import app.marlboroadvance.mpvex.ui.player.controls.components.CompactSpeedIndicator
 import app.marlboroadvance.mpvex.ui.player.controls.components.ControlsButton
 import app.marlboroadvance.mpvex.ui.player.controls.components.MultipleSpeedPlayerUpdate
@@ -141,21 +143,6 @@ import kotlinx.coroutines.flow.update
 import org.koin.compose.koinInject
 import kotlin.math.abs
 
-@Suppress("CompositionLocalAllowlist")
-val LocalPlayerButtonsClickEvent = staticCompositionLocalOf { {} }
-
-fun <T> playerControlsExitAnimationSpec(): FiniteAnimationSpec<T> =
-  tween(
-    durationMillis = 300,
-    easing = FastOutSlowInEasing,
-  )
-
-fun <T> playerControlsEnterAnimationSpec(): FiniteAnimationSpec<T> =
-  tween(
-    durationMillis = 100,
-    easing = LinearOutSlowInEasing,
-  )
-
 @OptIn(
   ExperimentalAnimationGraphicsApi::class,
   ExperimentalMaterial3Api::class,
@@ -164,7 +151,7 @@ fun <T> playerControlsEnterAnimationSpec(): FiniteAnimationSpec<T> =
 )
 @Composable
 @Suppress("CyclomaticComplexMethod", "ViewModelForwarding")
-fun PlayerControls(
+fun KinoPlayerControls(
   viewModel: PlayerViewModel,
   onBackPress: () -> Unit,
   modifier: Modifier = Modifier,
@@ -294,6 +281,8 @@ fun PlayerControls(
   CompositionLocalProvider(
     LocalRippleConfiguration provides playerRippleConfiguration,
     LocalPlayerButtonsClickEvent provides { resetControlsTimestamp = System.currentTimeMillis() },
+    LocalPlayerHideButtonsBackground provides hideBackground,
+    LocalCustomSkipDuration provides playerPreferences.customSkipDuration.get(),
     LocalContentColor provides Color.White,
   ) {
     CompositionLocalProvider(
@@ -724,7 +713,7 @@ fun PlayerControls(
                 }
               } else {
                 // Standard mode (Fit/Crop/Stretch)
-                stringResource(aspectRatio.titleRes)
+                aspectRatio.title
               }
               TextPlayerUpdate(displayText)
             }
@@ -1326,6 +1315,10 @@ fun PlayerControls(
               onBackPress = onBackPress,
               onOpenSheet = onOpenSheet,
               viewModel = viewModel,
+              extraTopRight = {
+                CastButton(hideBackground = hideBackground)
+                AnimeShaderControl(hideBackground = hideBackground, viewModel = viewModel)
+              },
             )
           } else {
             TopLeftPlayerControlsLandscape(
@@ -1398,6 +1391,10 @@ fun PlayerControls(
             onOpenPanel = onOpenPanel,
             viewModel = viewModel,
             activity = activity,
+            extraTopRight = {
+              CastButton(hideBackground = hideBackground)
+              AnimeShaderControl(hideBackground = hideBackground, viewModel = viewModel)
+            },
           )
         
           }

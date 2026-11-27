@@ -18,14 +18,6 @@ enum class PlayerOrientation(
   SensorLandscape(R.string.pref_player_orientation_sensor_landscape),
 }
 
-enum class VideoAspect(
-  @param:StringRes val titleRes: Int,
-) {
-  Crop(R.string.player_aspect_crop),
-  Fit(R.string.player_aspect_fit),
-  Stretch(R.string.player_aspect_stretch),
-}
-
 enum class SingleActionGesture(
   @param:StringRes val titleRes: Int,
 ) {
@@ -44,22 +36,6 @@ enum class CustomKeyCodes(
   MediaPrevious("PREV"),
   MediaPlay("PLAYPAUSE"),
   MediaNext("NEXT"),
-}
-
-enum class Decoder(
-  val title: String,
-  val value: String,
-) {
-  AutoCopy("Auto", "auto-copy"),
-  Auto("Auto", "auto"),
-  SW("SW", "no"),
-  HW("HW", "mediacodec-copy"),
-  HWPlus("HW+", "mediacodec"),
-  ;
-
-  companion object {
-    fun getDecoderFromValue(value: String): Decoder = Decoder.entries.first { it.value == value }
-  }
 }
 
 enum class Debanding(
@@ -87,66 +63,6 @@ enum class MPVProfile(
   companion object {
     fun fromValue(value: String): MPVProfile = entries.firstOrNull { it.value == value } ?: Fast
   }
-}
-
-enum class Sheets {
-  None,
-  PlaybackSpeed,
-  SubtitleTracks,
-  OnlineSubtitleSearch,
-  AudioTracks,
-  Chapters,
-  Decoders,
-  More,
-  VideoZoom,
-  AspectRatios,
-  Playlist,
-  FrameNavigation,
-}
-
-enum class Panels {
-  None,
-  SubtitleSettings,
-  SubtitleDelay,
-  AudioDelay,
-  VideoFilters,
-}
-
-sealed class PlayerUpdates {
-  data object None : PlayerUpdates()
-
-  data object MultipleSpeed : PlayerUpdates()
-
-  data class DynamicSpeedControl(
-    val speed: Float,
-    val showFullOverlay: Boolean = true,
-  ) : PlayerUpdates()
-
-  data object AspectRatio : PlayerUpdates()
-
-  data object VideoZoom : PlayerUpdates()
-
-  data class HorizontalSeek(
-    val currentTime: String,
-    val seekDelta: String,
-  ) : PlayerUpdates()
-
-  data class ShowText(
-    val value: String,
-  ) : PlayerUpdates()
-
-  data class RepeatMode(
-    val mode: app.marlboroadvance.mpvex.ui.player.RepeatMode,
-  ) : PlayerUpdates()
-
-  data class Shuffle(
-    val enabled: Boolean,
-  ) : PlayerUpdates()
-
-  data class FrameInfo(
-    val currentFrame: Int,
-    val totalFrames: Int,
-  ) : PlayerUpdates()
 }
 
 /**

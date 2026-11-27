@@ -13,8 +13,14 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
 - MPVox also publishes `app.mpvox:player-api:0.1.2` (`PlaybackHooks`,
-  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.2`
-  (`PlaybackOptionsRow` with detail lines, `ResumePlaybackOverlay`).
+  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.4`
+  (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
+  `PlaybackOptionsRow`, `ResumePlaybackOverlay`).
+- Kinoshka uses the shared `PlayerControls` bars and the shared option row.
+  `KinoPlayerControls` keeps the source-specific parts (skip-intro, next-episode
+  countdown, episode state) because they are not part of the generic contract.
+  `PlayerActivity` remains app-specific for now; moving its lifecycle needs the
+  Room/service interfaces.
 - `hd.kinoshka.app.player.KinoPlaybackHooks` maps anime qualities,
   translations, seasons and episodes onto the shared rows. It preserves the old
   semantics: quality labels come from ladder keys with `Auto` first, episodes
