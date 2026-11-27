@@ -51,6 +51,9 @@ import app.marlboroadvance.mpvex.ui.player.PlayerActivity
 import app.marlboroadvance.mpvex.ui.player.PlayerViewModel
 import app.marlboroadvance.mpvex.ui.player.Sheets
 import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeShaderControl
+import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeQualityDropdown
+import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeSeriesDropdown
+import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeTranslationDropdown
 import app.marlboroadvance.mpvex.ui.player.controls.components.CastButton
 import app.marlboroadvance.mpvex.ui.player.controls.components.SkipIntroOverlay
 import app.marlboroadvance.mpvex.ui.player.controls.components.rememberEpisodeSkips
@@ -99,6 +102,13 @@ fun KinoPlayerControls(
   val nextEpisode by viewModel.nextEpisodeOverlay.collectAsState()
   val nextEpisodeCountdown by viewModel.nextEpisodeCountdown.collectAsState()
   val currentEpisode by viewModel.currentAnimeEpisodeNumber.collectAsState()
+  val animeEpisodes by viewModel.animeEpisodes.collectAsState()
+  val animeTranslations by viewModel.animeTranslations.collectAsState()
+  val animeQualities by viewModel.animeQualities.collectAsState()
+  val currentTranslationId by viewModel.currentAnimeTranslationId.collectAsState()
+  val currentQualityId by viewModel.currentAnimeQualityId.collectAsState()
+  val animeSeasons by viewModel.animeSeasons.collectAsState()
+  val currentAnimeSeason by viewModel.currentAnimeSeason.collectAsState()
   val duration by viewModel.durationFlow.collectAsState()
   val position by viewModel.posFlow.collectAsState()
   val pendingResolveError by viewModel.pendingResolveError.collectAsState()
@@ -133,6 +143,47 @@ fun KinoPlayerControls(
     host = activity,
     onBackPress = onBackPress,
     modifier = modifier,
+    sourceRows = if (animeEpisodes.isNotEmpty() || animeTranslations.isNotEmpty()) {
+      { hideBackground ->
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          if (animeEpisodes.isNotEmpty()) {
+            AnimeSeriesDropdown(
+              episodes = animeEpisodes,
+              seasons = animeSeasons,
+              currentSeason = currentAnimeSeason,
+              currentEpisode = currentEpisode,
+              hideBackground = hideBackground,
+              viewModel = viewModel,
+              onSeasonSelected = { viewModel.onAnimeSeasonSelected?.invoke(it) },
+              onEpisodeSelected = { viewModel.onAnimeEpisodeSelected?.invoke(it) },
+            )
+          }
+          if (animeTranslations.isNotEmpty()) {
+            AnimeTranslationDropdown(
+              translations = animeTranslations,
+              currentTranslationId = currentTranslationId,
+              hideBackground = hideBackground,
+              viewModel = viewModel,
+              onTranslationSelected = { viewModel.onAnimeTranslationSelected?.invoke(it) },
+            )
+          }
+        }
+      }
+    } else {
+      null
+    },
+    qualityContent = { hideBackground ->
+      AnimeQualityDropdown(
+        qualities = animeQualities,
+        currentQualityId = currentQualityId,
+        hideBackground = hideBackground,
+        viewModel = viewModel,
+        onQualitySelected = { viewModel.onAnimeQualitySelected?.invoke(it) },
+      )
+    },
     gestureLayer = { source, gestureModifier -> GestureHandler(viewModel, source, gestureModifier) },
     doubleTapOvals = { amount, text, ovals, icon, time, source ->
       DoubleTapToSeekOvals(amount, text, ovals, icon, time, source)
