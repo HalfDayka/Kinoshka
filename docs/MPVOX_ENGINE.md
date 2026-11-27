@@ -12,14 +12,18 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   `KinoSourceNative.install()`; `KinoApplication.onCreate()` calls it.
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
-- MPVox also publishes `app.mpvox:player-api:0.1.1` (`PlaybackHooks`,
-  `PlaybackOption`) and `app.mpvox:player-ui:0.1.1` (`PlaybackOptionsRow`,
-  `ResumePlaybackOverlay`).
+- MPVox also publishes `app.mpvox:player-api:0.1.2` (`PlaybackHooks`,
+  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.2`
+  (`PlaybackOptionsRow` with detail lines, `ResumePlaybackOverlay`).
 - `hd.kinoshka.app.player.KinoPlaybackHooks` maps anime qualities,
-  translations, seasons and episodes onto the shared rows. `PlayerActivity`
-  installs it via `PlaybackHooksProvider.current`; the old
-  AnimeQuality/Translation/Series dropdowns were replaced by
-  `PlaybackOptionsRow`.
+  translations, seasons and episodes onto the shared rows. It preserves the old
+  semantics: quality labels come from ladder keys with `Auto` first, episodes
+  use composite `season*100000+episode` numbers, translations are filtered by
+  the current episode, and an open menu pauses the auto-hide timer.
+  `PlayerActivity` installs it via `PlaybackHooksProvider.current`; the old
+  AnimeQuality/Translation/Series dropdowns were removed.
+- x86 TV check: `Auto · 720p`, `Dub 1` / `Kodik · Озвучка`,
+  `S1E2 · The Beginning`; the menu stays open past the control timeout.
 
 ## Publishing engine changes
 
@@ -27,10 +31,11 @@ From `D:\Works\MPVox`:
 
 ```powershell
 .\gradlew.bat :mpv-engine:publishToMavenLocal
+.\gradlew.bat :player-api:publishToMavenLocal :player-ui:publishToMavenLocal
 ```
 
-Then rebuild Kinoshka. Bump the version in `mpv-engine/build.gradle.kts` when
-the API changes.
+Then rebuild Kinoshka. Bump the version in the MPVox module build files when
+the API changes, and update the dependencies in `app/build.gradle.kts`.
 
 ## Rollback
 
