@@ -129,8 +129,6 @@ fun SettingsScreen(
     selectedShowFpsCounter: Boolean,
     fastEpisodeLaunch: Boolean = false,
     onFastEpisodeLaunchChanged: ((Boolean) -> Unit)? = null,
-    rustPlayerCore: Boolean = false,
-    onRustPlayerCoreChanged: ((Boolean) -> Unit)? = null,
     autoPlayNextEpisode: Boolean = true,
     onAutoPlayNextEpisodeChanged: ((Boolean) -> Unit)? = null,
     autoResumePlayback: Boolean = false,
@@ -233,40 +231,19 @@ fun SettingsScreen(
                 }
             }
         }
-        // Плеер всегда mpvEx (выбора больше нет): секция видна, пока есть хоть одна строка.
+        // Плеер всегда Rust (выбора больше нет): секция видна, пока есть хоть одна строка.
         if (onOpenPlayerSettings != null || onOpenSources != null ||
-            onFastEpisodeLaunchChanged != null || onAutoPlayNextEpisodeChanged != null ||
-            onRustPlayerCoreChanged != null
+            onFastEpisodeLaunchChanged != null || onAutoPlayNextEpisodeChanged != null
         ) {
             item {
                 KinoSettingsSectionHeader("Плеер")
             }
             item {
                 KinoSettingsCard {
-                    if (onRustPlayerCoreChanged != null) {
-                        KinoSettingsRow(
-                            title = "Rust-ядро плеера",
-                            summary = if (rustPlayerCore) {
-                                "Экспериментально: libmpv напрямую через Rust (применится после перезапуска плеера)"
-                            } else {
-                                "Проверенное ядро mpv-AAR (fallback)"
-                            },
-                            icon = Icons.Outlined.Memory,
-                            trailing = {
-                                Switch(
-                                    checked = rustPlayerCore,
-                                    onCheckedChange = onRustPlayerCoreChanged
-                                )
-                            }
-                        )
-                        if (onOpenPlayerSettings != null || onOpenSources != null) {
-                            KinoSettingsDivider()
-                        }
-                    }
                     if (onOpenPlayerSettings != null) {
                         KinoSettingsRow(
-                            title = "Настройки плеера mpvEx",
-                            summary = "Скорость, жесты, субтитры, декодер, сброс",
+                            title = "Настройки плеера",
+                            summary = "Скорость, звук, видео, субтитры, сеть",
                             icon = Icons.Outlined.Tune,
                             onClick = onOpenPlayerSettings
                         )
@@ -1322,7 +1299,7 @@ fun settingsSearchEntries(
     add(SettingsSearchEntry("Библиотека", "Размер плиток и вкладки страницы", "библиотека плитки размер сетка крупные мелкие вкладки порядок скрыть", "settings_library"))
     add(SettingsSearchEntry("Навигационное меню", "Вкладки пилюли: порядок, видимость, вибрация", "меню навигация вкладки пилюля порядок скрыть вибрация вибро тактильный", "nav_menu"))
     if (hasPlayerSettings) {
-        add(SettingsSearchEntry("Настройки плеера mpvEx", "Скорость, жесты, субтитры, декодер", "mpvex скорость жесты субтитры декодер сброс плеер", "player_settings"))
+        add(SettingsSearchEntry("Настройки плеера", "Скорость, жесты, субтитры, декодер", "mpvex скорость жесты субтитры декодер сброс плеер", "player_settings"))
     }
     add(SettingsSearchEntry("Скрывать российские фильмы", "Фильтр обзора и библиотеки", "скрыть российские русские фильтр", "settings"))
     add(SettingsSearchEntry("Источники", "Включение и проверка Kodik, Turbo, VideoCDN", "источники kodik turbo videocdn collaps voidboost alloha videohub hdrezka shikimori aniliberty anilib anistar smarthard хентай фильмы сериалы мультфильмы аниме проверка вкл выкл", "sources"))

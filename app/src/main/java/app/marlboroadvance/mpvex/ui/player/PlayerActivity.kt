@@ -513,10 +513,7 @@ class PlayerActivity :
   override fun onCreate(savedInstanceState: Bundle?) {
     // Must run before the lazy view binding inflates player_layout.xml:
     // MPVView picks the AAR or Rust child in its constructor.
-    hd.kinoshka.app.player.KinoMpvLib.selectBackend(
-      this,
-      intent.getStringExtra("kino_player_core"),
-    )
+    hd.kinoshka.app.player.KinoMpvLib.selectBackend(this)
     super.onCreate(savedInstanceState)
     setContentView(binding.root)
 

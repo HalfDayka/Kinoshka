@@ -13,11 +13,16 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
 - MPVox also publishes `app.mpvox:player-api:0.1.4` (`PlaybackHooks`,
-  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.14`
+  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.15`
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
   `PlaybackOptionsRow`, `ResumePlaybackOverlay`, `SharedPlayerActivity`,
   `BasePlayerViewModel`, all player preferences and shared theme enums).
 - Kinoshka uses the shared `PlayerControls` and the shared option row.
+  `KinoPlayerControls` supplies the original Kino rows: season/episode and
+  voiceover top-left, quality bottom-right before PiP. The player is Rust-only:
+  no backend switch, saved `legacy` is ignored, AAR only auto-fallbacks when the
+  Rust probe fails. Player settings are named "Настройки плеера"; stream loading
+  uses the expressive Material3 `LoadingIndicator`.
   `KinoPlayerControls` is a thin adapter now: it only supplies skip-intro,
   next-episode overlays, skip ranges and the sheet/panel slots. Episode
   prev/next goes through `PlayerViewModel.hasPrevious/playPrevious` and

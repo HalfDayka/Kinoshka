@@ -1566,9 +1566,6 @@ fun KinoApp() {
                                 LaunchedEffect(Unit) {
                                     proxySummary = proxySummaryText(loadProxyStore(settingsContext))
                                 }
-                                var rustPlayerCore by remember {
-                                    mutableStateOf(readRustPlayerCore(settingsContext))
-                                }
                                 SettingsScreen(
                                     onBack = { navController.popBackStack() },
                                     selectedThemeMode = vm.uiState.themeMode,
@@ -1578,11 +1575,6 @@ fun KinoApp() {
                                     selectedShowFpsCounter = vm.uiState.showFpsCounter,
                                     fastEpisodeLaunch = vm.uiState.fastEpisodeLaunch,
                                     onFastEpisodeLaunchChanged = vm::setFastEpisodeLaunch,
-                                    rustPlayerCore = rustPlayerCore,
-                                    onRustPlayerCoreChanged = { value ->
-                                        rustPlayerCore = value
-                                        writeRustPlayerCore(settingsContext, value)
-                                    },
                                     autoPlayNextEpisode = vm.uiState.autoPlayNextEpisode,
                                     onAutoPlayNextEpisodeChanged = vm::setAutoPlayNextEpisode,
                                     autoResumePlayback = vm.uiState.autoResumePlayback,
@@ -2539,33 +2531,6 @@ private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
 // Прокси списком (страницы в стиле Telegram). Старый одиночный
 // `stream_proxy_url` мигрирует в список при первом чтении.
 // ------------------------------------------------------------------
-
-private const val PLAYER_CORE_PREFS_NAME = "kino_player"
-private const val PLAYER_CORE_KEY = "player_core"
-
-/**
- * Reads the explicit player-core preference. Without a stored value the
- * effective default is Rust in debug builds and the AAR in release, matching
- * [hd.kinoshka.app.player.KinoMpvLib.selectBackend].
- */
-private fun readRustPlayerCore(context: Context): Boolean {
-    val stored = context.getSharedPreferences(PLAYER_CORE_PREFS_NAME, Context.MODE_PRIVATE)
-        .getString(PLAYER_CORE_KEY, null)
-        ?.trim()
-        ?.lowercase()
-    return when (stored) {
-        "rust" -> true
-        "legacy" -> false
-        else -> true
-    }
-}
-
-private fun writeRustPlayerCore(context: Context, rust: Boolean) {
-    context.getSharedPreferences(PLAYER_CORE_PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putString(PLAYER_CORE_KEY, if (rust) "rust" else "legacy")
-        .apply()
-}
 
 private const val PROXY_PREFS_NAME = "kinoshka_app_settings"
 private const val KEY_PROXY_URL_LEGACY = "stream_proxy_url"

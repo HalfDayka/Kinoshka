@@ -46,7 +46,7 @@ object PreferencesScreen : Screen {
 
     MpvExKinoPage(
       title = "Настройки плеера",
-      subtitle = "mpvEx · скорость, жесты, субтитры, декодер",
+      subtitle = "Плеер, звук, видео, субтитры и сеть",
       onBack = backstack::removeLastOrNull
     ) { topPad ->
       ProvidePreferenceLocals {
