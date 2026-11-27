@@ -13,9 +13,10 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
 - MPVox also publishes `app.mpvox:player-api:0.1.4` (`PlaybackHooks`,
-  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.11`
+  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.12`
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
-  `PlaybackOptionsRow`, `ResumePlaybackOverlay`, `SharedPlayerActivity`).
+  `PlaybackOptionsRow`, `ResumePlaybackOverlay`, `SharedPlayerActivity`,
+  `BasePlayerViewModel`, player preferences).
 - Kinoshka uses the shared `PlayerControls` and the shared option row.
   `KinoPlayerControls` is a thin adapter now: it only supplies skip-intro,
   next-episode overlays, skip ranges and the sheet/panel slots. Episode
@@ -25,7 +26,9 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   (back/key handling, playlist navigation, intent/file names, finish/result,
   background service, M3U) on top of `BasePlayerActivity` (window/insets,
   audio focus, noisy receiver, PiP hooks, MediaSession play/pause/seek and
-  metadata). MPVox uses
+  metadata). Both `PlayerViewModel` classes extend the shared
+  `BasePlayerViewModel`; MPVox's app class is only the factory, while Kino
+  keeps anime episode/quality/translation state. MPVox uses
   `MpvoxPlaybackStateStore`/`MpvoxMediaPlaybackServiceHost`; Kinoshka uses
   `KinoMediaPlaybackServiceHost` for its foreground service. App classes keep
   source resolution, resume persistence, overlays and preference-backed

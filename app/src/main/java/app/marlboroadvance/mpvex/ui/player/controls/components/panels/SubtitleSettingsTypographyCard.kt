@@ -279,11 +279,3 @@ fun resetTypography(preferences: SubtitlesPreferences) {
   MPVLib.setPropertyInt("sub-shadow-offset", preferences.shadowOffset.deleteAndGet())
   MPVLib.setPropertyString("sub-border-style", preferences.borderStyle.deleteAndGet().value)
 }
-
-enum class SubtitlesBorderStyle(
-  val value: String,
-  @param:StringRes val titleRes: Int,
-) {
-  OutlineAndShadow("outline-and-shadow", R.string.player_sheets_subtitles_border_style_outline_and_shadow),
-  OpaqueBox("opaque-box", R.string.player_sheets_subtitles_border_style_opaque_box),
-}

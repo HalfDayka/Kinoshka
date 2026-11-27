@@ -5,39 +5,6 @@ import hd.kinoshka.app.R
 import app.marlboroadvance.mpvex.preferences.DecoderPreferences
 import app.marlboroadvance.mpvex.preferences.preference.Preference
 
-enum class PlayerOrientation(
-  @param:StringRes val titleRes: Int,
-) {
-  Free(R.string.pref_player_orientation_free),
-  Video(R.string.pref_player_orientation_video),
-  Portrait(R.string.pref_player_orientation_portrait),
-  ReversePortrait(R.string.pref_player_orientation_reverse_portrait),
-  SensorPortrait(R.string.pref_player_orientation_sensor_portrait),
-  Landscape(R.string.pref_player_orientation_landscape),
-  ReverseLandscape(R.string.pref_player_orientation_reverse_landscape),
-  SensorLandscape(R.string.pref_player_orientation_sensor_landscape),
-}
-
-enum class SingleActionGesture(
-  @param:StringRes val titleRes: Int,
-) {
-  None(R.string.pref_gesture_double_tap_none),
-  Seek(R.string.pref_gesture_double_tap_seek),
-  PlayPause(R.string.pref_gesture_double_tap_play),
-  Custom(R.string.pref_gesture_double_tap_custom),
-}
-
-enum class CustomKeyCodes(
-  val keyCode: String,
-) {
-  DoubleTapLeft("MBTN_LEFT_DBL"),
-  DoubleTapCenter("MBTN_MID_DBL"),
-  DoubleTapRight("MBTN_RIGHT_DBL"),
-  MediaPrevious("PREV"),
-  MediaPlay("PLAYPAUSE"),
-  MediaNext("NEXT"),
-}
-
 enum class Debanding(
   @param:StringRes val titleRes: Int,
 ) {

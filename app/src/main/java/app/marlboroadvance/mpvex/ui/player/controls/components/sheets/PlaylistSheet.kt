@@ -69,18 +69,6 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-data class PlaylistItem(
-  val uri: Uri,
-  val title: String,
-  val index: Int,
-  val isPlaying: Boolean,
-  val progressPercent: Float = 0f, // 0-100, progress of video watched
-  val isWatched: Boolean = false,  // True if video is fully watched (100%)
-  val path: String = "", // Video path for thumbnail loading
-  val duration: String = "", // Duration in formatted string (e.g., "10:30")
-  val resolution: String = "", // Resolution (e.g., "1920x1080")
-)
-
 /**
  * LRU (Least Recently Used) cache for Bitmap thumbnails with a maximum size limit.
  * This prevents memory issues when dealing with large playlists (100+ videos).

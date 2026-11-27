@@ -13,6 +13,7 @@ import app.marlboroadvance.mpvex.preferences.SettingsManager
 import app.marlboroadvance.mpvex.preferences.SubtitlesPreferences
 import app.marlboroadvance.mpvex.preferences.preference.AndroidPreferenceStore
 import app.marlboroadvance.mpvex.preferences.preference.PreferenceStore
+import hd.kinoshka.app.BuildConfig
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.singleOf
 import org.koin.dsl.bind
@@ -28,7 +29,7 @@ val PreferencesModule =
     singleOf(::DecoderPreferences)
     singleOf(::SubtitlesPreferences)
     singleOf(::AudioPreferences)
-    singleOf(::AdvancedPreferences)
+    single { AdvancedPreferences(get(), BuildConfig.DEBUG) }
     single { BrowserPreferences(get(), androidContext()) }
     singleOf(::FoldersPreferences)
     singleOf(::SettingsManager)

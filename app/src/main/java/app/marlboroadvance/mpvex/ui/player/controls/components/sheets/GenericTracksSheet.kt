@@ -123,14 +123,12 @@ fun getTrackTitle(
         R.string.player_sheets_track_title_w_lang,
         track.id,
         displayTitle!!,
-        track.lang,
+        track.lang.orEmpty(),
       )
     hasTitle -> stringResource(R.string.player_sheets_track_title_wo_lang, track.id, displayTitle!!)
-    hasLang -> stringResource(R.string.player_sheets_track_lang_wo_title, track.id, track.lang)
+    hasLang -> stringResource(R.string.player_sheets_track_lang_wo_title, track.id, track.lang.orEmpty())
     track.isSubtitle -> stringResource(R.string.player_sheets_chapter_title_substitute_subtitle, track.id)
     track.isAudio -> stringResource(R.string.player_sheets_chapter_title_substitute_audio, track.id)
     else -> ""
   }
 }
-
-
