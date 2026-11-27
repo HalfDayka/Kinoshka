@@ -9,9 +9,6 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.AudioManager
-import android.media.MediaMetadata
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.PowerManager
@@ -472,23 +469,6 @@ class PlayerActivity :
     shaderPerformanceMonitor.checkPerformance(currentDropCount)
   }
 
-  // ==================== MediaSession ====================
-
-  /**
-   * MediaSession for integration with system media controls, Android Auto, and Wear OS.
-   */
-  private lateinit var mediaSession: MediaSession
-
-  /**
-   * Tracks whether MediaSession has been successfully initialized.
-   */
-  private var mediaSessionInitialized = false
-
-  /**
-   * Builder for MediaSession playback states.
-   */
-  private lateinit var playbackStateBuilder: PlaybackState.Builder
-
   // ==================== Audio Focus ====================
 
   override fun isPlayerPaused(): Boolean = viewModel.paused ?: false
@@ -496,6 +476,10 @@ class PlayerActivity :
   override fun pausePlayer() = viewModel.pause()
 
   override fun unpausePlayer() = viewModel.unpause()
+
+  override fun playbackPositionMs(): Long = (viewModel.pos ?: 0) * 1000L
+
+  override fun seekPlayerTo(positionMs: Long) = viewModel.seekTo((positionMs / 1000).toInt())
 
   override fun onAudioFocusDuck() {
     MPVLib.command("multiply", "volume", "0.5")
@@ -541,7 +525,6 @@ class PlayerActivity :
     setupBackPressHandler()
     setupPlayerControls()
     setupPipHelper()
-    setupMediaSession()
 
     setAnimeExtras(intent.extras)
     setMovieSeriesExtras(intent.extras)
@@ -808,7 +791,6 @@ class PlayerActivity :
       cleanupMPV()
       cleanupAudio()
       cleanupCast()
-      releaseMediaSession()
 
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val powerManager = getSystemService(POWER_SERVICE) as? PowerManager
@@ -5882,105 +5864,6 @@ class PlayerActivity :
    * Restores system UI to normal state (shows status and navigation bars).
    * Called when finishing the activity to return to normal Android UI.
    */
-
-  // ==================== MediaSession ====================
-
-  /**
-   * Initializes MediaSession for integration with system media controls.
-   * Supports Android Auto, Wear OS, Bluetooth controls, and notification controls.
-   */
-  private fun setupMediaSession() {
-    runCatching {
-      mediaSession =
-        MediaSession(this, TAG).apply {
-          setCallback(
-            object : MediaSession.Callback() {
-              override fun onPlay() {
-                viewModel.unpause()
-                updateMediaSessionPlaybackState(isPlaying = true)
-              }
-
-              override fun onPause() {
-                viewModel.pause()
-                updateMediaSessionPlaybackState(isPlaying = false)
-              }
-
-              override fun onSeekTo(pos: Long) {
-                viewModel.seekTo((pos / 1000).toInt())
-                updateMediaSessionPlaybackState(isPlaying = viewModel.paused == false)
-              }
-            },
-          )
-          isActive = true
-        }
-      playbackStateBuilder =
-        PlaybackState
-          .Builder()
-          .setActions(
-            PlaybackState.ACTION_PLAY or
-              PlaybackState.ACTION_PAUSE or
-              PlaybackState.ACTION_PLAY_PAUSE or
-              PlaybackState.ACTION_SEEK_TO,
-          )
-      mediaSessionInitialized = true
-    }.onFailure { e ->
-      Log.e(TAG, "Failed to initialize MediaSession", e)
-      mediaSessionInitialized = false
-    }
-  }
-
-  /**
-   * Updates MediaSession playback state (playing/paused).
-   *
-   * @param isPlaying true if currently playing, false if paused
-   */
-  private fun updateMediaSessionPlaybackState(isPlaying: Boolean) {
-    if (!mediaSessionInitialized) return
-    runCatching {
-      val state = if (isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-      val positionMs = (viewModel.pos ?: 0) * 1000L
-      mediaSession.setPlaybackState(
-        playbackStateBuilder
-          .setState(state, positionMs, if (isPlaying) 1.0f else 0f)
-          .build(),
-      )
-    }.onFailure { e -> Log.e(TAG, "Error updating playback state", e) }
-  }
-
-  /**
-   * Updates MediaSession metadata (title, duration, etc.).
-   *
-   * @param title The media title
-   * @param durationMs The media duration in milliseconds
-   */
-  private fun updateMediaSessionMetadata(
-    title: String,
-    durationMs: Long,
-  ) {
-    if (!mediaSessionInitialized) return
-    runCatching {
-      val metadata =
-        MediaMetadata
-          .Builder()
-          .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-          .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
-          .build()
-      mediaSession.setMetadata(metadata)
-    }.onFailure { e -> Log.e(TAG, "Error updating metadata", e) }
-  }
-
-  /**
-   * Releases MediaSession resources.
-   * Called during activity cleanup.
-   */
-  private fun releaseMediaSession() {
-    if (!mediaSessionInitialized) return
-    runCatching {
-      mediaSession.isActive = false
-      mediaSession.release()
-    }.onFailure { e -> Log.e(TAG, "Error releasing MediaSession", e) }
-    mediaSessionInitialized = false
-  }
 
   // ==================== Background Playback Service ====================
 
