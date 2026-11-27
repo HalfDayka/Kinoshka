@@ -5,14 +5,6 @@ import hd.kinoshka.app.R
 import app.marlboroadvance.mpvex.preferences.DecoderPreferences
 import app.marlboroadvance.mpvex.preferences.preference.Preference
 
-enum class Debanding(
-  @param:StringRes val titleRes: Int,
-) {
-  None(R.string.player_sheets_deband_none),
-  CPU(R.string.player_sheets_deband_cpu),
-  GPU(R.string.player_sheets_deband_gpu),
-}
-
 enum class MPVProfile(
   val displayName: String,
   val value: String,

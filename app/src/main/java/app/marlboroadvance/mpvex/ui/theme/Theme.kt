@@ -271,14 +271,6 @@ fun MpvexTheme(content: @Composable () -> Unit) {
     }
 }
 
-enum class DarkMode(
-    @param:StringRes val titleRes: Int,
-) {
-    Dark(R.string.pref_appearance_darkmode_dark),
-    Light(R.string.pref_appearance_darkmode_light),
-    System(R.string.pref_appearance_darkmode_system),
-}
-
 private const val RIPPLE_DRAGGED_ALPHA = .5f
 private const val RIPPLE_FOCUSED_ALPHA = .6f
 private const val RIPPLE_HOVERED_ALPHA = .4f
