@@ -267,7 +267,7 @@ dependencies {
     // Shared libmpv/JNI engine and player UI contracts from MPVox (mavenLocal).
     implementation("app.mpvox:mpv-engine:0.1.0")
     implementation("app.mpvox:player-api:0.1.3")
-    implementation("app.mpvox:player-ui:0.1.8")
+    implementation("app.mpvox:player-ui:0.1.9")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
