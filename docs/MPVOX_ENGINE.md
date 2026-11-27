@@ -13,20 +13,23 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
 - MPVox also publishes `app.mpvox:player-api:0.1.4` (`PlaybackHooks`,
-  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.10`
+  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.11`
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
-  `PlaybackOptionsRow`, `ResumePlaybackOverlay`).
+  `PlaybackOptionsRow`, `ResumePlaybackOverlay`, `SharedPlayerActivity`).
 - Kinoshka uses the shared `PlayerControls` and the shared option row.
   `KinoPlayerControls` is a thin adapter now: it only supplies skip-intro,
   next-episode overlays, skip ranges and the sheet/panel slots. Episode
   prev/next goes through `PlayerViewModel.hasPrevious/playPrevious` and
   `hasNext/playNext`, so the shared centre buttons work for anime too.
-  Both `PlayerActivity` classes now extend the shared `BasePlayerActivity`
-  (window/insets, audio focus, noisy receiver, PiP hooks, MediaSession
-  play/pause/seek and metadata). MPVox uses
+  Both `PlayerActivity` classes now extend the shared `SharedPlayerActivity`
+  (back/key handling, playlist navigation, intent/file names, finish/result,
+  background service, M3U) on top of `BasePlayerActivity` (window/insets,
+  audio focus, noisy receiver, PiP hooks, MediaSession play/pause/seek and
+  metadata). MPVox uses
   `MpvoxPlaybackStateStore`/`MpvoxMediaPlaybackServiceHost`; Kinoshka uses
-  `KinoMediaPlaybackServiceHost` for its foreground service. App classes only
-  supply `playbackPositionMs()` and `seekPlayerTo()` plus their playback state.
+  `KinoMediaPlaybackServiceHost` for its foreground service. App classes keep
+  source resolution, resume persistence, overlays and preference-backed
+  window setup.
 - `hd.kinoshka.app.player.KinoPlaybackHooks` maps anime qualities,
   translations, seasons and episodes onto the shared rows. It preserves the old
   semantics: quality labels come from ladder keys with `Auto` first, episodes
@@ -62,10 +65,3 @@ the API changes, and update the dependencies in `app/build.gradle.kts`.
 A pre-integration copy is at `C:\Temp\opencode\kino-before-engine`:
 `AndroidRustCore.kt`, `app-player/` (`KinoMpvLib`, `RustMpvSession`),
 `rust-src/jni_bridge.rs`, and the Gradle/ProGuard files.
-
-
-
-
-
-
-

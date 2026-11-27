@@ -23,10 +23,8 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
-import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.ui.Modifier
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
@@ -104,10 +102,10 @@ import java.io.File
  */
 @Suppress("TooManyFunctions", "LargeClass")
 class PlayerActivity :
-  BasePlayerActivity(),
+  SharedPlayerActivity(),
   PlayerControlsHost {
   override val activity: android.app.Activity get() = this
-  private val playbackServiceHost: app.mpvox.player.api.MediaPlaybackServiceHost by lazy {
+  override val playbackServiceHost: app.mpvox.player.api.MediaPlaybackServiceHost by lazy {
     KinoMediaPlaybackServiceHost(this)
   }
 
@@ -214,81 +212,20 @@ class PlayerActivity :
   // ==================== State Management ====================
 
   /**
-   * Current video file name being played.
-   */
-  private var fileName = ""
-
-  /**
-   * Unique identifier for the current media, used for saving/loading playback state.
-   * For network streams, this includes a hash of the URI to ensure uniqueness.
-   */
-  private var mediaIdentifier = ""
-
-  /**
-   * Playlist of URIs for sequential playback
-   */
-  internal var playlist: List<Uri> = emptyList()
-
-  /**
-   * Current index in the playlist
-   */
-  internal var playlistIndex: Int = 0
-
-  /**
-   * Shuffled order of playlist indices (when shuffle is enabled)
-   */
-  private var shuffledIndices: List<Int> = emptyList()
-
-  /**
-   * Current position in shuffled playlist (when shuffle is enabled)
-   */
-  private var shuffledPosition: Int = 0
-
-  /**
-   * Playlist ID for tracking play history (optional, only for custom playlists)
-   */
-  private var playlistId: Int? = null
-
-  /**
-   * Tracks the starting offset of the loaded playlist window in the full playlist.
-   * Used for windowed loading to prevent ANR with large playlists.
-   */
-  private var playlistWindowOffset: Int = 0
-
-  /**
-   * Total count of items in the full playlist (when using windowed loading).
-   * -1 means unknown or not using windowed loading.
-   */
-  var playlistTotalCount: Int = -1
-    private set
-
-  /**
-   * Indicates whether the current playlist is an M3U playlist sourced from database.
-   * Used to skip thumbnail/metadata extraction for network streams.
-   */
-  private var isM3uPlaylist: Boolean = false
-
-  /**
    * Helper for managing Picture-in-Picture mode.
    */
   private lateinit var pipHelper: MPVPipHelper
 
-  private var isReady = false // Single flag: true when video loaded and ready
-  private var isUserFinishing = false
-  private var isManualBackgroundPlayback = false // Track manual background playback trigger
-  private var mpvInitialized = false // Track MPV initialization state
 
   // mpv core quit itself ("event: shutdown") while this activity is still showing. After that
   // the handle accepts property writes but silently eats every loadfile — retries, fallbacks
   // and «Повторить» all spin forever. Lazy recovery: the next loadfile rebuilds the core first.
   @Volatile private var mpvCoreDead = false
   private val mpvReinitLock = Any()
-  private var savePlaybackStateJob: kotlinx.coroutines.Job? = null // Track ongoing save job
   // Saves must not live on lifecycleScope: androidx dispatches ON_DESTROY from
   // onActivityPreDestroyed, so lifecycleScope is already cancelled when onDestroy's join
   // runs and the final save dies with JobCancellationException, losing the resume position.
   private val playbackStateSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private var wasPlayingBeforePause = false // Track if video was playing before pause
   private var pendingSeekPosition: Double? = null // Track position to seek back to after quality change
   // Collaps exposes several audio renditions inside one HLS master; the chosen dub carries
   // its zero-based index and we apply it once mpv has built the track list.
@@ -481,6 +418,89 @@ class PlayerActivity :
 
   override fun seekPlayerTo(positionMs: Long) = viewModel.seekTo((positionMs / 1000).toInt())
 
+  override fun playerPauseUnpause() = viewModel.pauseUnpause()
+
+  override fun playerChangeVolumeBy(delta: Int) = viewModel.changeVolumeBy(delta)
+
+  override fun playerDisplayVolumeSlider() = viewModel.displayVolumeSlider()
+
+  override fun playerHandleLeftDoubleTap() = viewModel.handleLeftDoubleTap()
+
+  override fun playerHandleRightDoubleTap() = viewModel.handleRightDoubleTap()
+
+  override fun playerShowControls() = viewModel.showControls()
+
+  override fun playerHideControls() = viewModel.hideControls()
+
+  override fun shouldRepeatPlaylist(): Boolean = viewModel.shouldRepeatPlaylist()
+
+  override fun isShuffleEnabled(): Boolean = viewModel.shuffleEnabled.value
+
+  override fun isTrackSheetOpen(): Boolean =
+    viewModel.sheetShown.value == Sheets.SubtitleTracks ||
+      viewModel.sheetShown.value == Sheets.AudioTracks
+
+  override fun isNoSheetOpen(): Boolean = viewModel.sheetShown.value == Sheets.None
+
+  override fun dismissPlayerOverlays(): Boolean {
+    if (viewModel.sheetShown.value != Sheets.None) {
+      viewModel.sheetShown.update { Sheets.None }
+      viewModel.showControls()
+      return true
+    }
+    if (viewModel.panelShown.value != Panels.None) {
+      viewModel.panelShown.update { Panels.None }
+      viewModel.showControls()
+      return true
+    }
+    return false
+  }
+
+  override fun handleDpadKey(keyCode: Int, event: KeyEvent?): Boolean? {
+    val isDpad =
+      keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+        keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+        keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+        keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+    val isCenter = keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
+    if (!isDpad && !isCenter) return null
+    if (isTrackSheetOpen()) return null
+
+    if (isCenter) {
+      if (!viewModel.controlsShown.value) {
+        viewModel.showControls()
+        return true
+      }
+      return null
+    }
+
+    // On TV the first D-pad press only reveals the controls; the second
+    // one navigates/seeks so a stray press cannot skip the video.
+    if (!viewModel.controlsShown.value) {
+      viewModel.showControls()
+      return true
+    }
+    if (isNoSheetOpen()) {
+      when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+          viewModel.handleRightDoubleTap()
+          return true
+        }
+        KeyEvent.KEYCODE_DPAD_LEFT -> {
+          viewModel.handleLeftDoubleTap()
+          return true
+        }
+      }
+    }
+    return null
+  }
+
+  override fun forwardKeyToPlayer(event: KeyEvent): Boolean = player.onKey(event)
+
+  override fun playbackDurationSeconds(): Int? = viewModel.duration
+
+  override fun playbackPositionSeconds(): Int? = viewModel.pos
+
   override fun onAudioFocusDuck() {
     MPVLib.command("multiply", "volume", "0.5")
   }
@@ -637,65 +657,6 @@ class PlayerActivity :
 
     window.attributes.layoutInDisplayCutoutMode =
       WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-  }
-
-  override fun attachBaseContext(newBase: Context?) {
-    if (newBase == null) {
-      super.attachBaseContext(null)
-      return
-    }
-
-    val originalConfiguration = newBase.resources.configuration
-    val contextToUse =
-      if (originalConfiguration.fontScale == 1f) {
-        newBase
-      } else {
-        val updatedConfiguration = Configuration(originalConfiguration).apply { fontScale = 1f }
-        val configurationContext = newBase.createConfigurationContext(updatedConfiguration)
-        val configurationDisplayMetrics = configurationContext.resources.displayMetrics
-        @Suppress("DEPRECATION") // фиксация масштаба шрифтов для плеера; замены поля нет
-        configurationDisplayMetrics.scaledDensity = updatedConfiguration.fontScale * configurationDisplayMetrics.density
-        configurationContext
-      }
-
-    super.attachBaseContext(contextToUse)
-  }
-
-  private fun setupBackPressHandler() {
-    onBackPressedDispatcher.addCallback(
-      this,
-      object : OnBackPressedCallback(true) {
-        @RequiresApi(Build.VERSION_CODES.P)
-        override fun handleOnBackPressed() {
-          handleBackPress()
-        }
-      },
-    )
-  }
-
-  @RequiresApi(Build.VERSION_CODES.P)
-  private fun handleBackPress() {
-    // Dismiss overlays first
-    if (viewModel.sheetShown.value != Sheets.None) {
-      viewModel.sheetShown.update { Sheets.None }
-      viewModel.showControls()
-      return
-    }
-
-    if (viewModel.panelShown.value != Panels.None) {
-      viewModel.panelShown.update { Panels.None }
-      viewModel.showControls()
-      return
-    }
-
-    // Check if auto PIP is enabled - enter PIP mode instead of finishing
-    if (playerPreferences.autoPiPOnNavigation.get() && isReady) {
-      enterPipModeSafely()
-      return
-    }
-
-    isUserFinishing = true
-    finish()
   }
 
   @RequiresApi(Build.VERSION_CODES.P)
@@ -873,47 +834,6 @@ class PlayerActivity :
     }
 
     super.onPause()
-  }
-
-  @RequiresApi(Build.VERSION_CODES.P)
-  override fun finish() {
-    runCatching {
-      // Don't restore UI during normal finish to prevent flickering
-      // System will handle UI restoration automatically
-      isReady = false
-      
-      // Clean up service when finishing
-      if (playbackServiceHost.isPlaybackServiceBound) {
-        endBackgroundPlayback()
-      }
-      
-      setReturnIntent()
-    }.onFailure { e ->
-      Log.e(TAG, "Error during finish", e)
-    }
-
-    super.finish()
-  }
-
-  // finishAndRemoveTask() was added in API 21, but since our minSdk is 26, it's always available
-  override fun finishAndRemoveTask() {
-    runCatching {
-      // Don't restore UI during normal finish to prevent flickering
-      // System will handle UI restoration automatically
-      isReady = false
-      isUserFinishing = true
-      
-      // Clean up service when finishing
-      if (playbackServiceHost.isPlaybackServiceBound) {
-        endBackgroundPlayback()
-      }
-      
-      setReturnIntent()
-    }.onFailure { e ->
-      Log.e(TAG, "Error during finishAndRemoveTask", e)
-    }
-
-    super.finishAndRemoveTask()
   }
 
   override fun onStop() {
@@ -3786,134 +3706,6 @@ class PlayerActivity :
     }
 
   /**
-   * Extracts and resolves the file name from the intent.
-   *
-   * @param intent The intent containing the file URI
-   * @return The display name of the file, or empty string if not found
-   */
-  private fun getFileName(intent: Intent): String {
-    // First check if a custom title/filename was provided via intent extras
-    intent.getStringExtra("title")?.let { return it }
-    intent.getStringExtra("filename")?.let { return it }
-
-    val uri = extractUriFromIntent(intent) ?: return ""
-
-    // Try content resolver first for content:// URIs
-    getDisplayNameFromUri(uri)?.let { return it }
-
-    // Extract filename from URL/URI
-    return extractFileNameFromUri(uri)
-  }
-
-  /**
-   * Extracts filename from URI, handling URL encoding and network URLs properly.
-   * For network streams, returns a temporary name that will be updated async via HTTP headers.
-   *
-   * @param uri The URI to extract filename from
-   * @return The extracted filename
-   */
-  private fun extractFileNameFromUri(uri: Uri): String {
-    // For HTTP/HTTPS URLs, extract from path (will be updated async via HTTP headers)
-    if (HttpUtils.isNetworkStream(uri)) {
-      // Get the last path segment and decode URL encoding
-      val path = uri.path ?: return uri.host ?: "Network Stream"
-      val lastSegment = path.substringAfterLast("/")
-
-      if (lastSegment.isNotBlank()) {
-        // Decode URL encoding (e.g., %20 -> space)
-        return try {
-          java.net.URLDecoder.decode(lastSegment, "UTF-8")
-            .substringBefore("?") // Remove query parameters
-            .substringBefore("#") // Remove fragments (only for network streams)
-            .takeIf { it.isNotBlank() } ?: uri.host ?: "Network Stream"
-        } catch (e: Exception) {
-          lastSegment
-            .substringBefore("?")
-            .substringBefore("#")
-        }
-      }
-
-      // If no filename in path, use hostname
-      return uri.host ?: "Network Stream"
-    }
-
-    // For file:// and content:// URIs - preserve # characters as they're part of the filename
-    val lastSegment = uri.lastPathSegment?.substringAfterLast("/") ?: uri.path ?: "Unknown Video"
-    
-    // For local files, only decode URL encoding but preserve # characters
-    return try {
-      java.net.URLDecoder.decode(lastSegment, "UTF-8")
-    } catch (e: Exception) {
-      lastSegment
-    }
-  }
-
-  /**
-   * Gets the display title for a playlist item URI.
-   *
-   * @param uri The URI to get the title for
-   * @return The display name/title of the file
-   */
-  internal fun getPlaylistItemTitle(uri: Uri): String {
-    // Try content resolver first for content:// URIs
-    getDisplayNameFromUri(uri)?.let { return it }
-
-    // Extract filename from URL/URI
-    return extractFileNameFromUri(uri)
-  }
-
-  /**
-   * Plays a playlist item by index.
-   *
-   * @param index The index of the playlist item to play
-   */
-  internal fun playPlaylistItem(index: Int) {
-    if (index in playlist.indices) {
-      loadPlaylistItem(index)
-    }
-  }
-
-  /**
-   * Extracts the URI from the intent based on intent type.
-   *
-   * @param intent The intent to extract URI from
-   * @return The extracted URI, or null if not found
-   */
-  private fun extractUriFromIntent(intent: Intent): Uri? =
-    if (intent.type == "text/plain") {
-      intent.getStringExtra(Intent.EXTRA_TEXT)?.toUri()
-    } else {
-      intent.data ?: if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-      } else {
-        @Suppress("DEPRECATION")
-        intent.getParcelableExtra(Intent.EXTRA_STREAM)
-      }
-    }
-
-  /**
-   * Queries the content resolver to get the display name for a URI.
-   *
-   * @param uri The URI to query
-   * @return The display name, or null if not found
-   */
-  private fun getDisplayNameFromUri(uri: Uri): String? =
-    runCatching {
-      contentResolver
-        .query(
-          uri,
-          arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
-          null,
-          null,
-          null,
-        )?.use { cursor ->
-          if (cursor.moveToFirst()) cursor.getString(0) else null
-        }
-    }.onFailure { e ->
-      Log.e(TAG, "Error getting display name from URI", e)
-    }.getOrNull()
-
-  /**
    * Converts the intent URI to a playable URI string for MPV.
    *
    * @param intent The intent containing the file URI
@@ -3925,29 +3717,6 @@ class PlayerActivity :
       uri.toUri().openContentFd(this)
     } else {
       uri
-    }
-  }
-
-  /**
-   * Handles device configuration changes.
-   *
-   * @param newConfig The new configuration
-   */
-  override fun onConfigurationChanged(newConfig: Configuration) {
-    super.onConfigurationChanged(newConfig)
-    if (isReady) {
-      handleConfigurationChange()
-    }
-  }
-
-  /**
-   * Handles configuration changes by updating video aspect ratio.
-   */
-  private fun handleConfigurationChange() {
-    if (!isInPictureInPictureMode) {
-      // Configuration changes don't affect aspect ratio
-    } else {
-      viewModel.hideControls()
     }
   }
 
@@ -5309,22 +5078,6 @@ class PlayerActivity :
   // ==================== Intent and Result Management ====================
 
   /**
-   * Sets the result intent with current playback position and duration.
-   * Called when activity is finishing to return data to caller.
-   */
-  private fun setReturnIntent() {
-    Log.d(TAG, "Setting return intent")
-
-    val resultIntent =
-      Intent(RESULT_INTENT).apply {
-        viewModel.pos?.let { putExtra("position", it * MILLISECONDS_TO_SECONDS) }
-        viewModel.duration?.let { putExtra("duration", it * MILLISECONDS_TO_SECONDS) }
-      }
-
-    setResult(RESULT_OK, resultIntent)
-  }
-
-  /**
    * Handles new intents to load a different file without recreating the activity.
    *
    * Very different cases land here (the activity is singleTask):
@@ -5737,348 +5490,12 @@ class PlayerActivity :
       }
   }
 
-  // ==================== Key Event Handling ====================
-
-  /**
-   * Handles hardware key down events for player control.
-   * Supports D-pad navigation, media keys, and volume controls.
-   *
-   * @param keyCode The key code
-   * @param event The key event
-   * @return true if event was handled, false otherwise
-   */
-  @Suppress("ReturnCount", "CyclomaticComplexMethod", "LongMethod")
-  override fun onKeyDown(
-    keyCode: Int,
-    event: KeyEvent?,
-  ): Boolean {
-    val isTrackSheetOpen =
-      viewModel.sheetShown.value == Sheets.SubtitleTracks ||
-        viewModel.sheetShown.value == Sheets.AudioTracks
-    val isNoSheetOpen = viewModel.sheetShown.value == Sheets.None
-
-    when (keyCode) {
-      KeyEvent.KEYCODE_DPAD_UP,
-      KeyEvent.KEYCODE_DPAD_DOWN,
-      KeyEvent.KEYCODE_DPAD_RIGHT,
-      KeyEvent.KEYCODE_DPAD_LEFT,
-        -> {
-        if (isTrackSheetOpen) {
-          return super.onKeyDown(keyCode, event)
-        }
-
-        // ТВ-пульт: вслепую ничего не жмём и фокус не двигаем —
-        // первое нажатие только показывает интерфейс плеера.
-        if (!viewModel.controlsShown.value) {
-          viewModel.showControls()
-          return true
-        }
-
-        if (isNoSheetOpen) {
-          when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-              viewModel.handleRightDoubleTap()
-              return true
-            }
-
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-              viewModel.handleLeftDoubleTap()
-              return true
-            }
-          }
-        }
-        return super.onKeyDown(keyCode, event)
-      }
-
-      KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-        if (isTrackSheetOpen) {
-          return super.onKeyDown(keyCode, event)
-        }
-        // ТВ-пульт: ОК при скрытом интерфейсе показывает его, а не кликает в пустоту.
-        if (!viewModel.controlsShown.value) {
-          viewModel.showControls()
-          return true
-        }
-        return super.onKeyDown(keyCode, event)
-      }
-
-      KeyEvent.KEYCODE_SPACE -> {
-        viewModel.pauseUnpause()
-        return true
-      }
-
-      KeyEvent.KEYCODE_VOLUME_UP -> {
-        viewModel.changeVolumeBy(1)
-        viewModel.displayVolumeSlider()
-        return true
-      }
-
-      KeyEvent.KEYCODE_VOLUME_DOWN -> {
-        viewModel.changeVolumeBy(-1)
-        viewModel.displayVolumeSlider()
-        return true
-      }
-
-      KeyEvent.KEYCODE_MEDIA_STOP -> {
-        finishAndRemoveTask()
-        return true
-      }
-
-      KeyEvent.KEYCODE_MEDIA_REWIND -> {
-        viewModel.handleLeftDoubleTap()
-        return true
-      }
-
-      KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-        viewModel.handleRightDoubleTap()
-        return true
-      }
-
-      else -> {
-        event?.let { player.onKey(it) }
-        return super.onKeyDown(keyCode, event)
-      }
-    }
-  }
-
-  /**
-   * Handles hardware key up events for player control.
-   *
-   * @param keyCode The key code
-   * @param event The key event
-   * @return true if event was handled, false otherwise
-   */
-  override fun onKeyUp(
-    keyCode: Int,
-    event: KeyEvent?,
-  ): Boolean {
-    event?.let {
-      if (player.onKey(it)) return true
-    }
-    return super.onKeyUp(keyCode, event)
-  }
-
-  // ==================== System UI Management ====================
-
-  /**
-   * Restores system UI to normal state (shows status and navigation bars).
-   * Called when finishing the activity to return to normal Android UI.
-   */
-
-  // ==================== Background Playback Service ====================
-
-  /**
-   * Starts the background playback service through the shared host contract.
-   */
-  private fun startBackgroundPlayback() {
-    if (fileName.isBlank() || !isReady) {
-      Log.w(TAG, "Cannot start background playback: video not ready")
-      return
-    }
-    if (playbackServiceHost.isPlaybackServiceBound) {
-      Log.d(TAG, "Service already bound, skipping start")
-      return
-    }
-    val artist = runCatching { MPVLib.getPropertyString("metadata/artist") }.getOrNull() ?: ""
-    val thumbnail = runCatching { MPVLib.grabThumbnail(1080) }.getOrNull()
-    playbackServiceHost.startPlaybackService(fileName, artist, thumbnail)
-  }
-
-  /**
-   * Stops the background playback service through the shared host contract.
-   */
-  private fun endBackgroundPlayback() {
-    playbackServiceHost.stopPlaybackService()
-  }
-
-  /**
-   * Manually triggers background playback when the user clicks the background playback button.
-   * This works independently of the automaticBackgroundPlayback preference.
-   */
-  @RequiresApi(Build.VERSION_CODES.P)
-  override fun isTvDevice(): Boolean = hd.kinoshka.app.util.isTvDevice(this)
-
-override fun triggerBackgroundPlayback() {
-    if (fileName.isBlank() || !isReady) {
-      Log.w(TAG, "Cannot trigger background playback: video not ready")
-      return
-    }
-
-    Log.d(TAG, "User triggered background playback")
-    
-    // Set flag to enable background playback (same logic as automatic)
-    isManualBackgroundPlayback = true
-    
-    // Restore system UI before going to background
-    restoreSystemUI()
-    
-    // Move to background by going to home screen (same behavior as automatic)
-    val intent = Intent(Intent.ACTION_MAIN).apply {
-      addCategory(Intent.CATEGORY_HOME)
-      flags = Intent.FLAG_ACTIVITY_NEW_TASK
-    }
-    startActivity(intent)
-  }
-
   // ==================== Playlist Management ====================
-
-  /**
-   * Check if there's a next video in the playlist
-   */
-  fun hasNext(): Boolean {
-    if (playlist.isEmpty()) return false
-
-    // With repeat ALL, there's always a "next" (loops back to beginning)
-    if (viewModel.shouldRepeatPlaylist()) return true
-
-    // Use total count if we're doing windowed loading, otherwise use playlist size
-    val effectiveSize = if (playlistTotalCount > 0) playlistTotalCount else playlist.size
-
-    return if (viewModel.shuffleEnabled.value) {
-      shuffledPosition < shuffledIndices.size - 1
-    } else {
-      playlistIndex < effectiveSize - 1
-    }
-  }
-
-  /**
-   * Check if there's a previous video in the playlist
-   */
-  fun hasPrevious(): Boolean {
-    if (playlist.isEmpty()) return false
-
-    // With repeat ALL, there's always a "previous" (loops back to end)
-    if (viewModel.shouldRepeatPlaylist()) return true
-
-    return if (viewModel.shuffleEnabled.value) {
-      shuffledPosition > 0
-    } else {
-      playlistIndex > 0
-    }
-  }
-
-  /**
-   * Generate shuffled indices for the playlist
-   */
-  private fun generateShuffledIndices() {
-    if (playlist.isEmpty()) return
-
-    // Create a list of all indices except the current one
-    val indices = playlist.indices.filter { it != playlistIndex }.toMutableList()
-    indices.shuffle()
-
-    // Put current index at the beginning
-    shuffledIndices = listOf(playlistIndex) + indices
-    shuffledPosition = 0
-  }
-
-  /**
-   * Called when shuffle is toggled on/off
-   */
-  fun onShuffleToggled(enabled: Boolean) {
-    if (enabled && playlist.isNotEmpty()) {
-      generateShuffledIndices()
-    } else {
-      shuffledIndices = emptyList()
-      shuffledPosition = 0
-    }
-  }
-
-  /**
-   * Play the next video in the playlist
-   */
-  fun playNext() {
-    if (playlist.isEmpty()) return
-
-    // Use total count if we're doing windowed loading, otherwise use playlist size
-    val effectiveSize = if (playlistTotalCount > 0) playlistTotalCount else playlist.size
-
-    if (viewModel.shuffleEnabled.value) {
-      // Initialize shuffle if not done yet
-      if (shuffledIndices.isEmpty()) {
-        generateShuffledIndices()
-      }
-
-      // Move to next position
-      if (shuffledPosition < shuffledIndices.size - 1) {
-        shuffledPosition++
-        playlistIndex = shuffledIndices[shuffledPosition]
-        loadPlaylistItem(playlistIndex)
-      } else if (viewModel.shouldRepeatPlaylist()) {
-        // At end of shuffled playlist with repeat ALL: regenerate and restart
-        generateShuffledIndices()
-        shuffledPosition = 0
-        playlistIndex = shuffledIndices[0]
-        loadPlaylistItem(playlistIndex)
-      }
-    } else {
-      // Normal sequential playback
-      if (playlistIndex < effectiveSize - 1) {
-        playlistIndex++
-        loadPlaylistItem(playlistIndex)
-      } else if (viewModel.shouldRepeatPlaylist()) {
-        // At end of playlist with repeat ALL: restart from beginning
-        playlistIndex = 0
-        loadPlaylistItem(0)
-      }
-    }
-  }
-
-  /**
-   * Play the previous video in the playlist
-   */
-  fun playPrevious() {
-    if (playlist.isEmpty()) return
-
-    // Use total count if we're doing windowed loading, otherwise use playlist size
-    val effectiveSize = if (playlistTotalCount > 0) playlistTotalCount else playlist.size
-
-    if (viewModel.shuffleEnabled.value) {
-      // Initialize shuffle if not done yet
-      if (shuffledIndices.isEmpty()) {
-        generateShuffledIndices()
-      }
-
-      // Move to previous position
-      if (shuffledPosition > 0) {
-        shuffledPosition--
-        playlistIndex = shuffledIndices[shuffledPosition]
-        loadPlaylistItem(playlistIndex)
-      } else if (viewModel.shouldRepeatPlaylist()) {
-        // At beginning of shuffled playlist with repeat ALL: go to end
-        shuffledPosition = shuffledIndices.size - 1
-        playlistIndex = shuffledIndices[shuffledPosition]
-        loadPlaylistItem(playlistIndex)
-      }
-    } else {
-      // Normal sequential playback
-      if (playlistIndex > 0) {
-        playlistIndex--
-        loadPlaylistItem(playlistIndex)
-      } else if (viewModel.shouldRepeatPlaylist()) {
-        // At beginning of playlist with repeat ALL: go to last item
-        playlistIndex = effectiveSize - 1
-        loadPlaylistItem(playlistIndex)
-      }
-    }
-  }
-
-  /**
-   * Load a playlist item by index
-   */
-  private fun loadPlaylistItem(index: Int) {
-    // All items are loaded - just validate index and load directly
-    if (index < 0 || index >= playlist.size) {
-      Log.e(TAG, "Invalid playlist index: $index (playlist size: ${playlist.size})")
-      return
-    }
-    loadPlaylistItemInternal(index)
-  }
 
   /**
    * Internal method to load a playlist item
    */
-  private fun loadPlaylistItemInternal(index: Int) {
+  override fun loadPlaylistItemInternal(index: Int) {
     if (index < 0 || index >= playlist.size) {
       Log.e(TAG, "Invalid playlist index: $index (playlist size: ${playlist.size})")
       return
@@ -6163,14 +5580,6 @@ override fun triggerBackgroundPlayback() {
   }
 
   /**
-   * Get file name from URI (used for playlist items)
-   */
-  private fun getFileNameFromUri(uri: Uri): String {
-    getDisplayNameFromUri(uri)?.let { return it }
-    return extractFileNameFromUri(uri)
-  }
-
-  /**
    * Get the current video title for controls display.
    * Our resolved name always wins: mpv's raw media-title for HLS streams is the stream URL
    * (or a playlist entry), never a human title. MPV's value is only a last-resort fallback.
@@ -6182,34 +5591,6 @@ override fun triggerBackgroundPlayback() {
       return rawTitle
     }
     return fileName.ifBlank { "Unknown Video" }
-  }
-
-  /**
-   * Check if the currently playing media is an m3u or m3u8 stream.
-   * Checks both the intent URI and the current playlist item if playing from a playlist.
-   */
-  private fun isCurrentStreamM3U(): Boolean {
-    // First check the intent URI
-    val uri = extractUriFromIntent(intent)
-    if (uri != null && isUriM3U(uri)) {
-      return true
-    }
-
-    // Also check the current playlist item if playing from a playlist
-    if (playlist.isNotEmpty() && playlistIndex >= 0 && playlistIndex < playlist.size) {
-      return isUriM3U(playlist[playlistIndex])
-    }
-
-    return false
-  }
-
-  /**
-   * Check if a specific URI is an m3u or m3u8 file/stream.
-   */
-  private fun isUriM3U(uri: Uri): Boolean {
-    val lowerUrl = uri.toString().lowercase()
-    return lowerUrl.contains(".m3u8") || lowerUrl.contains(".m3u") ||
-      lowerUrl.endsWith(".m3u8") || lowerUrl.endsWith(".m3u")
   }
 
   /**
@@ -6402,12 +5783,6 @@ override fun triggerBackgroundPlayback() {
     }
   }
 
-  /**
-   * Check if the current playlist is an M3U playlist (sourced from database).
-   */
-  fun isCurrentPlaylistM3U(): Boolean = isM3uPlaylist
-
-
   companion object {
     /**
      * Intent action used to return playback result data to the calling activity.
@@ -6492,6 +5867,3 @@ override fun triggerBackgroundPlayback() {
     const val TAG = "mpvex"
   }
 }
-
-
-
