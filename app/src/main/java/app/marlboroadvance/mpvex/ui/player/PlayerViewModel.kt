@@ -1782,7 +1782,6 @@ class PlayerViewModel(
   // ==================== Playlist Management ====================
 
   override fun hasPlaylistSupport(): Boolean {
-    if (_animeEpisodes.value.size > 1) return true
     val playlistModeEnabled = playerPreferences.playlistMode.get()
     return playlistModeEnabled && ((host as? PlayerActivity)?.playlist?.isNotEmpty() ?: false)
   }

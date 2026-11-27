@@ -13,7 +13,7 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
 - MPVox also publishes `app.mpvox:player-api:0.1.2` (`PlaybackHooks`,
-  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.6`
+  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.7`
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
   `PlaybackOptionsRow`, `ResumePlaybackOverlay`).
 - Kinoshka uses the shared `PlayerControls` and the shared option row.
@@ -58,6 +58,7 @@ the API changes, and update the dependencies in `app/build.gradle.kts`.
 A pre-integration copy is at `C:\Temp\opencode\kino-before-engine`:
 `AndroidRustCore.kt`, `app-player/` (`KinoMpvLib`, `RustMpvSession`),
 `rust-src/jni_bridge.rs`, and the Gradle/ProGuard files.
+
 
 
 
