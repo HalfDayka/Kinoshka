@@ -13,7 +13,7 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
 - MPVox also publishes `app.mpvox:player-api:0.1.2` (`PlaybackHooks`,
-  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.4`
+  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.5`
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
   `PlaybackOptionsRow`, `ResumePlaybackOverlay`).
 - Kinoshka uses the shared `PlayerControls` bars and the shared option row.
@@ -30,6 +30,14 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   AnimeQuality/Translation/Series dropdowns were removed.
 - x86 TV check: `Auto · 720p`, `Dub 1` / `Kodik · Озвучка`,
   `S1E2 · The Beginning`; the menu stays open past the control timeout.
+
+## Automatic sync with MPVox
+
+`settings.gradle.kts` includes `../MPVox` as a composite build when that checkout
+exists. Gradle substitutes `app.mpvox:mpv-engine`, `player-api` and `player-ui`
+with `:mpv-engine`, `:player-api` and `:player-ui` from MPVox, so changing the
+player in MPVox is picked up by the next Kinoshka build without a manual publish.
+If the checkout is absent, the declared `mavenLocal()` artifacts are used.
 
 ## Publishing engine changes
 
@@ -48,3 +56,4 @@ the API changes, and update the dependencies in `app/build.gradle.kts`.
 A pre-integration copy is at `C:\Temp\opencode\kino-before-engine`:
 `AndroidRustCore.kt`, `app-player/` (`KinoMpvLib`, `RustMpvSession`),
 `rust-src/jni_bridge.rs`, and the Gradle/ProGuard files.
+

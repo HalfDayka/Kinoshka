@@ -69,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -173,6 +174,12 @@ fun KinoPlayerControls(
   }
   val areControlsLocked by viewModel.areControlsLocked.collectAsState()
   val seekBarShown by viewModel.seekBarShown.collectAsState()
+  LaunchedEffect(controlsShown, seekBarShown) {
+    viewModel.setPrecisePollingEnabled(controlsShown || seekBarShown)
+  }
+  DisposableEffect(Unit) {
+    onDispose { viewModel.setPrecisePollingEnabled(false) }
+  }
   val pausedForCache by MPVLib.propBoolean["paused-for-cache"].collectAsState()
   val paused by MPVLib.propBoolean["pause"].collectAsState()
   // Gated VM flows: time-pos/duration poll only while a file is loaded (logcat spam fix)

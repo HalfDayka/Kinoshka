@@ -365,19 +365,31 @@ class PlayerViewModel(
   private val _preciseDuration = MutableStateFlow(0f)
   override val preciseDuration = _preciseDuration.asStateFlow()
 
+  @Volatile
+  private var precisePollingEnabled = true
+
+  override fun setPrecisePollingEnabled(enabled: Boolean) {
+    precisePollingEnabled = enabled
+  }
+
   // Audio state
   override val currentVolume = MutableStateFlow(host.audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
   private val volumeBoostCap by MPVLib.propInt["volume-max"].collectAsState(viewModelScope)
 
   init {
-    // Poll precise position only when playing
+    // Poll precise position only while the seekbar is visible and playback is
+    // running. A paused/hidden player used to issue 24 JNI reads per second.
     viewModelScope.launch {
       while (isActive) {
+        if (!precisePollingEnabled || paused == true) {
+          delay(250)
+          continue
+        }
         val time = MPVLib.getPropertyDouble("time-pos")
         if (time != null) {
           _precisePosition.value = time.toFloat()
         }
-        delay(42) // ~24fps updates
+        delay(100) // ~10fps is enough for the seekbar
       }
     }
 
@@ -1237,6 +1249,9 @@ class PlayerViewModel(
       val seekMode = if (shouldUsePreciseSeeking) "absolute+exact" else "absolute+keyframes"
       Log.d(TAG, "seekTo $position -> $clampedPosition (duration=$liveDuration)")
       noteUserSeek()
+      // Keep the seekbar stable when precise polling is paused.
+      _pos.value = clampedPosition.toInt()
+      _precisePosition.value = clampedPosition.toFloat()
       MPVLib.command("seek", clampedPosition.toString(), seekMode)
     }
   }
@@ -2290,3 +2305,4 @@ fun <T> Flow<T>.collectAsState(
     property: KProperty<*>,
   ) = value
 }
+
