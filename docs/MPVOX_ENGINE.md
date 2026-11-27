@@ -12,8 +12,8 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   `KinoSourceNative.install()`; `KinoApplication.onCreate()` calls it.
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
-- MPVox also publishes `app.mpvox:player-api:0.1.2` (`PlaybackHooks`,
-  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.7`
+- MPVox also publishes `app.mpvox:player-api:0.1.3` (`PlaybackHooks`,
+  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.8`
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
   `PlaybackOptionsRow`, `ResumePlaybackOverlay`).
 - Kinoshka uses the shared `PlayerControls` and the shared option row.
@@ -21,8 +21,10 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   next-episode overlays, skip ranges and the sheet/panel slots. Episode
   prev/next goes through `PlayerViewModel.hasPrevious/playPrevious` and
   `hasNext/playNext`, so the shared centre buttons work for anime too.
-  `PlayerActivity` remains app-specific for now; moving its lifecycle needs the
-  Room/service interfaces.
+  MPVox's `PlayerActivity` now extends the shared `BasePlayerActivity`
+  (window/insets); Room/service boundaries (`PlaybackStateStore`,
+  `MediaPlaybackServiceHost`) are defined. Kino's activity can adopt the same
+  base next; it still owns its service/MediaSession wiring.
 - `hd.kinoshka.app.player.KinoPlaybackHooks` maps anime qualities,
   translations, seasons and episodes onto the shared rows. It preserves the old
   semantics: quality labels come from ladder keys with `Auto` first, episodes
@@ -58,6 +60,7 @@ the API changes, and update the dependencies in `app/build.gradle.kts`.
 A pre-integration copy is at `C:\Temp\opencode\kino-before-engine`:
 `AndroidRustCore.kt`, `app-player/` (`KinoMpvLib`, `RustMpvSession`),
 `rust-src/jni_bridge.rs`, and the Gradle/ProGuard files.
+
 
 
 
