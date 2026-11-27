@@ -168,6 +168,8 @@
   <string name="pref_decoder_summary">Аппаратное декодирование, формат пикселей, дебандинг</string>
   <string name="pref_decoder_profile_title">Профиль mpv</string>
   <string name="pref_decoder_try_hw_dec_title">Пробовать аппаратное декодирование</string>
+  <string name="pref_decoder_hwdec_copy_title">Копировать кадры (совместимость)</string>
+  <string name="pref_decoder_hwdec_copy_summary">Медленнее, но устойчивее к повреждённым HLS-сегментам. Включайте при артефактах.</string>
   <string name="pref_decoder_gpu_next_title">Использовать gpu-next</string>
   <string name="pref_decoder_gpu_next_summary">Новый движок рендеринга</string>
   <string name="pref_decoder_gpu_next_enable_title">Включить gpu-next?</string>

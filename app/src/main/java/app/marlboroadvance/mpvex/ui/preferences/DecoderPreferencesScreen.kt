@@ -102,6 +102,22 @@ object DecoderPreferencesScreen : Screen {
 
               PreferenceDivider()
 
+              val hwdecCopy by preferences.hwdecCopy.collectAsState()
+              SwitchPreference(
+                value = hwdecCopy,
+                onValueChange = { preferences.hwdecCopy.set(it) },
+                enabled = tryHWDecoding,
+                title = { Text(stringResource(R.string.pref_decoder_hwdec_copy_title)) },
+                summary = {
+                  Text(
+                    stringResource(R.string.pref_decoder_hwdec_copy_summary),
+                    color = MaterialTheme.colorScheme.outline,
+                  )
+                },
+              )
+
+              PreferenceDivider()
+
               val gpuNext by preferences.gpuNext.collectAsState()
               val useVulkan by preferences.useVulkan.collectAsState() // Added to check Vulkan state
               SwitchPreference(

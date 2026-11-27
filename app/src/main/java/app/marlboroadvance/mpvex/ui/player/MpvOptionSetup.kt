@@ -44,14 +44,17 @@ class MpvOptionSetup(
             setOption("gpu-context", "android")
         }
 
-        // Hardware decoding. mediacodec-COPY only: the direct (non-copy) mediacodec path renders
-        // straight to the SurfaceView and corrupts output on damaged HLS segments — picture falls
-        // apart, screen goes black for ~10s, then recovers. Copy mode routes frames through the vo,
-        // so a bad segment costs a decode error, never a corrupted GPU surface.
-        setOption(
-            "hwdec",
-            if (decoderPreferences.tryHWDecoding.get()) "mediacodec-copy" else "no",
-        )
+        // Hardware decoding. Direct MediaCodec output (zero-copy GPU interop) is the
+        // default: copy-back costs a full 1080p frame copy in each direction and was the
+        // dominant CPU load on the phone. The compatibility switch restores copy-back for
+        // damaged HLS segments / devices with broken interop.
+        val hwdec =
+            when {
+                !decoderPreferences.tryHWDecoding.get() -> "no"
+                decoderPreferences.hwdecCopy.get() -> "mediacodec-copy"
+                else -> "mediacodec"
+            }
+        setOption("hwdec", hwdec)
         setOption("hwdec-codecs", "all")
 
         if (decoderPreferences.useYUV420P.get()) {

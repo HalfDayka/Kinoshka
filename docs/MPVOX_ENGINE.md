@@ -53,6 +53,12 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   `MovieNativeLauncher` race instead of replaying a captured direct-CDN token.
   Verified live: `PENDING_MOVIE resolve done` + `file-loaded` for the movie
   "Волк с Уолл-стрит" and for "Триггер" S1E1 with the picked voiceover.
+- Hardware decoding defaults to direct `mediacodec` (zero-copy GPU interop)
+  instead of `mediacodec-copy`: copy-back spent ~26% of native samples in
+  `memmove` and added a full-frame buffer. Settings → Decoder now has
+  «Копировать кадры (совместимость)» to restore copy-back for damaged HLS
+  segments. Measured on the phone release: 1080p24 69.8% → 55.6% process CPU,
+  1080p60 104.3% → 88.7%; live 720p AniLiberty HLS 64.4%.
 - x86 TV check: `Auto · 720p`, `Dub 1` / `Kodik · Озвучка`,
   `S1E2 · The Beginning`; the menu stays open past the control timeout.
 
