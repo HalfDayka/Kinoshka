@@ -21,11 +21,11 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   next-episode overlays, skip ranges and the sheet/panel slots. Episode
   prev/next goes through `PlayerViewModel.hasPrevious/playPrevious` and
   `hasNext/playNext`, so the shared centre buttons work for anime too.
-  MPVox's `PlayerActivity` now extends the shared `BasePlayerActivity`
-  (window/insets, audio focus, noisy receiver, PiP hooks); Room/service
-  boundaries (`PlaybackStateStore`, `MediaPlaybackServiceHost`) are defined.
-  Kino's activity can adopt the same base next; it still owns its
-  service/MediaSession wiring.
+  Both `PlayerActivity` classes now extend the shared `BasePlayerActivity`
+  (window/insets, audio focus, noisy receiver, PiP hooks). MPVox uses
+  `MpvoxPlaybackStateStore`/`MpvoxMediaPlaybackServiceHost`; Kinoshka uses
+  `KinoMediaPlaybackServiceHost` for its foreground service. MediaSession
+  wiring remains app-side for now.
 - `hd.kinoshka.app.player.KinoPlaybackHooks` maps anime qualities,
   translations, seasons and episodes onto the shared rows. It preserves the old
   semantics: quality labels come from ladder keys with `Auto` first, episodes

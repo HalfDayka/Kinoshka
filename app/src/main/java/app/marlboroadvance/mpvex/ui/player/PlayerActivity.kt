@@ -5,11 +5,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.ServiceConnection
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -29,7 +27,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
@@ -110,10 +107,12 @@ import java.io.File
  */
 @Suppress("TooManyFunctions", "LargeClass")
 class PlayerActivity :
-  AppCompatActivity(),
-  PlayerHost,
+  BasePlayerActivity(),
   PlayerControlsHost {
   override val activity: android.app.Activity get() = this
+  private val playbackServiceHost: app.mpvox.player.api.MediaPlaybackServiceHost by lazy {
+    KinoMediaPlaybackServiceHost(this)
+  }
 
   // ==================== ViewModels and Bindings ====================
 
@@ -280,7 +279,6 @@ class PlayerActivity :
   private var isReady = false // Single flag: true when video loaded and ready
   private var isUserFinishing = false
   private var isManualBackgroundPlayback = false // Track manual background playback trigger
-  private var noisyReceiverRegistered = false
   private var mpvInitialized = false // Track MPV initialization state
 
   // mpv core quit itself ("event: shutdown") while this activity is still showing. After that
@@ -474,18 +472,6 @@ class PlayerActivity :
     shaderPerformanceMonitor.checkPerformance(currentDropCount)
   }
 
-  // ==================== Background Playback ====================
-
-  /**
-   * Reference to the background playback service.
-   */
-  private var mediaPlaybackService: MediaPlaybackService? = null
-
-  /**
-   * Tracks whether we're currently bound to the background playback service.
-   */
-  private var serviceBound = false
-
   // ==================== MediaSession ====================
 
   /**
@@ -505,72 +491,19 @@ class PlayerActivity :
 
   // ==================== Audio Focus ====================
 
-  /**
-   * Audio focus request for API 26+.
-   */
-  private var audioFocusRequest: AudioFocusRequest? = null
+  override fun isPlayerPaused(): Boolean = viewModel.paused ?: false
 
-  /**
-   * Callback to restore audio focus after it's been lost and regained.
-   */
-  private var restoreAudioFocus: () -> Unit = {}
+  override fun pausePlayer() = viewModel.pause()
 
-  // ==================== Broadcast Receivers ====================
+  override fun unpausePlayer() = viewModel.unpause()
 
-  /**
-   * Receiver for handling noisy audio events.
-   */
-  private val noisyReceiver =
-    object : BroadcastReceiver() {
-      override fun onReceive(
-        context: Context?,
-        intent: Intent?,
-      ) {
-        if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-          viewModel.pause()
-          window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-      }
-    }
+  override fun onAudioFocusDuck() {
+    MPVLib.command("multiply", "volume", "0.5")
+  }
 
-  /**
-   * Listener for audio focus changes.
-   */
-  private val audioFocusChangeListener =
-    AudioManager.OnAudioFocusChangeListener { focusChange ->
-      when (focusChange) {
-        AudioManager.AUDIOFOCUS_LOSS,
-        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-          -> {
-          // Save current state to restore later
-          val oldRestore = restoreAudioFocus
-          val wasPlayerPaused = viewModel.paused ?: false
-          viewModel.pause()
-          restoreAudioFocus = {
-            oldRestore()
-            if (!wasPlayerPaused) viewModel.unpause()
-          }
-        }
-
-        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-          // Lower volume temporarily
-          MPVLib.command("multiply", "volume", "0.5")
-          restoreAudioFocus = {
-            MPVLib.command("multiply", "volume", "2")
-          }
-        }
-
-        AudioManager.AUDIOFOCUS_GAIN -> {
-          // Restore previous audio state
-          restoreAudioFocus()
-          restoreAudioFocus = {}
-        }
-
-        AudioManager.AUDIOFOCUS_REQUEST_FAILED -> {
-          Log.d(TAG, "Audio focus request failed")
-        }
-      }
-    }
+  override fun onAudioFocusUnduck() {
+    MPVLib.command("multiply", "volume", "2")
+  }
 
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -580,7 +513,6 @@ class PlayerActivity :
       this,
       intent.getStringExtra("kino_player_core"),
     )
-    enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     setContentView(binding.root)
 
@@ -827,54 +759,16 @@ class PlayerActivity :
       }
     }
 
-    if (!serviceBound) {
-      audioFocusRequest =
-        AudioFocusRequest
-          .Builder(AudioManager.AUDIOFOCUS_GAIN)
-          .setAudioAttributes(
-            AudioAttributes
-              .Builder()
-              .setUsage(AudioAttributes.USAGE_MEDIA)
-              .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-              .build(),
-          ).setOnAudioFocusChangeListener(audioFocusChangeListener)
-          .setAcceptsDelayedFocusGain(true)
-          .setWillPauseWhenDucked(true)
-          .build()
-      requestAudioFocus()
+    if (!playbackServiceHost.isPlaybackServiceBound) {
+      setupAudioFocus()
     }
   }
 
-  /**
-   * @return true if audio focus was granted immediately, false otherwise
-   */
-  override fun requestAudioFocus(): Boolean {
-    val req = audioFocusRequest ?: return false
-    val result = audioManager.requestAudioFocus(req)
-    return when (result) {
-      AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
-        restoreAudioFocus = {}
-        true
-      }
+  override fun shouldEnterPipOnUserLeave(): Boolean =
+    playerPreferences.autoPiPOnNavigation.get() && isReady && !isFinishing
 
-      AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-        restoreAudioFocus = { requestAudioFocus() }
-        false
-      }
-
-      else -> {
-        restoreAudioFocus = {}
-        false
-      }
-    }
-  }
-
-  override fun onUserLeaveHint() {
-    super.onUserLeaveHint()
-    // Enter PIP mode when user presses home button if auto PIP is enabled
-    if (playerPreferences.autoPiPOnNavigation.get() && isReady && !isFinishing) {
-      enterPipModeSafely()
-    }
+  override fun requestEnterPip() {
+    enterPipModeSafely()
   }
 
   @RequiresApi(Build.VERSION_CODES.P)
@@ -892,12 +786,7 @@ class PlayerActivity :
 
       // Only stop the service if we're not doing manual background playback
       if ((isUserFinishing || isFinishing || pipExitPendingStop) && !isManualBackgroundPlayback) {
-        if (serviceBound) {
-          runCatching { unbindService(serviceConnection) }
-          serviceBound = false
-        }
-        stopService(Intent(this, MediaPlaybackService::class.java))
-        mediaPlaybackService = null
+        playbackServiceHost.stopPlaybackService()
       }
 
       // Wait for any pending save operation to complete before destroying MPV
@@ -918,7 +807,6 @@ class PlayerActivity :
 
       cleanupMPV()
       cleanupAudio()
-      cleanupReceivers()
       cleanupCast()
       releaseMediaSession()
 
@@ -971,26 +859,6 @@ class PlayerActivity :
     }
   }
 
-  override fun abandonAudioFocus() {
-    if (restoreAudioFocus != {}) {
-      audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-      restoreAudioFocus = {}
-    }
-  }
-
-  private fun cleanupAudio() {
-    abandonAudioFocus()
-  }
-
-  private fun cleanupReceivers() {
-    if (noisyReceiverRegistered) {
-      runCatching {
-        unregisterReceiver(noisyReceiver)
-        noisyReceiverRegistered = false
-      }
-    }
-  }
-
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onPause() {
     isResumedFlag = false
@@ -1033,7 +901,7 @@ class PlayerActivity :
       isReady = false
       
       // Clean up service when finishing
-      if (serviceBound || mediaPlaybackService != null) {
+      if (playbackServiceHost.isPlaybackServiceBound) {
         endBackgroundPlayback()
       }
       
@@ -1054,7 +922,7 @@ class PlayerActivity :
       isUserFinishing = true
       
       // Clean up service when finishing
-      if (serviceBound || mediaPlaybackService != null) {
+      if (playbackServiceHost.isPlaybackServiceBound) {
         endBackgroundPlayback()
       }
       
@@ -1071,10 +939,7 @@ class PlayerActivity :
       pipHelper.onStop()
       saveVideoPlaybackState(fileName)
 
-      if (noisyReceiverRegistered) {
-        unregisterReceiver(noisyReceiver)
-        noisyReceiverRegistered = false
-      }
+      unregisterNoisyReceiver()
 
       // Handle background playback based on preferences
       val shouldAllowBackgroundPlayback = isManualBackgroundPlayback || 
@@ -1108,11 +973,7 @@ class PlayerActivity :
       setupWindowFlags()
       setupSystemUI()
 
-      if (!noisyReceiverRegistered) {
-        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-        registerReceiver(noisyReceiver, filter)
-        noisyReceiverRegistered = true
-      }
+      registerNoisyReceiver()
 
       if (playerPreferences.rememberBrightness.get()) {
         val brightness = playerPreferences.defaultBrightness.get()
@@ -1130,39 +991,15 @@ class PlayerActivity :
 
   private fun setupWindowFlags() {
     pipHelper.updatePictureInPictureParams()
-    WindowCompat.setDecorFitsSystemWindows(window, false)
-    window.setFlags(
-      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-      WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-    )
-    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+    setupPlayerWindowFlags()
   }
 
   @RequiresApi(Build.VERSION_CODES.P)
   private fun setupSystemUI() {
-    window.attributes.layoutInDisplayCutoutMode =
-      WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-
-    // Set status bar color for when it will be shown (with controls)
-    if (playerPreferences.showSystemStatusBar.get()) {
-      @Suppress("DEPRECATION") // setter игнорируется на API 35+, но нужен для старых версий
-      window.statusBarColor = android.graphics.Color.parseColor("#80000000") // Semi-transparent black
-    }
-
-    // Always start with status bar hidden - it will show when controls are shown
-    try {
-      windowInsetsController.apply {
-        hide(WindowInsetsCompat.Type.statusBars())
-        hide(WindowInsetsCompat.Type.navigationBars())
-        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-      }
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to setup system UI insets", e)
-    }
-
-    // Don't use LOW_PROFILE if we plan to show status bar with controls
-    // LOW_PROFILE causes only icons to show without background
+    setupPlayerSystemUi(
+      showSystemStatusBar = playerPreferences.showSystemStatusBar.get(),
+      showSystemNavigationBar = playerPreferences.showSystemNavigationBar.get(),
+    )
     @Suppress("DEPRECATION")
     binding.root.systemUiVisibility =
       View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
@@ -1173,27 +1010,7 @@ class PlayerActivity :
 
   @RequiresApi(Build.VERSION_CODES.P)
   private fun restoreSystemUI() {
-    // Clear flags first for immediate effect
-    window.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-    // Set cutout mode before showing bars for smoother transition
-    window.attributes.layoutInDisplayCutoutMode =
-      WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-
-    // Update window insets configuration
-    WindowCompat.setDecorFitsSystemWindows(window, true)
-
-    // Restore default behavior and show bars in one go
-    try {
-      windowInsetsController.apply {
-        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-        show(WindowInsetsCompat.Type.systemBars())
-        show(WindowInsetsCompat.Type.navigationBars())
-      }
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to restore system UI insets", e)
-    }
+    restorePlayerSystemUi()
   }
 
   /**
@@ -4801,11 +4618,9 @@ class PlayerActivity :
             )
 
             // Update background service if connected
-            if (serviceBound && mediaPlaybackService != null) {
-              val artist = runCatching { MPVLib.getPropertyString("metadata/artist") }.getOrNull() ?: ""
-              val thumbnail = runCatching { MPVLib.grabThumbnail(1080) }.getOrNull()
-              mediaPlaybackService?.setMediaInfo(title = fileName, artist = artist, thumbnail = thumbnail)
-            }
+            val artist = runCatching { MPVLib.getPropertyString("metadata/artist") }.getOrNull() ?: ""
+            val thumbnail = runCatching { MPVLib.grabThumbnail(1080) }.getOrNull()
+            playbackServiceHost.updateMediaInfo(title = fileName, artist = artist, thumbnail = thumbnail)
           }
 
           // Update recently played with the parsed video title, duration, and file size
@@ -5794,12 +5609,10 @@ class PlayerActivity :
    * @param newConfig The new configuration
    */
   @RequiresApi(Build.VERSION_CODES.P)
-  override fun onPictureInPictureModeChanged(
+  override fun onPipModeChanged(
     isInPictureInPictureMode: Boolean,
-    newConfig: Configuration,
+    newConfig: Configuration?,
   ) {
-    super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-
     // The lifecycle race is over once the system confirms the mode change.
     pipTransitionInProgress = false
 
@@ -5844,13 +5657,7 @@ class PlayerActivity :
     isUserFinishing = true
     isReady = false
     runCatching { viewModel.pause() }
-    runCatching {
-      if (serviceBound) {
-        unbindService(serviceConnection)
-        serviceBound = false
-      }
-    }
-    runCatching { stopService(Intent(this, MediaPlaybackService::class.java)) }
+    runCatching { playbackServiceHost.stopPlaybackService() }
     runCatching { finishAndRemoveTask() }
   }
 
@@ -6178,100 +5985,27 @@ class PlayerActivity :
   // ==================== Background Playback Service ====================
 
   /**
-   * Service connection for binding to background playback service.
-   */
-  private val serviceConnection =
-    object : ServiceConnection {
-      override fun onServiceConnected(
-        name: ComponentName?,
-        service: IBinder?,
-      ) {
-        val binder = service as? MediaPlaybackService.MediaPlaybackBinder ?: return
-        mediaPlaybackService = binder.getService()
-        serviceBound = true
-        Log.d(TAG, "Service connected")
-      }
-
-      override fun onServiceDisconnected(name: ComponentName?) {
-        Log.d(TAG, "Service disconnected")
-        mediaPlaybackService = null
-        serviceBound = false
-      }
-    }
-
-  /**
-   * Starts the background playback service and binds to it.
-   *
-   * This should only be called if a video is loaded and playback is initialized.
-   * Responsible for starting and binding to the MediaPlaybackService, which
-   * handles background playback.
+   * Starts the background playback service through the shared host contract.
    */
   private fun startBackgroundPlayback() {
     if (fileName.isBlank() || !isReady) {
       Log.w(TAG, "Cannot start background playback: video not ready")
       return
     }
-
-    // Prevent starting service multiple times
-    if (serviceBound) {
+    if (playbackServiceHost.isPlaybackServiceBound) {
       Log.d(TAG, "Service already bound, skipping start")
       return
     }
-
-    Log.d(TAG, "Starting background playback for: $fileName")
-    
-    // Ensure notification channel exists
-    MediaPlaybackService.createNotificationChannel(this)
-    
-    // Get media info before starting service
     val artist = runCatching { MPVLib.getPropertyString("metadata/artist") }.getOrNull() ?: ""
     val thumbnail = runCatching { MPVLib.grabThumbnail(1080) }.getOrNull()
-    
-    // Pass media info via intent extras
-    val intent = Intent(this, MediaPlaybackService::class.java).apply {
-      putExtra("media_title", fileName)
-      putExtra("media_artist", artist)
-    }
-    
-    // Store thumbnail in companion object for service to access
-    MediaPlaybackService.thumbnail = thumbnail
-    
-    try {
-      startForegroundService(intent)
-      bindService(intent, serviceConnection, BIND_AUTO_CREATE)
-      Log.d(TAG, "Service start and bind initiated")
-    } catch (e: Exception) {
-      Log.e(TAG, "Error starting/binding service", e)
-    }
+    playbackServiceHost.startPlaybackService(fileName, artist, thumbnail)
   }
 
   /**
-   * Stops the background playback service and unbinds from it.
-   *
-   * Called when the activity is destroyed to remove the notification.
+   * Stops the background playback service through the shared host contract.
    */
   private fun endBackgroundPlayback() {
-    Log.d(TAG, "Ending background playback service")
-    
-    if (serviceBound) {
-      try {
-        unbindService(serviceConnection)
-        Log.d(TAG, "Service unbound successfully")
-      } catch (e: Exception) {
-        Log.e(TAG, "Error unbinding service", e)
-      }
-      serviceBound = false
-    }
-    
-    // Stop the service which will trigger its onDestroy and cleanup
-    try {
-      stopService(Intent(this, MediaPlaybackService::class.java))
-      Log.d(TAG, "Stop service command sent")
-    } catch (e: Exception) {
-      Log.e(TAG, "Error stopping service", e)
-    }
-    
-    mediaPlaybackService = null
+    playbackServiceHost.stopPlaybackService()
   }
 
   /**
@@ -6302,25 +6036,6 @@ override fun triggerBackgroundPlayback() {
     }
     startActivity(intent)
   }
-
-  // ==================== PlayerHost ====================
-  override val context: Context
-    get() = this
-  override val windowInsetsController: WindowInsetsControllerCompat
-    get() = WindowCompat.getInsetsController(window, window.decorView)
-  override val hostWindow: android.view.Window
-    get() = window
-  override val hostWindowManager: WindowManager
-    get() = windowManager
-  override val hostContentResolver: android.content.ContentResolver
-    get() = contentResolver
-  override val audioManager: AudioManager
-    get() = getSystemService(AUDIO_SERVICE) as AudioManager
-  override var hostRequestedOrientation: Int
-    get() = requestedOrientation
-    set(value) {
-      requestedOrientation = value
-    }
 
   // ==================== Playlist Management ====================
 
@@ -6894,4 +6609,6 @@ override fun triggerBackgroundPlayback() {
     const val TAG = "mpvex"
   }
 }
+
+
 
