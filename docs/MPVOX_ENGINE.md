@@ -45,6 +45,14 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   the current episode, and an open menu pauses the auto-hide timer.
   `PlayerActivity` installs it via `PlaybackHooksProvider.current`; the old
   AnimeQuality/Translation/Series dropdowns were removed.
+- Movie playback uses the same PENDING handoff as desktop. The movie picker still
+  owns season/episode/dub/source selection, but the final tap no longer extracts
+  the stream inline: it stores the picker resolver in `PendingMovieRequestStore`
+  and opens `PlayerActivity` immediately in `PENDING_MOVIE`. The player resolves
+  the exact chosen row under its loading overlay. Retries use a fresh
+  `MovieNativeLauncher` race instead of replaying a captured direct-CDN token.
+  Verified live: `PENDING_MOVIE resolve done` + `file-loaded` for the movie
+  "Волк с Уолл-стрит" and for "Триггер" S1E1 with the picked voiceover.
 - x86 TV check: `Auto · 720p`, `Dub 1` / `Kodik · Озвучка`,
   `S1E2 · The Beginning`; the menu stays open past the control timeout.
 

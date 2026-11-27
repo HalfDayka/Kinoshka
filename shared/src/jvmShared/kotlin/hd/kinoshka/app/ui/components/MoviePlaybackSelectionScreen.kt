@@ -91,6 +91,7 @@ import hd.kinoshka.app.data.model.MovieCatalogResult
 import hd.kinoshka.app.data.model.MovieContentKind
 import hd.kinoshka.app.data.model.MovieEpisodeRef
 import hd.kinoshka.app.data.model.MoviePlaybackRequest
+import hd.kinoshka.app.data.model.MoviePickerResult
 import hd.kinoshka.app.data.model.MovieSeriesPlaybackContext
 import hd.kinoshka.app.data.model.MovieStreamResult
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
@@ -135,19 +136,6 @@ import kotlinx.coroutines.withTimeoutOrNull
  * резолвятся параллельно. Выключенные в настройках источники не запрашиваются,
  * скрытые — не показываются.
  */
-data class MoviePickerResult(
-    val stream: AnimeMediaStream,
-    /** Сериалы: выбранная серия; фильмы: null. */
-    val episode: MovieEpisodeRef?,
-    val dubTitle: String,
-    val sourceId: String,
-    /** Фильмы: строки выпадающего списка озвучек плеера (Kodik — ленивые, прямые — готовые). */
-    val translations: List<FlatTranslation>,
-    val preparedStreams: Map<String, AnimeMediaStream>,
-    val currentTranslationId: String,
-    /** Сериалы: контекст для переключения сезонов/серий/озвучек в плеере. */
-    val seriesContext: MovieSeriesPlaybackContext?
-)
 
 /**
  * Цель скачивания из кино-пикера: самодостаточный набор для построения очереди
@@ -348,6 +336,13 @@ fun MoviePlaybackSelectionScreen(
     // рисованный бейдж. Учитывается раздел «Фильмы».
     sourceIcon: @Composable (sourceId: String, size: Dp) -> Unit =
         { id, size -> SourceBrandIcon(sourceId = id, size = size) },
+    /**
+     * PENDING_MOVIE host: hand the player a resolver for the exact source/dub/episode the user
+     * tapped instead of extracting the stream inline. The picker closes immediately and the
+     * player's own loading overlay covers the resolve; null keeps the inline resolve (desktop
+     * and cast need the finished stream before they can start).
+     */
+    onDeferredPlay: ((suspend () -> MoviePickerResult?) -> Unit)? = null,
     onMovieSelected: (MoviePickerResult) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -940,6 +935,106 @@ fun MoviePlaybackSelectionScreen(
         }
     }
 
+    /**
+     * Extraction for one tapped row, including transient retry and same-episode fallback.
+     * Extracted from [resolveAndPlay] so a PENDING host can run it inside the player after
+     * the picker has already closed. All inputs are plain snapshots: the picker leaves the
+     * composition before the resolver answers, so nothing here may read Compose state.
+     */
+    suspend fun resolvePickWithRetries(
+        request: MoviePlaybackRequest,
+        kodikCandidates: List<KodikMovieCandidate>,
+        directParses: List<DdbbStreamResolver.SourceParse>,
+        allOptions: List<MoviePickerOption>,
+        settled: Boolean,
+        option: MoviePickerOption,
+        season: Int,
+        number: Int,
+    ): MoviePickerResult? {
+        var result: MoviePickerResult? = null
+        var attempt = 0
+        while (result == null && attempt < RESOLVE_MAX_ATTEMPTS) {
+            attempt++
+            result = withContext(Dispatchers.IO) {
+                resolveMoviePick(
+                    request = request,
+                    displayTitle = displayTitle,
+                    isSeries = showEpisodes,
+                    option = option,
+                    season = season,
+                    number = number,
+                    kodikCandidates = kodikCandidates,
+                    directParses = directParses,
+                    allOptions = allOptions,
+                    profile = profile,
+                    // A retry after a failed load must not replay the cached
+                    // signed userplay URL: that token is already dead.
+                    forceAllohaRefresh = attempt > 1
+                )
+            }
+            if (result != null) break
+            // Недогруженные источники успеют доехать между попытками; на
+            // устаканенных данных даём один шанс транзиентной ошибке провайдера.
+            val retry = attempt < RESOLVE_MAX_ATTEMPTS && (!settled || attempt < 2)
+            if (!retry) break
+            KLog.w(
+                TAG,
+                "Pick resolve attempt $attempt returned null (settled=$settled, " +
+                    "kodik=${kodikCandidates.size}, direct=${directParses.size}), " +
+                    "retrying in ${RESOLVE_RETRY_DELAY_MS}ms"
+            )
+            delay(RESOLVE_RETRY_DELAY_MS)
+        }
+        // The chosen row can be a single dead provider (expired Alloha token,
+        // lazy VideoHub link removed upstream). Try the other playable rows of
+        // the same episode before declaring that no stream exists.
+        if (result == null) {
+            val fallbackOptions = allOptions
+                .asSequence()
+                .filter { candidate -> candidate !== option }
+                .filter { candidate ->
+                    if (showEpisodes) {
+                        candidate.episodes.any { it.season == season && it.number == number } ||
+                            candidate.episodes.isEmpty()
+                    } else {
+                        candidate.movieUrls.isNotEmpty() || candidate.episodes.isNotEmpty()
+                    }
+                }
+                .sortedWith(
+                    compareBy(
+                        { it.sourceId == option.sourceId },
+                        { sourceRankForPicker(it.sourceId) }
+                    )
+                )
+                .take(4)
+                .toList()
+            for (fallback in fallbackOptions) {
+                KLog.w(
+                    TAG,
+                    "Pick fallback: ${option.sourceId}/${option.dubTitle} failed, " +
+                        "trying ${fallback.sourceId}/${fallback.dubTitle}"
+                )
+                result = withContext(Dispatchers.IO) {
+                    resolveMoviePick(
+                        request = request,
+                        displayTitle = displayTitle,
+                        isSeries = showEpisodes,
+                        option = fallback,
+                        season = season,
+                        number = number,
+                        kodikCandidates = kodikCandidates,
+                        directParses = directParses,
+                        allOptions = allOptions,
+                        profile = profile,
+                        forceAllohaRefresh = true
+                    )
+                }
+                if (result != null) break
+            }
+        }
+        return result
+    }
+
     fun resolveAndPlay(option: MoviePickerOption, season: Int, number: Int) {
         // Двойной тап по строке источника: первый резолв уже идёт и сам откроет плеер.
         if (isResolvingStream) return
@@ -948,91 +1043,17 @@ fun MoviePlaybackSelectionScreen(
         resolveJob?.cancel()
         resolveJob = scope.launch {
             try {
-                var result: MoviePickerResult? = null
-                var attempt = 0
-                while (result == null && attempt < RESOLVE_MAX_ATTEMPTS) {
-                    attempt++
-                    result = withContext(Dispatchers.IO) {
-                        resolveMoviePick(
-                            request = latestRequest.value,
-                            displayTitle = displayTitle,
-                            isSeries = showEpisodes,
-                            option = option,
-                            season = season,
-                            number = number,
-                            kodikCandidates = latestKodikCandidates.value,
-                            directParses = latestDirectParses.value,
-                            allOptions = latestAllOptions.value,
-                            profile = profile,
-                            // A retry after a failed load must not replay the cached
-                            // signed userplay URL: that token is already dead.
-                            forceAllohaRefresh = attempt > 1
-                        )
-                    }
-                    if (result != null) break
-                    // Недогруженные источники успеют доехать между попытками; на
-                    // устаканенных данных даём один шанс транзиентной ошибке провайдера.
-                    val settled = latestAllSettled.value
-                    val retry = attempt < RESOLVE_MAX_ATTEMPTS && (!settled || attempt < 2)
-                    if (!retry) break
-                    KLog.w(
-                        TAG,
-                        "Pick resolve attempt $attempt returned null (settled=$settled, " +
-                            "kodik=${latestKodikCandidates.value.size}, direct=${latestDirectParses.value.size}), " +
-                            "retrying in ${RESOLVE_RETRY_DELAY_MS}ms"
-                    )
-                    delay(RESOLVE_RETRY_DELAY_MS)
-                }
+                val resolved = resolvePickWithRetries(
+                    request = latestRequest.value,
+                    kodikCandidates = latestKodikCandidates.value,
+                    directParses = latestDirectParses.value,
+                    allOptions = latestAllOptions.value,
+                    settled = latestAllSettled.value,
+                    option = option,
+                    season = season,
+                    number = number,
+                )
                 if (pickerDisposed) return@launch
-                // The chosen row can be a single dead provider (expired Alloha token,
-                // lazy VideoHub link removed upstream). Try the other playable rows of
-                // the same episode before declaring that no stream exists.
-                if (result == null) {
-                    val fallbackOptions = latestAllOptions.value
-                        .asSequence()
-                        .filter { candidate -> candidate !== option }
-                        .filter { candidate ->
-                            if (showEpisodes) {
-                                candidate.episodes.any { it.season == season && it.number == number } ||
-                                    candidate.episodes.isEmpty()
-                            } else {
-                                candidate.movieUrls.isNotEmpty() || candidate.episodes.isNotEmpty()
-                            }
-                        }
-                        .sortedWith(
-                            compareBy(
-                                { it.sourceId == option.sourceId },
-                                { sourceRankForPicker(it.sourceId) }
-                            )
-                        )
-                        .take(4)
-                        .toList()
-                    for (fallback in fallbackOptions) {
-                        if (pickerDisposed) return@launch
-                        KLog.w(
-                            TAG,
-                            "Pick fallback: ${option.sourceId}/${option.dubTitle} failed, " +
-                                "trying ${fallback.sourceId}/${fallback.dubTitle}"
-                        )
-                        result = withContext(Dispatchers.IO) {
-                            resolveMoviePick(
-                                request = latestRequest.value,
-                                displayTitle = displayTitle,
-                                isSeries = showEpisodes,
-                                option = fallback,
-                                season = season,
-                                number = number,
-                                kodikCandidates = latestKodikCandidates.value,
-                                directParses = latestDirectParses.value,
-                                allOptions = latestAllOptions.value,
-                                profile = profile,
-                                forceAllohaRefresh = true
-                            )
-                        }
-                        if (result != null) break
-                    }
-                }
-                val resolved = result
                 if (resolved != null) {
                     onMovieSelected(resolved)
                     onDismissRequest()
@@ -1054,6 +1075,37 @@ fun MoviePlaybackSelectionScreen(
                 resolveJob = null
             }
         }
+    }
+
+    fun launchOrResolve(option: MoviePickerOption, season: Int, number: Int) {
+        // Двойной тап по строке источника: первый резолв уже идёт.
+        if (isResolvingStream) return
+        val deferredHost = onDeferredPlay
+        if (deferredHost != null) {
+            // Snapshot before dismissal: the picker's source states stop updating once the
+            // player replaces this screen, and the resolver must see the data the user tapped.
+            val requestSnapshot = latestRequest.value
+            val candidatesSnapshot = latestKodikCandidates.value
+            val parsesSnapshot = latestDirectParses.value
+            val optionsSnapshot = latestAllOptions.value
+            val settledSnapshot = latestAllSettled.value
+            deferredHost {
+                resolvePickWithRetries(
+                    request = requestSnapshot,
+                    kodikCandidates = candidatesSnapshot,
+                    directParses = parsesSnapshot,
+                    allOptions = optionsSnapshot,
+                    settled = settledSnapshot,
+                    option = option,
+                    season = season,
+                    number = number,
+                )
+            }
+            resolveError = null
+            onDismissRequest()
+            return
+        }
+        resolveAndPlay(option, season, number)
     }
 
     fun handleBack() {
@@ -1284,7 +1336,7 @@ fun MoviePlaybackSelectionScreen(
                                         }
                                         if (resumeDub != null && resumeOption != null) {
                                             selectedDub = resumeDub
-                                            resolveAndPlay(resumeOption, key.first, key.second)
+                                            launchOrResolve(resumeOption, key.first, key.second)
                                         } else {
                                             if (resumeDub != null) selectedDub = resumeDub
                                             currentStepIndex++
@@ -1327,10 +1379,10 @@ fun MoviePlaybackSelectionScreen(
                                         if (single != null) {
                                             if (showEpisodes) {
                                                 val key = selectedEpisodeKey
-                                                if (key != null) resolveAndPlay(single, key.first, key.second)
+                                                if (key != null) launchOrResolve(single, key.first, key.second)
                                                 else currentStepIndex++
                                             } else {
-                                                resolveAndPlay(single, 1, 1)
+                                                launchOrResolve(single, 1, 1)
                                             }
                                         } else {
                                             currentStepIndex++
@@ -1362,9 +1414,9 @@ fun MoviePlaybackSelectionScreen(
                                             onSourceSelected = { option ->
                                                 if (showEpisodes) {
                                                     val key = selectedEpisodeKey
-                                                    if (key != null) resolveAndPlay(option, key.first, key.second)
+                                                    if (key != null) launchOrResolve(option, key.first, key.second)
                                                 } else {
-                                                    resolveAndPlay(option, 1, 1)
+                                                    launchOrResolve(option, 1, 1)
                                                 }
                                             }
                                         )

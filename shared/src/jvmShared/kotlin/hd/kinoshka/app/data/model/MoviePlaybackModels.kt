@@ -163,6 +163,25 @@ object AnimeCatalogStore {
 }
 
 /**
+ * Resolved stream picked in the movie picker. A PENDING_MOVIE launch hands the extraction
+ * closure to the player, so the picker closes before the provider answers and the player's
+ * own loading overlay covers the resolve.
+ */
+data class MoviePickerResult(
+    val stream: AnimeMediaStream,
+    /** Сериалы: выбранная серия; фильмы: null. */
+    val episode: MovieEpisodeRef?,
+    val dubTitle: String,
+    val sourceId: String,
+    /** Фильмы: строки выпадающего списка озвучек плеера (Kodik — ленивые, прямые — готовые). */
+    val translations: List<FlatTranslation>,
+    val preparedStreams: Map<String, AnimeMediaStream>,
+    val currentTranslationId: String,
+    /** Сериалы: контекст для переключения сезонов/серий/озвучек в плеере. */
+    val seriesContext: MovieSeriesPlaybackContext?
+)
+
+/**
  * Process-local handoff for PENDING_MOVIE launches: the player activity opens before any
  * stream exists, so the resolve request (titles/ids/kind) travels through this map instead
  * of the intent; the intent carries only the kinopoisk lookup id. Removed on consume.
@@ -170,7 +189,13 @@ object AnimeCatalogStore {
 object PendingMovieRequestStore {
     data class PendingMovieLaunch(
         val request: MoviePlaybackRequest,
-        val displayTitle: String
+        val displayTitle: String,
+        /**
+         * Movie picker handoff: extract the exact source/dub/episode the user chose inside the
+         * player's loading overlay instead of racing providers again. Null - classic PENDING
+         * resolve through MovieNativeLauncher.
+         */
+        val resolveSelection: (suspend () -> MoviePickerResult?)? = null,
     )
 
     private val launches = java.util.concurrent.ConcurrentHashMap<Int, PendingMovieLaunch>()

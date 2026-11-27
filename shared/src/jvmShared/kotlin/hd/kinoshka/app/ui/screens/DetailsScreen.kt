@@ -355,7 +355,7 @@ fun DetailsScreen(
     ) -> Unit)? = null,
     // Кино-каст из пикера: результат как у «Смотреть», платформа сама льёт на ТВ и открывает пульт.
     onCastMovieSelected: ((
-        result: hd.kinoshka.app.ui.components.MoviePickerResult,
+        result: hd.kinoshka.app.data.model.MoviePickerResult,
         displayTitle: String,
         kinopoiskId: Int
     ) -> Unit)? = null,
@@ -809,8 +809,9 @@ fun DetailsScreen(
                         playerMode == hd.kinoshka.app.data.local.PlayerMode.MPVEX &&
                         onOpenNativePlayer != null
                     ) {
-                        // Как у аниме: сначала страница выбора сезона/серии/озвучки/источника,
-                        // плеер открывается уже с явным выбором пользователя (без PENDING-гонки).
+                        // Как у аниме: сначала страница выбора сезона/серии/озвучки/источника.
+                        // Источник выбирает пользователь, а плеер открывается сразу в
+                        // PENDING_MOVIE и резолвит выбранный поток под своей загрузкой.
                         activeMovieSelection = true
                     } else {
                         onWatch(item)
@@ -1516,7 +1517,10 @@ fun DetailsScreen(
                 }
 
                 // Кино-пикер поверх любого макета (телефон/TV): сезон/серия/озвучка/источник,
-                // как страница выбора у аниме. Плеер открывается уже с явным выбором.
+                // как страница выбора у аниме. Источник выбирает пользователь, а извлечение
+                // потока уходит в плеер (PENDING_MOVIE): он открывается сразу, показывает
+                // загрузку и резолвит именно выбранную серию/озвучку. Так выбор не теряется,
+                // но пикер больше не держит пользователя на спиннере провайдера.
                 if (activeMovieSelection && !isAnime) {
                     val movieRequest = item.toMoviePlaybackRequest()
                     hd.kinoshka.app.ui.components.MoviePlaybackSelectionScreen(
@@ -1530,6 +1534,24 @@ fun DetailsScreen(
                         downloadedEpisodeKeys = movieDownloadedEpisodes,
                         downloadedByTranslation = movieDownloadedByTranslation,
                         onDownloadTarget = onMovieDownload,
+                        onDeferredPlay = if (item.kinopoiskId > 0 && onOpenNativePlayer != null) {
+                            { resolveSelection ->
+                                val filmTitle = item.nameRu ?: item.nameOriginal ?: "Фильм"
+                                hd.kinoshka.app.data.model.PendingMovieRequestStore.put(
+                                    item.kinopoiskId,
+                                    hd.kinoshka.app.data.model.PendingMovieRequestStore.PendingMovieLaunch(
+                                        request = movieRequest,
+                                        displayTitle = filmTitle,
+                                        resolveSelection = resolveSelection
+                                    )
+                                )
+                                onOpenNativePlayer.invoke(
+                                    "", emptyMap(), emptyMap(),
+                                    filmTitle, 1, filmTitle, 0, item.kinopoiskId, "PENDING",
+                                    emptyList(), emptyList(), "", null
+                                )
+                            }
+                        } else null,
                         onDismissRequest = { activeMovieSelection = false },
                         sourceIcon = sourceIcon
                     ) { result ->

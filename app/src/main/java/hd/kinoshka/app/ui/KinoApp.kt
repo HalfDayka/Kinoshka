@@ -2665,7 +2665,7 @@ private fun castAnimeFromPicker(
  */
 private fun castMovieFromPicker(
     context: Context,
-    result: hd.kinoshka.app.ui.components.MoviePickerResult,
+    result: hd.kinoshka.app.data.model.MoviePickerResult,
     displayTitle: String,
     kinopoiskId: Int
 ) {

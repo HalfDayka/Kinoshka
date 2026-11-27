@@ -66,6 +66,7 @@ import hd.kinoshka.app.data.model.AnimeSourceType
 import hd.kinoshka.app.data.model.FlatTranslation
 import hd.kinoshka.app.data.model.MovieSeriesPlaybackContext
 import hd.kinoshka.app.data.model.MovieEpisodeRef
+import hd.kinoshka.app.data.model.MoviePlaybackFailure
 import hd.kinoshka.app.data.model.MovieStreamResult
 import hd.kinoshka.app.data.model.NativePlaybackMode
 import hd.kinoshka.app.data.model.PendingMovieRequestStore
@@ -256,6 +257,9 @@ class PlayerActivity :
   // окна 15.00 c — карточка «Повторить» выскочила за 300 мс до успешного хэндоффа). Хэндофф
   // сам перевооружает окно через beginTrackedStreamLoad, Failed — показывает карточку.
   private var pendingResolveInFlight = false
+  // PENDING_MOVIE from the movie picker: the dub the user tapped must win over remembered
+  // memory in both the QOM and MOVIE_SERIES launch branches.
+  private var pendingPickerTranslationId: String? = null
   private var nextEpisodeCountdownJob: kotlinx.coroutines.Job? = null
   // Initial resume is a prompt, not an automatic seek: remember which files already showed
   // it (a quality-switch reload must not resurrect the pill) and when to hide it.
@@ -2314,14 +2318,45 @@ class PlayerActivity :
       // An mpv-reported dead stream must not be re-served from the ddbb 3-minute memo: bust it
       // so the retry actually re-extracts fresh CDN urls instead of failing identically.
       if (isRetry) launch.request.kinopoiskId?.takeIf { it > 0 }?.let { DdbbStreamResolver.evictResolveCache(it) }
-      val payload = MovieNativeLauncher.resolve(launch.request, profile, UserStateStore(this@PlayerActivity)) { merged ->
-        // Late voiceover merge: the losing provider answered after playback already started.
-        // The callback fires on the launcher's IO scope — hop to the main thread for state.
-        lifecycleScope.launch(Dispatchers.Main) {
-          if (isFinishing || isDestroyed) return@launch
-          if (launchGen != nativeLaunchGeneration) return@launch
-          if (effectiveNativePlaybackMode == NativePlaybackMode.MOVIE_SERIES) refreshSeriesVoiceoverRows()
-          else refreshQomVoiceoverRows(merged)
+      // The movie picker already knows the exact source/dub/episode the user tapped: run that
+      // extraction here instead of racing providers again. A null result means the picker row
+      // died upstream, so the player shows its retryable error card.
+      //
+      // A retry must NOT replay the picker's captured url: direct CDN tokens die with time (and
+      // the picker snapshot has no fresh parse), so the same dead route would fail identically.
+      // Retries fall back to the provider race, which re-extracts current urls; the chosen dub
+      // may change, but playback recovers instead of burning the retry budget on a stale token.
+      val pickSelection = launch.resolveSelection
+      if (pickSelection != null && isRetry) {
+        Log.i(TAG, "PENDING_MOVIE retry: replacing the picker snapshot with a fresh provider race")
+      }
+      val picked = if (isRetry) null else pickSelection?.invoke()
+      pendingPickerTranslationId = picked?.currentTranslationId
+      val payload = when {
+        picked != null -> {
+          val context = picked.seriesContext
+          if (context != null && picked.episode != null) {
+            MovieNativeLauncher.NativeLaunchPayload.MovieSeries(context, picked.stream)
+          } else {
+            MovieNativeLauncher.NativeLaunchPayload.QualityOnlyMovie(
+              picked.stream,
+              picked.translations,
+              picked.preparedStreams
+            )
+          }
+        }
+        pickSelection != null && !isRetry -> MovieNativeLauncher.NativeLaunchPayload.Failed(
+          MoviePlaybackFailure.STREAM_EXTRACTION_FAILED
+        )
+        else -> MovieNativeLauncher.resolve(launch.request, profile, UserStateStore(this@PlayerActivity)) { merged ->
+          // Late voiceover merge: the losing provider answered after playback already started.
+          // The callback fires on the launcher's IO scope - hop to the main thread for state.
+          lifecycleScope.launch(Dispatchers.Main) {
+            if (isFinishing || isDestroyed) return@launch
+            if (launchGen != nativeLaunchGeneration) return@launch
+            if (effectiveNativePlaybackMode == NativePlaybackMode.MOVIE_SERIES) refreshSeriesVoiceoverRows()
+            else refreshQomVoiceoverRows(merged)
+          }
         }
       }
       Log.i(TAG, "PENDING_MOVIE resolve done in ${System.currentTimeMillis() - resolveStartMs}ms (${payload.javaClass.simpleName})")
@@ -2352,7 +2387,7 @@ class PlayerActivity :
             applyQualityOnlyMovieSetup(
               payload.stream,
               payload.translations,
-              preferredTranslationId(payload.translations),
+              pendingPickerTranslationId ?: preferredTranslationId(payload.translations),
               UserStateStore(this@PlayerActivity).getPreferredQuality()
             )
             fileName = launch.displayTitle
@@ -2368,7 +2403,8 @@ class PlayerActivity :
             // the whole mpv core) while an alive row exists; nothing alive at all → error card
             // immediately instead of a 15s-per-row walk.
             if (isRetry) {
-              val desiredId = rememberedDubId(payload.translations)
+              val desiredId = pendingPickerTranslationId
+                ?: rememberedDubId(payload.translations)
                 ?: payload.translations.firstOrNull()?.translationId
               if (desiredId != null) {
                 val desiredStream = launch.request.kinopoiskId?.takeIf { kp -> kp > 0 }
@@ -2399,14 +2435,20 @@ class PlayerActivity :
             }
             // Favorite-dub start: play the remembered dub right away (its own tracked load);
             // only fall through to the winner's default url when nothing is remembered.
-            if (startQomOnRememberedDub(payload.translations)) return@withContext
+            // A picker handoff already chose the dub, so its stream must not be replaced by
+            // an older memory entry.
+            if (pendingPickerTranslationId == null && startQomOnRememberedDub(payload.translations)) return@withContext
             // Tracked: a dead CDN url auto re-resolves instead of ending in a black screen.
             beginTrackedStreamLoad(retry = { retryPendingResolve(launch, isRetry = true) })
             mpvLoadFile(resolvedUrl, "replace")
           }
           is MovieNativeLauncher.NativeLaunchPayload.MovieSeries -> {
             effectiveNativePlaybackMode = NativePlaybackMode.MOVIE_SERIES
-            setupMovieSeriesControls(payload.context, UserStateStore(this@PlayerActivity).getPreferredQuality())
+            setupMovieSeriesControls(
+              payload.context,
+              UserStateStore(this@PlayerActivity).getPreferredQuality(),
+              pendingPickerTranslationId,
+            )
             UserStateStore(this@PlayerActivity).updateSeriesProgress(
               payload.context.kinopoiskId,
               payload.context.currentEpisode.seasonNumber,
@@ -2416,10 +2458,11 @@ class PlayerActivity :
             // own urls, so the remembered dub's episode link can be swapped in for free. When
             // the favorite doesn't cover this episode the picker substitutes another dub (and
             // applyMovieSeriesStream re-points the highlight to whatever really plays).
+            // A picker handoff already chose the dub (and resolved its url), so keep it.
             var seriesStream = payload.stream
             var seriesContext = payload.context
-            var seriesTrId: String? = null
-            if (payload.context.isDirectSource) {
+            var seriesTrId: String? = pendingPickerTranslationId
+            if (pendingPickerTranslationId == null && payload.context.isDirectSource) {
               val rememberedId = rememberedDubId(seriesTranslationsFor(payload.context, payload.context.currentEpisode))
               if (rememberedId != null) {
                 withContext(Dispatchers.IO) {
