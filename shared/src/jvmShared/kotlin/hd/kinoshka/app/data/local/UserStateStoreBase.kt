@@ -298,6 +298,9 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         // Guards every read-modify-write of the shared blobs across all instances. Must be static:
         // each call site constructs its own UserStateStore, but they all mutate the same prefs file.
         val BLOB_LOCK = Any()
+
+        /** Потолок истории рейтинга одного тайтла: ~300 точек = годы онгоинга без раздувания prefs. */
+        const val MAX_ANIME_RATING_POINTS = 300
     }
 
     private val gson = Gson()
@@ -329,6 +332,7 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
     private val playbackPositionsKey = "playback_positions_json"
     private val movieVoiceoverKeyPrefix = "movie_voiceovers_"
     private val detailsCacheKeyPrefix = "details_cache_"
+    private val animeRatingHistoryKeyPrefix = "anime_rating_history_"
 
     private val prettyGson: Gson = GsonBuilder().setPrettyPrinting().create()
 
@@ -486,7 +490,8 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
                 val localHasContent = localEp > 0 || (existing.userRating ?: 0) > 0 ||
                     !existing.note.isNullOrBlank() || (existing.watchedSeasons ?: 0) > 0
                 val serverEp = rate.episodes.coerceAtLeast(0)
-                val serverHasContent = serverEp > 0 || rate.score > 0 || !rate.text.isNullOrBlank()
+                val serverHasContent = serverEp > 0 || rate.score > 0 ||
+                    !rate.text.isNullOrBlank() || rate.rewatches > 0
                 val emptyShellLoses = !localHasContent && serverHasContent
                 // Локальное новее или равно — побеждает локальное, серверное игнорируем.
                 if (rateTime <= existing.updatedAt && !emptyShellLoses) {
@@ -569,6 +574,41 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
             updated[idx] = existing.copy(updatedAt = timeMs)
             writeProfiles(capProfiles(updated))
         }
+    }
+
+    /**
+     * Точечное обновление метаданных существующего профиля (рейтинг/постер/название)
+     * без правки пользовательского состояния: updatedAt, статус, прогресс, повторы и
+     * оценка не трогаются. Нужно, чтобы плитка библиотеки не показывала устаревший
+     * рейтинг после открытия карточки. Нет профиля — молча ничего не делаем.
+     * Возвращает true, если что-то реально изменилось.
+     */
+    fun updateProfileMetadata(
+        kinopoiskId: Int,
+        ratingText: String? = null,
+        posterUrl: String? = null,
+        title: String? = null
+    ): Boolean = synchronized(BLOB_LOCK) {
+        if (kinopoiskId <= 0) return@synchronized false
+        val current = readProfilesOrNull() ?: return@synchronized false
+        val index = current.indexOfFirst { it.kinopoiskId == kinopoiskId }
+        if (index < 0) return@synchronized false
+        val existing = current[index]
+        val newTitle = title?.takeIf { it.isNotBlank() } ?: existing.title
+        val newPoster = posterUrl?.takeIf { it.isNotBlank() } ?: existing.posterUrl
+        val newRating = ratingText ?: existing.ratingText
+        if (newTitle == existing.title && newPoster == existing.posterUrl && newRating == existing.ratingText) {
+            return@synchronized false
+        }
+        val updated = current.toMutableList()
+        updated[index] = existing.copy(
+            title = newTitle,
+            posterUrl = newPoster,
+            ratingText = newRating
+            // updatedAt/status/userRating/watched*/importSource — намеренно не трогаем.
+        )
+        writeProfiles(updated)
+        true
     }
 
     fun getLibrarySortType(): LibrarySortType {
@@ -1313,7 +1353,7 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
                 kinopoiskId = item.kinopoiskId,
                 title = title,
                 subtitle = subtitle,
-                posterUrl = item.posterUrlPreview ?: item.posterUrl,
+                posterUrl = item.posterUrl ?: item.posterUrlPreview,
                 ratingText = rating,
                 type = item.type,
                 isRussian = isRussian,
@@ -1369,12 +1409,14 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         return synchronized(BLOB_LOCK) {
             val title = item.nameRu ?: item.nameOriginal ?: "Без названия"
             val subtitle = item.year?.toString()
-            val ratingText = item.ratingKinopoisk?.let { "★ %.1f".format(Locale.US, it) }
+            val ratingText = item.ratingKinopoisk?.let { "%.1f".format(Locale.US, it) }
             val isRussian = isRussianOverride ?: item.isRussianContent()
 
             val existing = getProfile(item.kinopoiskId)
-            val finalTotalEpisodes = totalEpisodes ?: existing?.totalEpisodes
-            val finalTotalSeasons = totalSeasons ?: existing?.totalSeasons
+            // 0 от быстрого редактора — «тотала нет», а не «сотри сохранённый»: иначе
+            // правка прогресса онгоинга обнуляла реальное число серий.
+            val finalTotalEpisodes = totalEpisodes?.takeIf { it > 0 } ?: existing?.totalEpisodes
+            val finalTotalSeasons = totalSeasons?.takeIf { it > 0 } ?: existing?.totalSeasons
             val isAnime = item.kinopoiskId >= ANIME_ID_OFFSET || item.type == "ANIME"
             // For anime this field is displayed as the number of rewatches.  Starting a
             // completed title again from the "Watching" state is a rewatch even if its
@@ -1413,7 +1455,8 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
             }
 
             val finalNote = note?.trim().takeUnless { it.isNullOrBlank() }
-            val finalTotalInSeason = (totalEpisodesInSeason ?: existing?.totalEpisodesInSeason)?.coerceAtLeast(0)
+            val finalTotalInSeason = (totalEpisodesInSeason?.takeIf { it > 0 }
+                ?: existing?.totalEpisodesInSeason)?.coerceAtLeast(0)
             val finalSeasons = finalTotalSeasons?.coerceAtLeast(0)
             val finalTotal = finalTotalEpisodes?.coerceAtLeast(0)
             // Сохранение без изменений не двигает метку: иначе но-оп «Сохранить» делал бы
@@ -1431,7 +1474,7 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
                 kinopoiskId = item.kinopoiskId,
                 title = title,
                 subtitle = subtitle,
-                posterUrl = item.posterUrlPreview ?: item.posterUrl,
+                posterUrl = item.posterUrl ?: item.posterUrlPreview,
                 ratingText = ratingText,
                 type = item.type,
                 isRussian = isRussian,
@@ -1469,8 +1512,11 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
             }
             // Merely STARTING an episode must not advance the watched high-water mark: a series
             // stopped at 50% used to get a checkmark because this call ran on every switch.
-            val nextSeason = if (episodeWatched) seasonNumber else existing.watchedSeasons
-            val nextEpisode = if (episodeWatched) episodeNumber else existing.watchedEpisodes
+            // Rewatching an earlier episode must not LOWER the mark either — the picker renders
+            // `ep.number <= watchedEpisodes`, so an exact assignment made later episodes look
+            // unwatched after a rewatch.
+            val nextSeason = if (episodeWatched) maxOf(existing.watchedSeasons ?: 0, seasonNumber) else existing.watchedSeasons
+            val nextEpisode = if (episodeWatched) maxOf(existing.watchedEpisodes ?: 0, episodeNumber) else existing.watchedEpisodes
             if (existing.watchedSeasons == nextSeason &&
                 existing.watchedEpisodes == nextEpisode &&
                 existing.status == status
@@ -1596,8 +1642,13 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
             }
 
             // Mid-episode commits must not move the watched high-water mark either: 5 minutes
-            // of a 24-minute episode is not a watched episode.
-            val nextWatchedEpisode = if (allowComplete) episodeNum else existing?.watchedEpisodes
+            // of a 24-minute episode is not a watched episode. A completed episode raises the
+            // mark monotonically (rewatching an earlier one must not lower it).
+            val nextWatchedEpisode = if (allowComplete) {
+                maxOf(existing?.watchedEpisodes ?: 0, episodeNum)
+            } else {
+                existing?.watchedEpisodes
+            }
             // Повторный коммит того же состояния метку не двигает: иначе прогресс
             // плеера вечно выглядел бы новее сайта и затирал его в LWW (тот самый откат).
             if (existing != null &&
@@ -1642,6 +1693,78 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
             }
             writeProfiles(capProfiles(current))
         }
+    }
+
+    /**
+     * Ручная отметка просмотра серий в аниме-пикере. По умолчанию прогресс только растёт
+     * (high-water mark): отметить серию N значит «просмотрены все до N включительно».
+     * [allowDecrease] = true используется редактором прогресса, которому нужно уметь
+     * и понижать значение (0 — сбросить прогресс).
+     *
+     * Существующий профиль сохраняет постер/название/оценку/заметку/повторы/метку импорта;
+     * «В планах» переводится в «Смотрю», осознанные DROPPED/ON_HOLD/COMPLETED/REWATCHING
+     * не меняются (новый профиль создаётся как WATCHING). Возвращает сохранённый
+     * профиль, чтобы экран сразу обновил локальное состояние без второго чтения.
+     */
+    fun markAnimeEpisodesWatched(
+        kinopoiskId: Int,
+        throughEpisode: Int,
+        totalEpisodes: Int? = null,
+        title: String? = null,
+        allowDecrease: Boolean = false
+    ): UserFilmProfile? = synchronized(BLOB_LOCK) {
+        if (kinopoiskId <= 0) return@synchronized null
+        val target = throughEpisode.coerceAtLeast(0)
+        val current = readProfilesOrNull() ?: return@synchronized null
+        val index = current.indexOfFirst { it.kinopoiskId == kinopoiskId }
+        val existing = current.getOrNull(index)
+        val nextWatched = when {
+            existing == null -> target.takeIf { it > 0 } ?: return@synchronized null
+            allowDecrease -> target
+            else -> maxOf(existing.watchedEpisodes ?: 0, target)
+        }
+        // Общее число серий только уточняем: короткий список источника не должен
+        // затирать известный полный сезон/тайтл.
+        val mergedTotal = maxOf(existing?.totalEpisodes ?: 0, totalEpisodes?.takeIf { it > 0 } ?: 0)
+            .takeIf { it > 0 }
+            ?: existing?.totalEpisodes
+        // Пометка прогресса переводит «В планах»/пустой статус в «Смотрю», но не трогает
+        // осознанные DROPPED/ON_HOLD/COMPLETED/REWATCHING.
+        val nextStatus = existing?.status?.let { status ->
+            if (status == UserFilmStatus.PLANNED) UserFilmStatus.WATCHING else status
+        } ?: UserFilmStatus.WATCHING
+        val now = System.currentTimeMillis()
+        val updated = if (existing != null) {
+            existing.copy(
+                watchedEpisodes = nextWatched,
+                totalEpisodes = mergedTotal,
+                status = nextStatus,
+                updatedAt = now
+            )
+        } else {
+            UserFilmProfile(
+                kinopoiskId = kinopoiskId,
+                title = title?.takeIf { it.isNotBlank() } ?: "Аниме",
+                subtitle = null,
+                posterUrl = null,
+                ratingText = null,
+                type = "ANIME",
+                isRussian = false,
+                status = UserFilmStatus.WATCHING,
+                userRating = null,
+                note = null,
+                watchedSeasons = null,
+                watchedEpisodes = nextWatched,
+                totalEpisodesInSeason = null,
+                totalSeasons = null,
+                totalEpisodes = totalEpisodes?.takeIf { it > 0 },
+                updatedAt = now
+            )
+        }
+        val mutable = current.toMutableList()
+        if (index >= 0) mutable[index] = updated else mutable.add(0, updated)
+        writeProfiles(capProfiles(mutable))
+        updated
     }
 
     private fun upsert(newValue: HistoryRecord) = synchronized(BLOB_LOCK) {
@@ -2273,6 +2396,56 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
             prefs.putString(detailsCacheKeyPrefix + id, gson.toJson(details)).apply()
         }
     }
+
+    // ---- История рейтинга аниме (community score Shikimori по датам открытия карточки) ----
+
+    /**
+     * Записывает снимок рейтинга тайтла. Дедуп по дню: одинаковая оценка (±0.05) в тот
+     * же день точку не плодит, изменившаяся — обновляет последнюю, новый день — добавляет.
+     * Битый JSON не роняет запись: история начинается заново.
+     */
+    fun recordAnimeRating(
+        kinopoiskId: Int,
+        score: Double,
+        atMillis: Long = System.currentTimeMillis()
+    ) {
+        if (kinopoiskId <= 0 || atMillis <= 0 || !score.isFinite() || score <= 0.0) return
+        synchronized(BLOB_LOCK) {
+            val current = getAnimeRatingHistory(kinopoiskId).toMutableList()
+            val last = current.lastOrNull()
+            if (last != null && isSameLocalDay(last.atMillis, atMillis)) {
+                if (kotlin.math.abs(last.score - score) <= 0.05) return@synchronized
+                current[current.lastIndex] = AnimeRatingPoint(atMillis = atMillis, score = score)
+            } else {
+                current += AnimeRatingPoint(atMillis = atMillis, score = score)
+            }
+            val capped = if (current.size > MAX_ANIME_RATING_POINTS) {
+                current.takeLast(MAX_ANIME_RATING_POINTS)
+            } else {
+                current
+            }
+            prefs.putString(animeRatingHistoryKeyPrefix + kinopoiskId, gson.toJson(capped)).apply()
+        }
+    }
+
+    /** История рейтинга тайтла по возрастанию времени. Битые/чужие данные — пустой список. */
+    fun getAnimeRatingHistory(kinopoiskId: Int): List<AnimeRatingPoint> {
+        if (kinopoiskId <= 0) return emptyList()
+        val raw = prefs.getString(animeRatingHistoryKeyPrefix + kinopoiskId, null) ?: return emptyList()
+        val type = object : TypeToken<List<AnimeRatingPoint>>() {}.type
+        return runCatching {
+            gson.fromJson<List<AnimeRatingPoint>>(raw, type).orEmpty()
+        }.getOrDefault(emptyList())
+            .filter { it.atMillis > 0 && it.score.isFinite() && it.score > 0.0 }
+            .sortedBy { it.atMillis }
+            .takeLast(MAX_ANIME_RATING_POINTS)
+    }
+
+    private fun isSameLocalDay(firstMs: Long, secondMs: Long): Boolean = runCatching {
+        val zone = java.time.ZoneId.systemDefault()
+        java.time.Instant.ofEpochMilli(firstMs).atZone(zone).toLocalDate() ==
+            java.time.Instant.ofEpochMilli(secondMs).atZone(zone).toLocalDate()
+    }.getOrDefault(false)
 
     /**
      * Marks that the user REALLY watched this title (called once ≥5 minutes of playback accrued).

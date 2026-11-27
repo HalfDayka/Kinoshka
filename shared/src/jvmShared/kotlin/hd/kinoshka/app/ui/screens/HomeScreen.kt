@@ -1,4 +1,4 @@
-﻿package hd.kinoshka.app.ui.screens
+package hd.kinoshka.app.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.focus.onFocusChanged
@@ -8,9 +8,12 @@ import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,11 +84,8 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -93,12 +93,16 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -118,7 +122,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlin.math.PI
 import kotlin.math.sin
+import hd.kinoshka.app.ui.components.AdaptiveSheet
 import hd.kinoshka.app.ui.components.BottomNavPill
+import hd.kinoshka.app.ui.components.FeedTheaterState
 import hd.kinoshka.app.ui.components.NavPillItem
 import hd.kinoshka.app.ui.components.ScrollIntensityEffect
 import hd.kinoshka.app.ui.components.rememberKinoSheetState
@@ -129,14 +135,24 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.RemoveCircle
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.SentimentSatisfied
+import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ripple
 import androidx.compose.ui.geometry.Offset
@@ -150,6 +166,7 @@ import hd.kinoshka.app.data.model.CARTOON_CONTENT_TYPE
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.automirrored.filled.Feed
 import androidx.compose.material.icons.outlined.Explore
@@ -162,6 +179,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -188,16 +206,24 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -223,6 +249,13 @@ import hd.kinoshka.app.ui.components.SkeletonVerticalRow
 import java.util.Locale
 import kotlin.math.absoluteValue
 import kotlin.math.ceil
+
+/** Visible keyboard/D-pad focus ring for the phone top bar (TV uses tvFocusable). */
+@Composable
+private fun focusRing(interaction: MutableInteractionSource, shape: Shape): Modifier {
+    val focused by interaction.collectIsFocusedAsState()
+    return if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier
+}
 
 /** Разделы нижней пилюли. FEED — лента рекомендаций в том же окружении
  *  (та же композиция и пилюля), а не отдельным маршрутом: иначе переезд круга
@@ -314,6 +347,8 @@ fun HomeScreen(
     state: HomeUiState,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
+    /** Persist the current query even when the user never pressed Enter (e.g. scrolled results). */
+    onSearchCommitted: () -> Unit = {},
     onRetry: () -> Unit,
     onTabSelected: (HomeTab) -> Unit,
     onContentTypeSelected: (ContentType) -> Unit = {},
@@ -485,7 +520,16 @@ fun HomeScreen(
     // rememberSaveable(enum) здесь не заводится, поэтому сохраняем флаг.
     var feedSectionSaved by rememberSaveable { mutableStateOf(false) }
     var section by remember(state.tab) {
-        mutableStateOf(if (feedSectionSaved) MainSection.FEED else initialSection)
+        // The theater may force a window re-creation (landscape). On restore the
+        // feed must stay the selected section underneath it, otherwise closing the
+        // player drops the user on the home tab instead of the feed.
+        mutableStateOf(
+            if (feedSectionSaved || FeedTheaterState.open || FeedTheaterState.returnToFeed) {
+                MainSection.FEED
+            } else {
+                initialSection
+            }
+        )
     }
     // Возврат Назад из секции ленты — в предыдущий раздел, а не на рабочий стол.
     var prevSection by remember { mutableStateOf(MainSection.LIBRARY) }
@@ -499,6 +543,14 @@ fun HomeScreen(
         MainSection.PROFILE -> profileQuery
         // У ленты своего поиска нет, шапка в её секции скрыта.
         MainSection.FEED -> ""
+    }
+    // ViewModel может сменить запрос не из поля ввода (жанр/тема с карточки,
+    // сброс раздела, возврат из деталей). Подтягиваем его в поле, иначе старый
+    // текст перебьёт фильтр и каталог снова покажет пустую выдачу.
+    LaunchedEffect(state.query, section) {
+        if (section == MainSection.DISCOVER && discoverQuery != state.query) {
+            discoverQuery = state.query
+        }
     }
     // Instant search: debounce the DISCOVER query and fire a cancellable search while typing, so
     // results appear before the user hits the IME search key. ~350ms avoids hammering the API.
@@ -596,6 +648,9 @@ fun HomeScreen(
     // нижней пилюли: сетки сообщают сюда через колбэки. Горизонтальный свайп
     // вкладок и жесты без движения — не в счёт.
     var contentScrollIntensity by remember { mutableStateOf(0f) }
+    // A drag emits scroll frames continuously; committing the same query to history
+    // on every frame caused Gson/prefs writes and recompositions during scrolling.
+    var searchHistoryCommitted by remember(state.query) { mutableStateOf(false) }
     // Жест pull-to-refresh Библиотеки: состояние общее — его читают и страницы
     // пейджера (сам жест), и сияние на корне экрана (индикация от верхней кромки).
     val libraryPtrState = rememberPullToRefreshState()
@@ -639,6 +694,10 @@ fun HomeScreen(
     // В разделе шапка заменяет строку поиска, фильтр и переключатель
     // Кино/Аниме. Пока набирается текст, поле ввода остаётся на месте.
     val showSectionHeader = sectionHeader != null && !isSearchFocused
+    // Recent searches live in the normal layout flow (not an overlay): while they are visible
+    // the results grid is pushed below them, so chips never cover posters.
+    val showSearchHistory = section == MainSection.DISCOVER && isSearchFocused &&
+        state.searchHistory.isNotEmpty() && discoverQuery.isBlank()
     // Возврат из раздела на главную ленту секций: тот же сброс, что по Back.
     val backToOverviewFeed: () -> Unit = {
         isSearchFocused = false
@@ -657,6 +716,7 @@ fun HomeScreen(
     // складывал тяжёлый фид с плеерами наперегонки с транзишенами — чёрный экран.
     var lastSectionSwitchMs by remember { mutableLongStateOf(0L) }
     val handleNav: (MainSection) -> Unit = { target ->
+        if (target != MainSection.FEED) FeedTheaterState.returnToFeed = false
         if (target == section) {
             when (target) {
                 MainSection.LIBRARY -> libraryTopSignal++
@@ -740,6 +800,7 @@ fun HomeScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
+            if (!FeedTheaterState.open) {
             // Единая плавающая пилюля (общий компонент с фидом рекомендаций).
             // Глифы: Android (KinoApp) инъекцией возвращает кастомные drawable-иконки,
             // без инъекции (desktop) рисуются material-фолбэки.
@@ -834,6 +895,7 @@ fun HomeScreen(
                 onHaptic = onNavHaptic,
                 scrollIntensity = if (section == MainSection.FEED) feedIntensity else contentScrollIntensity
             )
+            }
         }
     ) { innerPadding ->
         // Лента — четвёртая секция в том же Scaffold: полноэкранный чёрный слот
@@ -952,15 +1014,43 @@ fun HomeScreen(
                         )
                         }
                     }
+                }
 
-                    // Recent searches — overlay positioned right below the search bar
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showSearchHistory,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f),
+                        tonalElevation = 6.dp
+                    ) {
+                        Box(modifier = Modifier.padding(vertical = 2.dp)) {
+                            SearchHistoryRow(
+                                history = state.searchHistory,
+                                contentType = state.contentType,
+                                onPick = { q ->
+                                    discoverQuery = q
+                                    onQueryChange(q)
+                                    isSearchFocused = false
+                                    focusManager.clearFocus()
+                                    onSubmitSearch()
+                                },
+                                onRemove = onRemoveSearchHistory,
+                                onClear = onClearSearchHistory
+                            )
+                        }
+                    }
                 }
 
                 // Тап мимо интерактива (пустое место) гасит фокус поиска и клавиатуру.
                 // Тапы по плиткам/кнопкам сюда не доходят — их забирают clickable.
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
+                        .weight(1f)
                         .pointerInput(focusManager) {
                             detectTapGestures(onTap = { focusManager.clearFocus() })
                         }
@@ -1127,6 +1217,12 @@ fun HomeScreen(
                                             isSearchFocused = false
                                             focusManager.clearFocus()
                                         }
+                                        if (state.isSearchResult && state.query.isNotBlank() &&
+                                            !searchHistoryCommitted
+                                        ) {
+                                            searchHistoryCommitted = true
+                                            onSearchCommitted()
+                                        }
                                     }
                                 )
                             }
@@ -1153,40 +1249,6 @@ fun HomeScreen(
                             onDismiss = { libraryStatsTab = null }
                         )
                     }
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = section == MainSection.DISCOVER && isSearchFocused && state.searchHistory.isNotEmpty(),
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .fillMaxWidth()
-                            .padding(top = 4.dp)
-                            .zIndex(20f)
-                    ) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.98f),
-                            tonalElevation = 6.dp
-                        ) {
-                            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                SearchHistoryRow(
-                                    history = state.searchHistory,
-                                    contentType = state.contentType,
-                                    onPick = { q ->
-                                        discoverQuery = q
-                                        onQueryChange(q)
-                                        isSearchFocused = false
-                                        focusManager.clearFocus()
-                                        onSubmitSearch()
-                                    },
-                                    onRemove = onRemoveSearchHistory,
-                                    onClear = onClearSearchHistory
-                                )
-                            }
-                        }
-                    }
                 }
             }
             }
@@ -1209,6 +1271,7 @@ fun HomeScreen(
             availableGenres = state.availableGenres,
             availableCountries = state.availableCountries,
             contentType = state.contentType,
+            query = state.query,
             onApply = { newFilters -> onUpdateFilters(newFilters) },
             onDismiss = { onToggleFilterSheet(false) }
         )
@@ -1396,6 +1459,7 @@ private fun SearchRow(
     onFilterClick: (() -> Unit)? = null,
     onFocusChanged: ((Boolean) -> Unit)? = null
 ) {
+    val searchFocusRequester = remember { FocusRequester() }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
@@ -1422,7 +1486,7 @@ private fun SearchRow(
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
-                    contentDescription = "Поиск",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
@@ -1446,10 +1510,33 @@ private fun SearchRow(
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(searchFocusRequester)
                             .onFocusChanged { focusState ->
                                 onFocusChanged?.invoke(focusState.isFocused)
                             }
+                            // BasicTextField без подписи TalkBack читает как безымянное
+                            // поле ввода. Пока строка пуста, отдаём ей текст-подсказку.
+                            .semantics {
+                                if (query.isEmpty()) contentDescription = placeholder
+                            }
                     )
+                }
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            onQueryChange("")
+                            searchFocusRequester.requestFocus()
+                        },
+                        // Касание 48dp, глиф остаётся 18dp.
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Очистить поиск",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
             }
@@ -1467,11 +1554,13 @@ private fun SearchRow(
                 if (isFilterActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 animationSpec = tween(280), label = "filterIcon"
             )
+            val filterInteraction = remember { MutableInteractionSource() }
             Surface(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .clickable { onFilterClick?.invoke() },
+                    .then(focusRing(filterInteraction, CircleShape))
+                    .clickable(interactionSource = filterInteraction) { onFilterClick?.invoke() },
                 shape = CircleShape,
                 color = filterBgColor,
                 shadowElevation = 3.dp
@@ -1492,11 +1581,13 @@ private fun SearchRow(
                 if (contentType == ContentType.ANIME) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer,
                 animationSpec = tween(280), label = "discoverText"
             )
+            val contentTypeInteraction = remember { MutableInteractionSource() }
             Surface(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .clickable {
+                    .then(focusRing(contentTypeInteraction, CircleShape))
+                    .clickable(interactionSource = contentTypeInteraction) {
                         val next = if (contentType == ContentType.FILMS) ContentType.ANIME else ContentType.FILMS
                         onContentTypeSelected?.invoke(next)
                     },
@@ -1527,11 +1618,13 @@ private fun SearchRow(
 
             // Сортировка/группировка — шитом: выпадающее меню перестало вмещать все настройки.
             var showLibrarySettingsSheet by remember { mutableStateOf(false) }
+            val librarySortInteraction = remember { MutableInteractionSource() }
             Surface(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .clickable { showLibrarySettingsSheet = true },
+                    .then(focusRing(librarySortInteraction, CircleShape))
+                    .clickable(interactionSource = librarySortInteraction) { showLibrarySettingsSheet = true },
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 shadowElevation = 3.dp
@@ -1552,6 +1645,8 @@ private fun SearchRow(
                     onLibrarySortSelected = onLibrarySortSelected,
                     libraryGroup = libraryGroup,
                     onLibraryGroupSelected = onLibraryGroupSelected,
+                    libraryFilter = libraryFilter,
+                    onLibraryFilterSelected = onLibraryFilterSelected,
                     librarySortReversed = librarySortReversed,
                     onLibrarySortReversedChanged = onLibrarySortReversedChanged,
                     showHentaiInLibrary = showHentaiInLibrary,
@@ -1579,11 +1674,13 @@ private fun SearchRow(
                 },
                 animationSpec = tween(280), label = "libIcon"
             )
+            val libraryFilterInteraction = remember { MutableInteractionSource() }
             Surface(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .clickable {
+                    .then(focusRing(libraryFilterInteraction, CircleShape))
+                    .clickable(interactionSource = libraryFilterInteraction) {
                         val next = when (libraryFilter) {
                             LibraryFilterType.ALL -> LibraryFilterType.FILMS
                             LibraryFilterType.FILMS -> LibraryFilterType.ANIME
@@ -1615,11 +1712,17 @@ private fun SearchRow(
             }
         } else if (section == MainSection.PROFILE) {
             Spacer(modifier = Modifier.width(6.dp))
+            val avatarInteraction = remember { MutableInteractionSource() }
             Surface(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onAvatarClick),
+                    .then(focusRing(avatarInteraction, CircleShape))
+                    .clickable(interactionSource = avatarInteraction, onClick = onAvatarClick)
+                    .semantics {
+                        contentDescription = "Профиль"
+                        role = Role.Button
+                    },
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primary,
                 shadowElevation = 3.dp
@@ -1641,7 +1744,8 @@ private fun LibrarySheetSwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onToggle)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = { onToggle() })
+            .heightIn(min = 48.dp)
             .padding(vertical = 2.dp, horizontal = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -1656,8 +1760,8 @@ private fun LibrarySheetSwitchRow(
 }
 
 /**
- * Шит настроек библиотеки вместо выпадающего меню: сортировка, группировка по общим
- * признакам и переключатели (фильтр Все/Кино/Аниме — кнопкой в шапке, не здесь).
+ * Шит настроек библиотеки в том же языке, что и студия фильтров поиска:
+ * аккордеон-секции с текущим значением, Material-чипы и спокойный сброс.
  * Выбор не закрывает шит — результат виден сразу за полупрозрачным фоном.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -1667,12 +1771,21 @@ private fun LibrarySettingsSheet(
     onLibrarySortSelected: ((hd.kinoshka.app.data.local.LibrarySortType) -> Unit)?,
     libraryGroup: LibraryGroupType,
     onLibraryGroupSelected: (LibraryGroupType) -> Unit,
+    libraryFilter: LibraryFilterType,
+    onLibraryFilterSelected: ((LibraryFilterType) -> Unit)?,
     librarySortReversed: Boolean,
     onLibrarySortReversedChanged: ((Boolean) -> Unit)?,
     showHentaiInLibrary: Boolean,
     onHentaiVisibilityChanged: ((Boolean) -> Unit)?,
     onDismiss: () -> Unit
 ) {
+    var expandedSection by remember { mutableStateOf<String?>(null) }
+    val isActive = librarySort != hd.kinoshka.app.data.local.LibrarySortType.LAST_VIEWED ||
+        libraryGroup != LibraryGroupType.NONE ||
+        libraryFilter != LibraryFilterType.ALL ||
+        librarySortReversed ||
+        showHentaiInLibrary
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberKinoSheetState(skipPartiallyExpanded = true),
@@ -1684,62 +1797,158 @@ private fun LibrarySettingsSheet(
                 .sheetSquashStretch()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Настройки библиотеки",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isActive) {
+                    FilledTonalButton(
+                        onClick = {
+                            onLibrarySortSelected?.invoke(
+                                hd.kinoshka.app.data.local.LibrarySortType.LAST_VIEWED
+                            )
+                            onLibraryGroupSelected(LibraryGroupType.NONE)
+                            onLibraryFilterSelected?.invoke(LibraryFilterType.ALL)
+                            onLibrarySortReversedChanged?.invoke(false)
+                            onHentaiVisibilityChanged?.invoke(false)
+                        },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            "Сбросить",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Закрыть настройки",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            StudioSectionCard(
+                title = "Сортировка",
+                summary = librarySort.label,
+                icon = Icons.AutoMirrored.Filled.Sort,
+                expanded = expandedSection == "sort",
+                onToggle = {
+                    expandedSection = if (expandedSection == "sort") null else "sort"
+                }
+            ) {
+                StudioPillRow(
+                    options = hd.kinoshka.app.data.local.LibrarySortType.entries.map { it.name to it.label },
+                    selected = librarySort.name,
+                    onSelect = { name ->
+                        hd.kinoshka.app.data.local.LibrarySortType.entries
+                            .firstOrNull { it.name == name }
+                            ?.let { onLibrarySortSelected?.invoke(it) }
+                    }
+                )
+            }
+
+            StudioSectionCard(
+                title = "Группировка",
+                summary = libraryGroup.label,
+                icon = Icons.Filled.Layers,
+                expanded = expandedSection == "group",
+                onToggle = {
+                    expandedSection = if (expandedSection == "group") null else "group"
+                }
+            ) {
+                StudioPillRow(
+                    options = LibraryGroupType.entries.map { it.name to it.label },
+                    selected = libraryGroup.name,
+                    onSelect = { name ->
+                        LibraryGroupType.entries
+                            .firstOrNull { it.name == name }
+                            ?.let(onLibraryGroupSelected)
+                    }
+                )
+            }
+
+            StudioSectionCard(
+                title = "Контент",
+                summary = libraryFilter.label,
+                icon = Icons.Filled.VideoLibrary,
+                expanded = expandedSection == "content",
+                onToggle = {
+                    expandedSection = if (expandedSection == "content") null else "content"
+                }
+            ) {
+                StudioPillRow(
+                    options = LibraryFilterType.entries.map { it.name to it.label },
+                    selected = libraryFilter.name,
+                    onSelect = { name ->
+                        LibraryFilterType.entries
+                            .firstOrNull { it.name == name }
+                            ?.let { onLibraryFilterSelected?.invoke(it) }
+                    }
+                )
+            }
+
+            StudioSectionCard(
+                title = "Показ",
+                summary = buildList {
+                    if (librarySortReversed) add("обратный порядок")
+                    if (showHentaiInLibrary) add("хентай включён")
+                }.joinToString(" · ").ifEmpty { "По умолчанию" },
+                icon = Icons.Rounded.Visibility,
+                expanded = expandedSection == "display",
+                onToggle = {
+                    expandedSection = if (expandedSection == "display") null else "display"
+                }
+            ) {
+                LibrarySheetSwitchRow(
+                    label = "Обратный порядок",
+                    checked = librarySortReversed,
+                    onToggle = { onLibrarySortReversedChanged?.invoke(!librarySortReversed) }
+                )
+                LibrarySheetSwitchRow(
+                    label = "Показывать хентай",
+                    checked = showHentaiInLibrary,
+                    onToggle = { onHentaiVisibilityChanged?.invoke(!showHentaiInLibrary) }
+                )
+            }
+
             Text(
-                text = "Настройки библиотеки",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                text = "Изменения применяются сразу",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
             )
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Сортировка",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    hd.kinoshka.app.data.local.LibrarySortType.entries.forEach { sortType ->
-                        FilterChip(
-                            selected = librarySort == sortType,
-                            onClick = { onLibrarySortSelected?.invoke(sortType) },
-                            label = { Text(sortType.label, style = MaterialTheme.typography.bodySmall) }
-                        )
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Группировка",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LibraryGroupType.entries.forEach { group ->
-                        FilterChip(
-                            selected = libraryGroup == group,
-                            onClick = { onLibraryGroupSelected(group) },
-                            label = { Text(group.label, style = MaterialTheme.typography.bodySmall) }
-                        )
-                    }
-                }
-            }
-
-            LibrarySheetSwitchRow(
-                label = "Обратный порядок",
-                checked = librarySortReversed,
-                onToggle = { onLibrarySortReversedChanged?.invoke(!librarySortReversed) }
-            )
-            LibrarySheetSwitchRow(
-                label = "Показывать хентай",
-                checked = showHentaiInLibrary,
-                onToggle = { onHentaiVisibilityChanged?.invoke(!showHentaiInLibrary) }
-            )
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }
@@ -1756,26 +1965,25 @@ private fun SearchHistoryRow(
     val filtered = history.filter { it.contentType == contentType.name }.take(10)
     if (filtered.isEmpty()) return
     LazyRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
     ) {
         filtered.forEach { item ->
             item(key = item.query) {
                 Surface(
                     modifier = Modifier
-                        .height(40.dp)
-                        .widthIn(min = 112.dp, max = 240.dp)
+                        .heightIn(min = 48.dp)
+                        // Content-sized pills: a 112dp floor left random slack after
+                        // the close button, which read as uneven spacing between chips.
+                        .widthIn(max = 240.dp)
                         .clip(RoundedCornerShape(20.dp))
                         .clickable { onPick(item.query) },
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    tonalElevation = 2.dp
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = MaterialTheme.colorScheme.onSurface
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        modifier = Modifier.padding(start = 12.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -1795,7 +2003,8 @@ private fun SearchHistoryRow(
                         )
                         IconButton(
                             onClick = { onRemove(item.query) },
-                            modifier = Modifier.size(24.dp)
+                            // Касание 48dp, глиф остаётся 16dp.
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -1813,7 +2022,7 @@ private fun SearchHistoryRow(
             TextButton(
                 onClick = onClear,
                 modifier = Modifier
-                    .height(40.dp)
+                    .heightIn(min = 48.dp)
                     .padding(horizontal = 8.dp)
                     .clip(RoundedCornerShape(20.dp))
             ) {
@@ -1833,7 +2042,7 @@ private fun AvatarBadge(avatar: String) {
         if (avatar.startsWith("content://") || avatar.startsWith("file://") || avatar.startsWith("http")) {
             KinoshkaAsyncImage(
                 model = avatar,
-                contentDescription = "Аватар",
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
@@ -1843,7 +2052,7 @@ private fun AvatarBadge(avatar: String) {
             // Same generic avatar icon as the profile's AvatarPreview — no emoji fallbacks.
             Icon(
                 imageVector = Icons.Filled.Person,
-                contentDescription = "Аватар",
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(28.dp)
             )
@@ -1875,11 +2084,12 @@ private fun LibraryTabs(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .height(40.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
+                        role = Role.Tab,
                         onClick = {
                             onSelect(tab)
                             scope.launch {
@@ -1888,6 +2098,7 @@ private fun LibraryTabs(
                         },
                         onLongClick = { onTabLongClick(tab) }
                     )
+                    .semantics { selected = isSelected }
                     .padding(horizontal = 12.dp)
             ) {
                 Text(
@@ -2007,14 +2218,24 @@ private fun BoxScope.AuroraRefreshOverlay(
     // Цвета темы читаем здесь (в DrawScope компоуз-чтения недоступны).
     val scheme = MaterialTheme.colorScheme
     val bandColors = remember(scheme) { arrayOf(scheme.primary, scheme.secondary, scheme.tertiary) }
-    // Бегущая фаза волн — только пока сияние видно, в простое Canvas не трогаем.
-    val infinite = rememberInfiniteTransition(label = "aurora")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(3800, easing = LinearEasing)),
-        label = "auroraPhase"
-    )
+    // Живые волны: фаза крутится только пока виден жест/обновление, в простое Canvas
+    // не тратит кадры. Без этого сияние выглядело статичной заливкой.
+    val phase = remember { Animatable(0f) }
+    val waveActive = isRefreshing || pull > 0.01f
+    LaunchedEffect(waveActive) {
+        if (!waveActive) {
+            phase.snapTo(0f)
+            return@LaunchedEffect
+        }
+        phase.snapTo(0f)
+        while (true) {
+            phase.animateTo(
+                phase.value + (2 * PI).toFloat(),
+                animationSpec = tween(3800, easing = LinearEasing)
+            )
+        }
+    }
+    val phaseValue = phase.value
     // Зона сияния ужата кверху: рваный низ штор ложится на ряд вкладок
     // (История/Смотрю/В планах — ~100–145dp от верха: инсет + 10dp + шапка 56dp).
     Canvas(
@@ -2046,10 +2267,10 @@ private fun BoxScope.AuroraRefreshOverlay(
             val path = Path().apply {
                 moveTo(0f, 0f)
                 lineTo(w, 0f)
-                lineTo(w, (bottom + amplitude * sin(waves * 2 * PI + phase + offset)).toFloat())
+                lineTo(w, (bottom + amplitude * sin(waves * 2 * PI + phaseValue + offset)).toFloat())
                 var x = w - w / 72f
                 while (x >= 0f) {
-                    lineTo(x, (bottom + amplitude * sin(x / w * waves * 2 * PI + phase + offset)).toFloat())
+                    lineTo(x, (bottom + amplitude * sin(x / w * waves * 2 * PI + phaseValue + offset)).toFloat())
                     x -= w / 72f
                 }
                 close()
@@ -2714,6 +2935,7 @@ fun SearchFilterSheetHost(
             availableGenres = state.availableGenres,
             availableCountries = state.availableCountries,
             contentType = state.contentType,
+            query = state.query,
             onApply = onApply,
             onDismiss = onDismiss
         )
@@ -2953,7 +3175,7 @@ private fun OverviewHeroRow(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 2.dp)
         )
         LazyRow(
@@ -2961,20 +3183,18 @@ private fun OverviewHeroRow(
             contentPadding = PaddingValues(horizontal = 2.dp)
         ) {
             items(items.take(5), key = { "hero_${it.kinopoiskId}" }) { film ->
-                val metaText = remember(film.year, film.ratingKinopoisk) {
-                    listOfNotNull(
-                        film.year?.toString(),
-                        film.ratingKinopoisk?.let { "★ %.1f".format(java.util.Locale.US, it) }
-                    ).joinToString(" • ")
-                }
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                val shape = RoundedCornerShape(20.dp)
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = shape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
                         .width(300.dp)
                         .height(172.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable { onOpenFilm(film) }
+                        .clip(shape)
+                        .then(if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
+                        .clickable(interactionSource = interaction) { onOpenFilm(film) }
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         KinoshkaAsyncImage(
@@ -3009,14 +3229,41 @@ private fun OverviewHeroRow(
                                 minLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (metaText.isNotBlank()) {
-                                Text(
-                                    text = metaText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White.copy(alpha = 0.8f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            if (film.year != null || film.ratingKinopoisk != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    film.year?.let {
+                                        Text(
+                                            text = it.toString(),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White.copy(alpha = 0.8f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (film.year != null && film.ratingKinopoisk != null) {
+                                        Text(
+                                            text = "•",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White.copy(alpha = 0.8f)
+                                        )
+                                    }
+                                    film.ratingKinopoisk?.let { rating ->
+                                        Icon(
+                                            imageVector = Icons.Rounded.Star,
+                                            contentDescription = null,
+                                            tint = QuickGold,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = "%.1f".format(java.util.Locale.US, rating),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White.copy(alpha = 0.8f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -3088,7 +3335,7 @@ private fun OverviewNewsHeroRow(
             Text(
                 text = "Новости",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -3107,14 +3354,18 @@ private fun OverviewNewsHeroRow(
                 ) {
                     extractTopicImages(topic.htmlBody, topic.body, topic.htmlFooter).firstOrNull()
                 } ?: linked?.posterUrl
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                val shape = RoundedCornerShape(20.dp)
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = shape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
                         .width(300.dp)
                         .height(172.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .clickable { onOpenTopic(topic.id) }
+                        .clip(shape)
+                        .then(if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
+                        .clickable(interactionSource = interaction) { onOpenTopic(topic.id) }
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (cardImage != null) {
@@ -3144,10 +3395,10 @@ private fun OverviewNewsHeroRow(
                         ) {
                             Text(
                                 text = topic.topicTitle?.takeIf { it.isNotBlank() } ?: "Новость",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -3190,7 +3441,7 @@ private fun OverviewCalendarRow(
             Text(
                 text = "Календарь",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -3466,6 +3717,9 @@ private fun DiscoverGridCard(
         film.nameRu ?: film.nameOriginal ?: "Без названия"
     }
     val isAnime = film.kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+    val focusInteraction = remember { MutableInteractionSource() }
+    val isFocused by focusInteraction.collectIsFocusedAsState()
+    val cardShape = RoundedCornerShape(14.dp)
     val metaText = remember(film.year, film.countries, film.kinopoiskId) {
         val extra = film.countries.orEmpty().getOrNull(1)?.country
         listOfNotNull(
@@ -3476,8 +3730,13 @@ private fun DiscoverGridCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(cardShape)
+            .then(
+                if (isFocused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape)
+                else Modifier
+            )
             .combinedClickable(
+                interactionSource = focusInteraction,
                 onClick = { onOpenFilm(film) },
                 onLongClick = onLongPress
             )
@@ -3569,11 +3828,19 @@ private fun LibraryGridCard(
         item.libraryMetaParts().joinToString(" • ")
     }
     val ratingValue = remember(item.ratingText) { item.libraryRating() }
+    val focusInteraction = remember { MutableInteractionSource() }
+    val isFocused by focusInteraction.collectIsFocusedAsState()
+    val cardShape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(cardShape)
+            .then(
+                if (isFocused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape)
+                else Modifier
+            )
             .combinedClickable(
+                interactionSource = focusInteraction,
                 onClick = onOpen,
                 onLongClick = onLongPress
             )
@@ -3588,7 +3855,7 @@ private fun LibraryGridCard(
                 model = item.posterUrl,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
-                filterQuality = FilterQuality.Low,
+                filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize()
             )
             // New-episode badge (TopStart): shows when an ongoing anime has more episodes aired
@@ -3687,7 +3954,7 @@ private fun LibraryVerticalRow(
                 model = item.posterUrl,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
-                filterQuality = FilterQuality.Low,
+                filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize()
             )
             if (item.hasNewEpisode()) {
@@ -3965,18 +4232,29 @@ internal fun LibraryUiItem.toWatchProgressUi(): WatchProgressUi? {
             if (totalEpisodesSafe != null && totalEpisodesSafe > 0) {
                 (watchedEpisodesSafe.toFloat() / totalEpisodesSafe.toFloat()).coerceIn(0f, 1f)
             } else {
-                1f
+                // Общее число серий неизвестно (онгоинг, N/0): полоса не должна
+                // выглядеть завершённой — показываем только текстовый прогресс.
+                0f
             }
         }
         else -> 0f
     }
 
     val progressLabel = buildList {
-        totalSeasonsSafe?.let { add("Сезон $watchedSeasonsBounded из $it") } ?: run {
-            if (watchedSeasonsBounded > 0) add("Сезон $watchedSeasonsBounded")
+        // "Сезон 0 из 1" read as broken progress on the Continue card; a season is only worth
+        // mentioning after the user actually started one.
+        if (watchedSeasonsBounded > 0) {
+            totalSeasonsSafe?.let { add("Сезон $watchedSeasonsBounded из $it") }
+                ?: add("Сезон $watchedSeasonsBounded")
         }
-        totalEpisodesSafe?.let { add("Серия $watchedEpisodesSafe из $it") } ?: currentSeasonTotalEpisodes?.let { add("Серия $watchedEpisodesInSeason из $it") } ?: run {
-            if (watchedEpisodesSafe > 0) add("Серия $watchedEpisodesSafe")
+        // Prefer the current season's episode count. Falling back to the title-wide count in the
+        // same label produced contradictory pairs like "Серия 0 из 1, Серия 1 из 13".
+        when {
+            currentSeasonTotalEpisodes != null && currentSeasonTotalEpisodes > 0 && watchedEpisodesInSeason > 0 ->
+                add("Серия $watchedEpisodesInSeason из $currentSeasonTotalEpisodes")
+            totalEpisodesSafe != null && totalEpisodesSafe > 0 && watchedEpisodesSafe > 0 ->
+                add("Серия $watchedEpisodesSafe из $totalEpisodesSafe")
+            watchedEpisodesSafe > 0 -> add("Серия $watchedEpisodesSafe")
         }
     }.joinToString(", ")
 
@@ -4059,15 +4337,15 @@ private fun NewEpisodeBadge(
         // раньше висела с отступом, и клип постера подрезал текст на скруглении
         modifier = modifier,
         shape = RoundedCornerShape(topStart = posterCorner, bottomEnd = 10.dp),
-        color = MaterialTheme.colorScheme.primary,
-        shadowElevation = 2.dp
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = 0.dp
     ) {
         Text(
             text = if (newCount in 1..99) "+$newCount эп." else "Новая серия",
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onPrimary
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -4220,35 +4498,11 @@ private fun libraryEmptyVisual(tab: LibraryTab, queryActive: Boolean): LibraryEm
 @Composable
 private fun LibraryEmptyState(tab: LibraryTab, queryActive: Boolean) {
     val visual = remember(tab, queryActive) { libraryEmptyVisual(tab, queryActive) }
-    val transition = rememberInfiniteTransition(label = "libraryEmpty")
-    val pingScale by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Restart),
-        label = "pingScale"
-    )
-    // Кольцо стартует и финиширует в alpha=0: рестарт цикла незаметен.
-    // Раньше было 0.4f -> 0f с Restart — каждый цикл давал резкую вспышку.
-    val pingAlpha by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            keyframes {
-                durationMillis = 2800
-                0f at 0 using LinearEasing
-                0.28f at 400 using FastOutSlowInEasing
-                0f at 2800 using LinearEasing
-            },
-            RepeatMode.Restart
-        ),
-        label = "pingAlpha"
-    )
-    val breathe by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.05f,
-        animationSpec = infiniteRepeatable(tween(1900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "breathe"
-    )
+    // Unslop: empty states are static. The old radar ping + breathing icon looped forever on a
+    // screen with nothing to watch; the entrance fade already gives enough life.
+    val pingScale = 1f
+    val pingAlpha = 0f
+    val breathe = 1f
     // Мягкое появление при входе на пустую вкладку: fade + подъём + лёгкий scale.
     // Без этого контент вкладки возникал мгновенно и читался как «резко появляется».
     var entered by remember { mutableStateOf(false) }
@@ -4637,13 +4891,19 @@ internal fun SearchFilterBottomSheet(
     availableGenres: List<FilterItem>,
     availableCountries: List<FilterItem>,
     contentType: ContentType,
+    query: String = "",
     onApply: (SearchFilterState) -> Unit,
     onDismiss: () -> Unit
 ) {
     var tempState by remember(filterState) { mutableStateOf<SearchFilterState>(filterState) }
-    var isGenresExpanded by remember { mutableStateOf(false) }
-    var isCountriesExpanded by remember { mutableStateOf(false) }
-    var countrySearchQuery by remember { mutableStateOf("") }
+    var showAllFilters by remember { mutableStateOf(false) }
+    var studioStartWithGenres by remember { mutableStateOf(false) }
+    val currentYear = remember { java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) }
+    val filterScrollState = rememberScrollState()
+
+    LaunchedEffect(showAllFilters) {
+        filterScrollState.scrollTo(0)
+    }
 
     val sortedGenres = remember(availableGenres) {
         // «Аниме» — не жанр для Kinopoisk-поиска: такие результаты вырезаются в FilmsRepository,
@@ -4655,12 +4915,8 @@ internal fun SearchFilterBottomSheet(
     val sortedCountries = remember(availableCountries) {
         availableCountries.sortedBy { it.country.orEmpty().lowercase(Locale.forLanguageTag("ru")) }
     }
-    val filteredCountries = remember(sortedCountries, countrySearchQuery) {
-        if (countrySearchQuery.isBlank()) sortedCountries
-        else sortedCountries.filter { it.country.orEmpty().contains(countrySearchQuery.trim(), ignoreCase = true) }
-    }
 
-    ModalBottomSheet(
+    AdaptiveSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberKinoSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface
@@ -4671,458 +4927,796 @@ internal fun SearchFilterBottomSheet(
                 .sheetSquashStretch()
                 .padding(horizontal = 18.dp, vertical = 4.dp)
         ) {
-            // Header Row
+            // Header: быстрый режим — заголовок и контекст; полный — назад к быстрым.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (showAllFilters) {
+                    IconButton(onClick = { showAllFilters = false }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "К быстрым фильтрам",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 Text(
-                    text = "Фильтры поиска",
+                    text = if (showAllFilters) "Все фильтры" else "Фильтры",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
                 if (tempState.isActive) {
-                    TextButton(
+                    FilledTonalButton(
                         onClick = {
                             tempState = SearchFilterState()
-                            countrySearchQuery = ""
                         },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
+                        modifier = Modifier.height(36.dp)
                     ) {
-                        Text("Сбросить", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            "Сбросить",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Закрыть фильтры",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 
             Column(
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(filterScrollState),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (contentType == ContentType.ANIME) {
-                    // 1. Тип
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Тип", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        val rawKinds = listOf(null to "Все", "tv" to "ТВ", "movie" to "Фильм", "ova" to "OVA", "ona" to "ONA", "special" to "Спешл")
-                        val kinds = remember(tempState.animeKind) {
-                            if (tempState.animeKind == null) rawKinds
-                            else listOf(rawKinds.first { it.first == tempState.animeKind }) + rawKinds.filter { it.first != tempState.animeKind }
+                if (!showAllFilters) {
+                    QuickFilterContent(
+                        tempState = tempState,
+                        onTempStateChange = { tempState = it },
+                        contentType = contentType,
+                        filmGenres = sortedGenres,
+                        filmCountries = sortedCountries,
+                        onShowAllGenres = {
+                            studioStartWithGenres = true
+                            showAllFilters = true
                         }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(kinds) { (code, label) ->
-                                FilterChip(
-                                    selected = tempState.animeKind == code,
-                                    onClick = { tempState = tempState.copy(animeKind = code) },
-                                    label = { Text(label, style = MaterialTheme.typography.bodySmall) }
-                                )
-                            }
-                        }
-                    }
-
-                    // 2. Статус
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Статус выхода", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        val rawStatuses = listOf(null to "Все", "released" to "Вышло", "ongoing" to "Онгоинг", "anons" to "Анонс")
-                        val statuses = remember(tempState.animeStatus) {
-                            if (tempState.animeStatus == null) rawStatuses
-                            else listOf(rawStatuses.first { it.first == tempState.animeStatus }) + rawStatuses.filter { it.first != tempState.animeStatus }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(statuses) { (code, label) ->
-                                FilterChip(
-                                    selected = tempState.animeStatus == code,
-                                    onClick = { tempState = tempState.copy(animeStatus = code) },
-                                    label = { Text(label, style = MaterialTheme.typography.bodySmall) }
-                                )
-                            }
-                        }
-                    }
-
-                    // 3. Сортировка
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Сортировка", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        val rawOrders = listOf(
-                            "popularity" to "Популярность",
-                            "ranked" to "Рейтинг",
-                            "aired_on" to "Дата выхода",
-                            "name" to "Алфавит",
-                            "random" to "Случайно"
-                        )
-                        val orders = remember(tempState.animeOrder) {
-                            // animeOrder всегда задан (дефолт "popularity") — просто поднимаем активный вверх
-                            val active = tempState.animeOrder
-                            listOf(rawOrders.first { it.first == active }) + rawOrders.filter { it.first != active }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(orders) { (code, label) ->
-                                FilterChip(
-                                    selected = tempState.animeOrder == code,
-                                    onClick = { tempState = tempState.copy(animeOrder = code) },
-                                    label = { Text(label, style = MaterialTheme.typography.bodySmall) }
-                                )
-                            }
-                        }
-                    }
-
-                    // 4. Оценка
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Минимальная оценка", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        val rawScores = listOf(null to "Любая", 6 to "6+ ★", 7 to "7+ ★", 8 to "8+ ★", 9 to "9+ ★")
-                        val scores = remember(tempState.animeScoreFrom) {
-                            if (tempState.animeScoreFrom == null) rawScores
-                            else listOf(rawScores.first { it.first == tempState.animeScoreFrom }) + rawScores.filter { it.first != tempState.animeScoreFrom }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(scores) { (score, label) ->
-                                FilterChip(
-                                    selected = tempState.animeScoreFrom == score,
-                                    onClick = { tempState = tempState.copy(animeScoreFrom = score) },
-                                    label = { Text(label, style = MaterialTheme.typography.bodySmall) }
-                                )
-                            }
-                        }
-                    }
-
-                    // 5. Возрастной рейтинг
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Возраст", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        val rawRatings = listOf(
-                            null to "Все",
-                            "g" to "0+",
-                            "pg" to "6+",
-                            "pg_13" to "13+",
-                            "r" to "17+",
-                            "r_plus" to "18+"
-                        )
-                        val ratings = remember(tempState.animeRating) {
-                            if (tempState.animeRating == null) rawRatings
-                            else listOf(rawRatings.first { it.first == tempState.animeRating }) + rawRatings.filter { it.first != tempState.animeRating }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(ratings) { (code, label) ->
-                                FilterChip(
-                                    selected = tempState.animeRating == code,
-                                    onClick = { tempState = tempState.copy(animeRating = code) },
-                                    label = { Text(label, style = MaterialTheme.typography.bodySmall) }
-                                )
-                            }
-                        }
-                    }
-
-                    // 6. Жанры (мультиселект: повторный тап снимает выбор)
-                    Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Жанры", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            TextButton(onClick = { isGenresExpanded = !isGenresExpanded }, contentPadding = PaddingValues(0.dp)) {
-                                Text(if (isGenresExpanded) "Свернуть ▲" else "Все (${shikimoriGenres.size}) ▼", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        if (!isGenresExpanded) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                item {
-                                    FilterChip(
-                                        selected = tempState.animeGenreIds.isEmpty(),
-                                        onClick = { tempState = tempState.copy(animeGenreIds = emptySet()) },
-                                        label = { Text("Все", style = MaterialTheme.typography.bodySmall) }
-                                    )
-                                }
-                                items(shikimoriGenres) { genre ->
-                                    FilterChip(
-                                        selected = genre.id in tempState.animeGenreIds,
-                                        onClick = { tempState = tempState.copy(animeGenreIds = toggleGenreId(tempState.animeGenreIds, genre.id)) },
-                                        label = { Text(genre.genre.orEmpty(), style = MaterialTheme.typography.bodySmall) }
-                                    )
-                                }
-                            }
-                        } else {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                FilterChip(
-                                    selected = tempState.animeGenreIds.isEmpty(),
-                                    onClick = { tempState = tempState.copy(animeGenreIds = emptySet()) },
-                                    label = { Text("Все", style = MaterialTheme.typography.bodySmall) }
-                                )
-                                shikimoriGenres.forEach { genre ->
-                                    FilterChip(
-                                        selected = genre.id in tempState.animeGenreIds,
-                                        onClick = { tempState = tempState.copy(animeGenreIds = toggleGenreId(tempState.animeGenreIds, genre.id)) },
-                                        label = { Text(genre.genre.orEmpty(), style = MaterialTheme.typography.bodySmall) }
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    )
                 } else {
-                    // Фильмы / Сериалы
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Тип контента", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        // Мультфильмы — псевдо-тип: API его не знает, репозиторий
-                        // подменяет серверу ALL и отбирает по жанру (см. filterCartoons).
-                        val rawTypes = listOf("ALL" to "Все", "FILM" to "Фильмы", "TV_SERIES" to "Сериалы", CARTOON_CONTENT_TYPE to "Мультфильмы")
-                        val types = remember(tempState.selectedType) {
-                            listOf(rawTypes.first { it.first == tempState.selectedType }) + rawTypes.filter { it.first != tempState.selectedType }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(types) { (code, label) ->
-                                FilterChip(
-                                    selected = tempState.selectedType == code,
-                                    onClick = { tempState = tempState.copy(selectedType = code) },
-                                    label = { Text(label, style = MaterialTheme.typography.bodySmall) }
-                                )
-                            }
-                        }
+                    FilterStudioContent(
+                        state = tempState,
+                        onStateChange = { tempState = it },
+                        contentType = contentType,
+                        genres = if (contentType == ContentType.ANIME) shikimoriGenres else sortedGenres,
+                        countries = sortedCountries,
+                        startWithGenres = studioStartWithGenres
+                    )
+                }
+            }
+            if (!showAllFilters) {
+                Spacer(modifier = Modifier.height(8.dp))
+                QuickAllFiltersRow(
+                    contentType = contentType,
+                    onClick = {
+                        studioStartWithGenres = false
+                        showAllFilters = true
                     }
+                )
+            }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Сортировка", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        val rawOrders = listOf("RATING" to "Рейтинг", "NUM_VOTE" to "Популярность", "YEAR" to "Дата")
-                        val orders = remember(tempState.selectedOrder) {
-                            // selectedOrder всегда задан (дефолт "RATING") — просто поднимаем активный вверх
-                            listOf(rawOrders.first { it.first == tempState.selectedOrder }) + rawOrders.filter { it.first != tempState.selectedOrder }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(orders) { (code, label) ->
-                                FilterChip(
-                                    selected = tempState.selectedOrder == code,
-                                    onClick = { tempState = tempState.copy(selectedOrder = code) },
-                                    label = { Text(label, style = MaterialTheme.typography.bodySmall) }
-                                )
-                            }
-                        }
-                    }
+            QuickFilterApplyBar(
+                onApply = {
+                    onApply(tempState)
+                    onDismiss()
+                }
+            )
+        }
+    }
+}
 
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Минимальный рейтинг", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Text(tempState.ratingFrom?.let { "от $it★" } ?: "Любой", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        }
-                        Slider(
-                            value = (tempState.ratingFrom ?: 0).toFloat(),
-                            onValueChange = { valFloat ->
-                                val v = valFloat.toInt()
-                                tempState = tempState.copy(ratingFrom = if (v <= 0) null else v)
-                            },
-                            valueRange = 0f..9f,
-                            steps = 8,
-                            thumb = {
-                                Surface(
-                                    modifier = Modifier.size(8.dp, 20.dp),
-                                    shape = RoundedCornerShape(3.dp),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shadowElevation = 2.dp
-                                ) {}
-                            }
+private data class QuickPreset(
+    val title: String,
+    val icon: ImageVector,
+    val isActive: (SearchFilterState) -> Boolean,
+    val apply: (SearchFilterState) -> SearchFilterState,
+    val clear: (SearchFilterState) -> SearchFilterState
+)
+
+internal data class QuickActiveFilter(
+    val label: String,
+    /** Состояние без этого фильтра: тап по чипу снимает его. */
+    val without: SearchFilterState,
+    /** Рейтинг: после числа рисуем закруглённую звезду, а не текстовый глиф. */
+    val star: Boolean = false
+)
+
+/** Активные фильтры — общие для быстрого шита и студии. */
+@Composable
+internal fun FilterActiveChipsRow(
+    filters: List<QuickActiveFilter>,
+    onStateChange: (SearchFilterState) -> Unit
+) {
+    if (filters.isEmpty()) return
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(filters) { filter ->
+            InputChip(
+                selected = true,
+                onClick = { onStateChange(filter.without) },
+                label = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = filter.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1
                         )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val currentYearFrom = (tempState.yearFrom ?: 1980).toFloat()
-                        val currentYearTo = (tempState.yearTo ?: 2026).toFloat()
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Годы выпуска", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Text(
-                                if (tempState.yearFrom == null && tempState.yearTo == null) "Все"
-                                else "${currentYearFrom.toInt()} — ${currentYearTo.toInt()}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold
+                        if (filter.star) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp)
                             )
                         }
-                        RangeSlider(
-                            value = currentYearFrom..currentYearTo,
-                            onValueChange = { range ->
-                                val yFrom = if (range.start <= 1980f) null else range.start.toInt()
-                                val yTo = if (range.endInclusive >= 2026f) null else range.endInclusive.toInt()
-                                tempState = tempState.copy(yearFrom = yFrom, yearTo = yTo)
-                            },
-                            valueRange = 1980f..2026f,
-                            steps = 45,
-                            startThumb = {
-                                Surface(
-                                    modifier = Modifier.size(8.dp, 20.dp),
-                                    shape = RoundedCornerShape(3.dp),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shadowElevation = 2.dp
-                                ) {}
-                            },
-                            endThumb = {
-                                Surface(
-                                    modifier = Modifier.size(8.dp, 20.dp),
-                                    shape = RoundedCornerShape(3.dp),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shadowElevation = 2.dp
-                                ) {}
-                            }
+                    }
+                },
+                trailingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Убрать фильтр",
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            )
+        }
+    }
+}
+internal val QuickGold = Color(0xFFF6BE5E)
+
+/**
+ * Быстрый слой фильтров: 80% сценариев без длинного скролла.
+ * Всё, чего здесь нет, живёт за «Все фильтры» (полный шит ниже).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickFilterContent(
+    tempState: SearchFilterState,
+    onTempStateChange: (SearchFilterState) -> Unit,
+    contentType: ContentType,
+    filmGenres: List<FilterItem>,
+    filmCountries: List<FilterItem>,
+    onShowAllGenres: () -> Unit
+) {
+    val isAnime = contentType == ContentType.ANIME
+    val currentYear = remember { java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) }
+    val presets = remember(contentType, currentYear) { quickPresets(contentType, currentYear) }
+    val activeFilters = remember(tempState, contentType, filmGenres, filmCountries) {
+        buildQuickActiveFilters(tempState, contentType, filmGenres, filmCountries)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        FilterActiveChipsRow(activeFilters, onTempStateChange)
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Быстрый выбор",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(presets) { preset ->
+                    val active = preset.isActive(tempState)
+                    FilterChip(
+                        selected = active,
+                        onClick = {
+                            onTempStateChange(
+                                if (active) preset.clear(tempState) else preset.apply(tempState)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = preset.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = preset.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Сортировка",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            QuickSortRows(
+                state = tempState,
+                contentType = contentType,
+                onStateChange = onTempStateChange
+            )
+        }
+        QuickRatingRow(
+            state = tempState,
+            contentType = contentType,
+            onStateChange = onTempStateChange
+        )
+        QuickGenreSection(
+            state = tempState,
+            contentType = contentType,
+            filmGenres = filmGenres,
+            onStateChange = onTempStateChange,
+            onShowAllGenres = onShowAllGenres
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun QuickSortRows(
+    state: SearchFilterState,
+    contentType: ContentType,
+    onStateChange: (SearchFilterState) -> Unit
+) {
+    val isAnime = contentType == ContentType.ANIME
+    val options = if (isAnime) {
+        listOf(
+            "popularity" to "Популярность",
+            "ranked" to "Рейтинг",
+            "aired_on" to "Дата",
+            "random" to "Случайно"
+        )
+    } else {
+        listOf(
+            "RATING" to "Рейтинг",
+            "NUM_VOTE" to "Популярность",
+            "YEAR" to "Новинки"
+        )
+    }
+    val selected = if (isAnime) state.animeOrder else state.selectedOrder
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        options.forEach { (code, label) ->
+            FilterChip(
+                selected = selected == code,
+                onClick = {
+                    onStateChange(
+                        if (isAnime) state.copy(animeOrder = code)
+                        else state.copy(selectedOrder = code)
+                    )
+                },
+                label = {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickRatingRow(
+    state: SearchFilterState,
+    contentType: ContentType,
+    onStateChange: (SearchFilterState) -> Unit
+) {
+    val isAnime = contentType == ContentType.ANIME
+    val selected = if (isAnime) state.animeScoreFrom else state.ratingFrom
+    val options: List<Pair<Int?, String>> = if (isAnime) {
+        listOf(null to "Любая", 6 to "6+", 7 to "7+", 8 to "8+", 9 to "9+")
+    } else {
+        listOf(null to "Любой", 7 to "7+", 8 to "8+", 9 to "9+")
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Рейтинг",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = selected?.let { "от $it" } ?: "Любой",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (selected != null) QuickGold else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (selected != null) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = QuickGold,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            options.forEach { (value, label) ->
+                FilterChip(
+                    selected = selected == value,
+                    onClick = {
+                        onStateChange(
+                            if (isAnime) state.copy(animeScoreFrom = value)
+                            else state.copy(ratingFrom = value)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1
                         )
                     }
+                )
+            }
+        }
+    }
+}
 
-                    if (sortedGenres.isNotEmpty()) {
-                        Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Жанры", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                TextButton(onClick = { isGenresExpanded = !isGenresExpanded }, contentPadding = PaddingValues(0.dp)) {
-                                    Text(if (isGenresExpanded) "Свернуть ▲" else "Все (${sortedGenres.size}) ▼", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            if (!isGenresExpanded) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    item {
-                                        FilterChip(
-                                            selected = tempState.selectedGenreIds.isEmpty(),
-                                            onClick = { tempState = tempState.copy(selectedGenreIds = emptySet()) },
-                                            label = { Text("Все", style = MaterialTheme.typography.bodySmall) }
-                                        )
-                                    }
-                                    items(sortedGenres) { genre ->
-                                        FilterChip(
-                                            selected = genre.id in tempState.selectedGenreIds,
-                                            onClick = { tempState = tempState.copy(selectedGenreIds = toggleGenreId(tempState.selectedGenreIds, genre.id)) },
-                                            label = { Text(genre.genre.orEmpty().replaceFirstChar { char -> char.uppercase() }, style = MaterialTheme.typography.bodySmall) }
-                                        )
-                                    }
-                                }
-                            } else {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    FilterChip(
-                                        selected = tempState.selectedGenreIds.isEmpty(),
-                                        onClick = { tempState = tempState.copy(selectedGenreIds = emptySet()) },
-                                        label = { Text("Все", style = MaterialTheme.typography.bodySmall) }
-                                    )
-                                    sortedGenres.forEach { genre ->
-                                        FilterChip(
-                                            selected = genre.id in tempState.selectedGenreIds,
-                                            onClick = { tempState = tempState.copy(selectedGenreIds = toggleGenreId(tempState.selectedGenreIds, genre.id)) },
-                                            label = { Text(genre.genre.orEmpty().replaceFirstChar { char -> char.uppercase() }, style = MaterialTheme.typography.bodySmall) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+@Composable
+private fun QuickGenreSection(
+    state: SearchFilterState,
+    contentType: ContentType,
+    filmGenres: List<FilterItem>,
+    onStateChange: (SearchFilterState) -> Unit,
+    onShowAllGenres: () -> Unit
+) {
+    val isAnime = contentType == ContentType.ANIME
+    val allGenres = if (isAnime) shikimoriGenres else filmGenres
+    val topGenres = remember(allGenres, isAnime) {
+        if (isAnime) {
+            allGenres.take(6)
+        } else {
+            val preferred = listOf(
+                "драма", "комедия", "триллер", "фантастика",
+                "боевик", "романтика", "приключения", "ужасы", "детектив"
+            )
+            allGenres.sortedBy { genre ->
+                val index = preferred.indexOf(genre.genre.orEmpty().lowercase())
+                if (index < 0) preferred.size else index
+            }.take(6)
+        }
+    }
+    val selectedIds = if (isAnime) state.animeGenreIds else state.selectedGenreIds
 
-                    if (sortedCountries.isNotEmpty()) {
-                        Column(modifier = Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Страна", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                TextButton(onClick = { isCountriesExpanded = !isCountriesExpanded }, contentPadding = PaddingValues(0.dp)) {
-                                    Text(if (isCountriesExpanded) "Свернуть ▲" else "Все (${sortedCountries.size}) ▼", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            if (isCountriesExpanded) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.Search,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                            if (countrySearchQuery.isEmpty()) {
-                                                Text(
-                                                    text = "Поиск...",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Жанры",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            if (allGenres.isNotEmpty()) {
+                Text(
+                    text = "Все ${allGenres.size} →",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onShowAllGenres)
+                        .padding(horizontal = 4.dp, vertical = 3.dp)
+                )
+            }
+        }
+        if (topGenres.isEmpty()) {
+            Text(
+                text = "Жанры загрузятся чуть позже",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                topGenres.chunked(2).forEach { rowGenres ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowGenres.forEach { genre ->
+                            QuickGenreTile(
+                                label = genre.genre.orEmpty(),
+                                selected = genre.id in selectedIds,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onStateChange(
+                                        if (isAnime) {
+                                            state.copy(
+                                                animeGenreIds = toggleGenreId(
+                                                    state.animeGenreIds,
+                                                    genre.id
                                                 )
-                                            }
-                                            BasicTextField(
-                                                value = countrySearchQuery,
-                                                onValueChange = { countrySearchQuery = it },
-                                                modifier = Modifier.fillMaxWidth(),
-                                                singleLine = true,
-                                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface)
+                                            )
+                                        } else {
+                                            state.copy(
+                                                selectedGenreIds = toggleGenreId(
+                                                    state.selectedGenreIds,
+                                                    genre.id
+                                                )
                                             )
                                         }
-                                        if (countrySearchQuery.isNotEmpty()) {
-                                            TextButton(
-                                                onClick = { countrySearchQuery = "" },
-                                                contentPadding = PaddingValues(0.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Close,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            val displayCountries = remember(filteredCountries, tempState.selectedCountryId) {
-                                if (tempState.selectedCountryId == null) filteredCountries
-                                else filteredCountries.sortedByDescending { it.id == tempState.selectedCountryId }
-                            }
-                            if (!isCountriesExpanded) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    item {
-                                        FilterChip(
-                                            selected = tempState.selectedCountryId == null,
-                                            onClick = { tempState = tempState.copy(selectedCountryId = null) },
-                                            label = { Text("Все", style = MaterialTheme.typography.bodySmall) }
-                                        )
-                                    }
-                                    items(displayCountries) { country ->
-                                        FilterChip(
-                                            selected = tempState.selectedCountryId == country.id,
-                                            onClick = { tempState = tempState.copy(selectedCountryId = country.id) },
-                                            label = { Text(country.country.orEmpty(), style = MaterialTheme.typography.bodySmall) }
-                                        )
-                                    }
-                                }
-                            } else {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    FilterChip(
-                                        selected = tempState.selectedCountryId == null,
-                                        onClick = { tempState = tempState.copy(selectedCountryId = null) },
-                                        label = { Text("Все", style = MaterialTheme.typography.bodySmall) }
                                     )
-                                    displayCountries.forEach { country ->
-                                        FilterChip(
-                                            selected = tempState.selectedCountryId == country.id,
-                                            onClick = { tempState = tempState.copy(selectedCountryId = country.id) },
-                                            label = { Text(country.country.orEmpty(), style = MaterialTheme.typography.bodySmall) }
-                                        )
-                                    }
                                 }
-                            }
+                            )
+                        }
+                        if (rowGenres.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Button(
-                onClick = {
-                    onApply(tempState)
-                    onDismiss()
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp),
-                shape = RoundedCornerShape(23.dp)
-            ) {
-                Text("Показать результаты", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-            }
-            Spacer(modifier = Modifier.height(8.dp))
         }
     }
+}
+
+@Composable
+private fun QuickGenreTile(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    // Выбор жанра — обычный Material-контейнер темы, без градиента.
+    val container = if (selected) MaterialTheme.colorScheme.secondaryContainer
+    else MaterialTheme.colorScheme.surfaceContainerHigh
+    val content = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+    else MaterialTheme.colorScheme.onSurface
+    Box(
+        modifier = modifier
+            .height(76.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(container)
+            .clickable(onClick = onClick)
+            .padding(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            if (selected) content.copy(alpha = 0.12f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = quickGenreIcon(label),
+                        contentDescription = null,
+                        tint = if (selected) content else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        tint = content,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickAllFiltersRow(contentType: ContentType, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = FilterSlidersVerticalIcon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Все фильтры",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (contentType == ContentType.ANIME) {
+                        "Сезон, студия, возраст и ещё"
+                    } else {
+                        "Страна, год, рейтинг и ещё"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickFilterApplyBar(
+    onApply: () -> Unit
+) {
+    Spacer(modifier = Modifier.height(8.dp))
+    Button(
+        onClick = onApply,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        shape = RoundedCornerShape(23.dp)
+    ) {
+        Text(
+            text = "Показать результаты",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+}
+
+private fun quickPresets(contentType: ContentType, currentYear: Int): List<QuickPreset> =
+    if (contentType == ContentType.ANIME) {
+        listOf(
+            QuickPreset(
+                title = "Высокий рейтинг",
+                icon = Icons.Rounded.Star,
+                isActive = { it.animeScoreFrom == 8 },
+                apply = { it.copy(animeScoreFrom = 8, animeOrder = "ranked") },
+                clear = { it.copy(animeScoreFrom = null) }
+            ),
+            QuickPreset(
+                title = "Онгоинги",
+                icon = Icons.Filled.PlayCircle,
+                isActive = { it.animeStatus == "ongoing" },
+                apply = { it.copy(animeStatus = "ongoing", animeOrder = "popularity") },
+                clear = { it.copy(animeStatus = null) }
+            ),
+            QuickPreset(
+                title = "Новинки",
+                icon = Icons.Filled.Autorenew,
+                isActive = { it.animeOrder == "aired_on" },
+                apply = { it.copy(animeOrder = "aired_on") },
+                clear = { it.copy(animeOrder = "popularity") }
+            )
+        )
+    } else {
+        listOf(
+            QuickPreset(
+                title = "Высокий рейтинг",
+                icon = Icons.Rounded.Star,
+                isActive = { it.ratingFrom == 8 },
+                apply = { it.copy(ratingFrom = 8, selectedOrder = "RATING") },
+                clear = { it.copy(ratingFrom = null) }
+            ),
+            QuickPreset(
+                title = "Новинки",
+                icon = Icons.Filled.Autorenew,
+                isActive = { it.yearFrom == currentYear - 1 },
+                apply = { it.copy(yearFrom = currentYear - 1, yearTo = null, selectedOrder = "YEAR") },
+                clear = { it.copy(yearFrom = null, selectedOrder = "RATING") }
+            ),
+            QuickPreset(
+                title = "Классика",
+                icon = Icons.Filled.Movie,
+                isActive = { it.yearTo == 2000 && it.ratingFrom == 7 },
+                apply = { it.copy(yearTo = 2000, ratingFrom = 7, selectedOrder = "RATING") },
+                clear = { it.copy(yearTo = null, ratingFrom = null) }
+            )
+        )
+    }
+
+internal fun buildQuickActiveFilters(
+    state: SearchFilterState,
+    contentType: ContentType,
+    filmGenres: List<FilterItem>,
+    filmCountries: List<FilterItem>
+): List<QuickActiveFilter> {
+    val result = mutableListOf<QuickActiveFilter>()
+    if (contentType == ContentType.ANIME) {
+        state.animeKind?.let { result += QuickActiveFilter(animeKindLabel(it), state.copy(animeKind = null)) }
+        state.animeStatus?.let { result += QuickActiveFilter(animeStatusLabel(it), state.copy(animeStatus = null)) }
+        state.animeRating?.let { result += QuickActiveFilter(animeAgeLabel(it), state.copy(animeRating = null)) }
+        state.animeScoreFrom?.let {
+            result += QuickActiveFilter("$it+", state.copy(animeScoreFrom = null), star = true)
+        }
+        state.animeGenreIds.forEach { id ->
+            val name = shikimoriGenres.firstOrNull { it.id == id }?.genre ?: "Жанр"
+            result += QuickActiveFilter(name, state.copy(animeGenreIds = state.animeGenreIds - id))
+        }
+        state.animeSeason?.let { result += QuickActiveFilter(seasonRuLabel(it), state.copy(animeSeason = null)) }
+        state.animeStudioId?.let { result += QuickActiveFilter("Студия", state.copy(animeStudioId = null)) }
+    } else {
+        state.selectedCountryId?.let { id ->
+            val name = filmCountries.firstOrNull { it.id == id }?.country ?: "Страна"
+            result += QuickActiveFilter(name, state.copy(selectedCountryId = null))
+        }
+        state.selectedGenreIds.forEach { id ->
+            val name = filmGenres.firstOrNull { it.id == id }?.genre
+                ?.replaceFirstChar { it.uppercase() } ?: "Жанр"
+            result += QuickActiveFilter(name, state.copy(selectedGenreIds = state.selectedGenreIds - id))
+        }
+        state.ratingFrom?.let {
+            result += QuickActiveFilter("от $it", state.copy(ratingFrom = null), star = true)
+        }
+        state.ratingTo?.let {
+            result += QuickActiveFilter("до $it", state.copy(ratingTo = null), star = true)
+        }
+        if (state.yearFrom != null || state.yearTo != null) {
+            val label = when {
+                state.yearFrom != null && state.yearTo != null -> "${state.yearFrom}–${state.yearTo}"
+                state.yearFrom != null -> "с ${state.yearFrom}"
+                else -> "до ${state.yearTo}"
+            }
+            result += QuickActiveFilter(label, state.copy(yearFrom = null, yearTo = null))
+        }
+        if (state.selectedType != "ALL") {
+            result += QuickActiveFilter(filmTypeLabel(state.selectedType), state.copy(selectedType = "ALL"))
+        }
+    }
+    return result
+}
+
+internal fun animeKindLabel(code: String): String = when (code) {
+    "tv" -> "ТВ"
+    "movie" -> "Фильм"
+    "ova" -> "OVA"
+    "ona" -> "ONA"
+    "special" -> "Спешл"
+    else -> code
+}
+
+internal fun animeStatusLabel(code: String): String = when (code) {
+    "released" -> "Вышло"
+    "ongoing" -> "Онгоинг"
+    "anons" -> "Анонс"
+    else -> code
+}
+
+internal fun animeAgeLabel(code: String): String = when (code) {
+    "g" -> "0+"
+    "pg" -> "6+"
+    "pg_13" -> "13+"
+    "r" -> "17+"
+    "r_plus" -> "18+"
+    else -> code
+}
+
+internal fun filmTypeLabel(code: String): String = when (code) {
+    "ALL" -> "Все"
+    "FILM" -> "Фильмы"
+    "TV_SERIES" -> "Сериалы"
+    CARTOON_CONTENT_TYPE -> "Мультфильмы"
+    else -> code
+}
+
+internal fun seasonRuLabel(raw: String): String {
+    val parts = raw.split("_")
+    if (parts.size != 2) return raw
+    val season = when (parts[0]) {
+        "winter" -> "Зима"
+        "spring" -> "Весна"
+        "summer" -> "Лето"
+        "fall" -> "Осень"
+        else -> parts[0]
+    }
+    return "$season ${parts[1]}"
+}
+
+internal fun quickGenreIcon(name: String): ImageVector = when {
+    name.contains("комед", ignoreCase = true) -> Icons.Filled.SentimentSatisfied
+    name.contains("драм", ignoreCase = true) -> Icons.Filled.TheaterComedy
+    name.contains("детектив", ignoreCase = true) -> Icons.Filled.Search
+    name.contains("триллер", ignoreCase = true) ||
+        name.contains("ужас", ignoreCase = true) -> Icons.Rounded.Visibility
+    name.contains("фантаст", ignoreCase = true) ||
+        name.contains("фэнтези", ignoreCase = true) ||
+        name.contains("сверхъестеств", ignoreCase = true) -> Icons.Filled.AutoAwesome
+    name.contains("роман", ignoreCase = true) -> Icons.Filled.Favorite
+    name.contains("боев", ignoreCase = true) ||
+        name.contains("экшен", ignoreCase = true) -> Icons.Filled.Bolt
+    name.contains("приключ", ignoreCase = true) -> Icons.Filled.Explore
+    name.contains("спорт", ignoreCase = true) -> Icons.Filled.SportsSoccer
+    name.contains("повседнев", ignoreCase = true) -> Icons.Filled.WbSunny
+    name.contains("меха", ignoreCase = true) -> Icons.Filled.Settings
+    name.contains("музык", ignoreCase = true) -> Icons.Filled.MusicNote
+    name.contains("школ", ignoreCase = true) -> Icons.Filled.School
+    else -> Icons.Filled.Movie
 }
 
 /** Живой прогресс импорта библиотеки Anixart (catch-up после логина/вайпа).

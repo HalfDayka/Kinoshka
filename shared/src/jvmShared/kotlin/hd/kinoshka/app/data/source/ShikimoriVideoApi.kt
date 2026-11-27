@@ -35,6 +35,7 @@ object ShikimoriVideoApi {
     private const val NEGATIVE_TTL_MS = 3 * 60 * 1000L
 
     private val playlistCache = ConcurrentHashMap<Int, CacheEntry<List<CvhItem>>>()
+    private val playlistTitleCache = ConcurrentHashMap<Int, String>()
     private val resolvedCache = ConcurrentHashMap<String, CacheEntry<ResolvedVideo?>>()
 
     private val client by lazy {
@@ -75,16 +76,28 @@ object ShikimoriVideoApi {
             playlistCache.remove(shikimoriId)
         }
 
-        val items = parsePlaylist(get("$PLAYLIST_URL?pub=$PUBLISHER_ID&id=$shikimoriId&aggr=$AGGREGATOR"))
-        KLog.i(TAG, "loadPlaylist($shikimoriId): ${items.size} items")
+        val parsed = parsePlaylist(get("$PLAYLIST_URL?pub=$PUBLISHER_ID&id=$shikimoriId&aggr=$AGGREGATOR"))
+        parsed.title?.takeIf { it.isNotBlank() }?.let { playlistTitleCache[shikimoriId] = it }
+        val items = parsed.items
+        KLog.i(TAG, "loadPlaylist($shikimoriId): ${items.size} items, title=${parsed.title}")
         playlistCache[shikimoriId] = CacheEntry(items, System.currentTimeMillis())
         items
     }
 
-    private fun parsePlaylist(body: String?): List<CvhItem> = runCatching {
-        if (body.isNullOrBlank()) return emptyList() // 204 лицензированных/хентая — пустой ответ
-        val items = JSONObject(body).optJSONArray("items") ?: return emptyList()
-        buildList {
+    /** Human-readable title reported by the playlist API (used to reject a mismatched id). */
+    fun playlistTitle(shikimoriId: Int): String? = playlistTitleCache[shikimoriId]
+
+    private data class ParsedPlaylist(val title: String?, val items: List<CvhItem>)
+
+    private fun parsePlaylist(body: String?): ParsedPlaylist = runCatching {
+        ShikimoriVideoNative.parsePlaylist(body)?.let { (title, items) ->
+            return ParsedPlaylist(title, items)
+        }
+        if (body.isNullOrBlank()) return ParsedPlaylist(null, emptyList()) // 204 лицензированных/хентая
+        val root = JSONObject(body)
+        val title = root.optString("titleName").takeIf { it.isNotBlank() }
+        val items = root.optJSONArray("items") ?: return ParsedPlaylist(title, emptyList())
+        ParsedPlaylist(title, buildList {
             for (i in 0 until items.length()) {
                 val item = items.optJSONObject(i) ?: continue
                 val vkId = item.optString("vkId").takeIf { it.isNotBlank() } ?: continue
@@ -99,11 +112,26 @@ object ShikimoriVideoApi {
                     )
                 )
             }
-        }
-    }.getOrDefault(emptyList())
+        })
+    }.getOrDefault(ParsedPlaylist(null, emptyList()))
 
-    /** Ключ ряда озвучки: студия + тип перевода (у безымянных переводчиков студии нет). */
-    fun rowKey(item: CvhItem): String = "${item.voiceStudio.lowercase()}|${item.voiceType}"
+    /** Ключ ряда озвучки: студия + категория перевода. Все варианты озвучки одной студии
+     *  (Многоголосый/Одноголосый/Двухголосый) — один ряд: Shikimori иногда помечает одну
+     *  серию другим voiceType, и раньше такая серия откалывалась в отдельный ряд «1 эп.». */
+    fun rowKey(item: CvhItem): String {
+        val studio = item.voiceStudio.trim().lowercase()
+        if (studio.isNotBlank()) {
+            val category = if (isSubtitleType(item.voiceType)) "sub" else "voice"
+            return "$studio|$category"
+        }
+        return "|${item.voiceType.trim().lowercase()}"
+    }
+
+    private fun isSubtitleType(type: String): Boolean =
+        type.equals("Субтитры", ignoreCase = true) ||
+            type.contains("субтитр", ignoreCase = true) ||
+            type.equals("sub", ignoreCase = true) ||
+            type.equals("subtitles", ignoreCase = true)
 
     /** Стабильный id ряда для persisted-ключей плеера (как у SmarthardApi). */
     fun translationIdOf(rowKey: String): String =
@@ -120,7 +148,7 @@ object ShikimoriVideoApi {
 
     /** "sub" для сабов — пикер рисует иконку CC и подпись «Субтитры». */
     fun rowType(item: CvhItem): String =
-        if (item.voiceType.equals("Субтитры", ignoreCase = true)) "sub" else "voice"
+        if (isSubtitleType(item.voiceType)) "sub" else "voice"
 
     // ---- резолв ссылки ----
 
@@ -167,6 +195,7 @@ object ShikimoriVideoApi {
     /** Варианты из мастер-плейлиста: "720p" -> URL уровня; одинаковые высоты — первый. */
     private suspend fun parseMasterVariants(masterUrl: String): Map<String, String> {
         val text = get(masterUrl) ?: return emptyMap()
+        ShikimoriVideoNative.parseMasterVariants(text, masterUrl)?.let { return it }
         val variants = LinkedHashMap<String, String>()
         var pendingHeight = 0
         for (raw in text.lineSequence()) {

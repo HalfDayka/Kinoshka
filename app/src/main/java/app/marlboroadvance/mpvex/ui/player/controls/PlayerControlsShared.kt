@@ -502,12 +502,15 @@ fun RenderPlayerButton(
     }
 
     PlayerButton.PICTURE_IN_PICTURE -> {
-      ControlsButton(
-        Icons.Default.PictureInPictureAlt,
-        onClick = { activity.enterPipModeHidingOverlay() },
-        color = if (hideBackground) controlColor else MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.size(buttonSize),
-      )
+      // Android TV не поддерживает PiP; кнопка только для телефонов/планшетов.
+      if (!hd.kinoshka.app.util.isTvDevice(activity)) {
+        ControlsButton(
+          Icons.Default.PictureInPictureAlt,
+          onClick = { activity.enterPipModeHidingOverlay() },
+          color = if (hideBackground) controlColor else MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.size(buttonSize),
+        )
+      }
     }
 
     PlayerButton.ASPECT_RATIO -> {

@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.background
@@ -82,6 +83,8 @@ fun SeekbarWithTimers(
   loopEnd: Float? = null,
   /** Отрезки опенинга/эндинга (сек): янтарная подложка на линии прогресса. */
   skipRanges: ImmutableList<Pair<Float, Float>> = persistentListOf(),
+  /** Ширина каждого таймера; в узком портретном плеере ленты её уменьшают. */
+  timerWidth: Dp = 92.dp,
   modifier: Modifier = Modifier,
 ) {
   val clickEvent = LocalPlayerButtonsClickEvent.current
@@ -120,7 +123,7 @@ fun SeekbarWithTimers(
         clickEvent()
         positionTimerOnClick()
       },
-      modifier = Modifier.width(92.dp),
+      modifier = Modifier.width(timerWidth),
     )
 
     // Seekbar with expanded touch area
@@ -265,7 +268,7 @@ fun SeekbarWithTimers(
         clickEvent()
         durationTimerOnCLick()
       },
-      modifier = Modifier.width(92.dp),
+      modifier = Modifier.width(timerWidth),
     )
   }
 }

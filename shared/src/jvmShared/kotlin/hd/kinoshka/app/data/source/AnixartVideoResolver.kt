@@ -270,6 +270,10 @@ object AnixartVideoResolver {
             dubbersCache[releaseId] = CacheEntry(emptyList(), System.currentTimeMillis())
             return@withContext emptyList()
         }
+        AnixartNative.parseDubbers(resp)?.let { sorted ->
+            dubbersCache[releaseId] = CacheEntry(sorted, System.currentTimeMillis())
+            return@withContext sorted
+        }
         val out = mutableListOf<Dubber>()
         val types = resp.optJSONArray("types") ?: JSONArray()
         for (i in 0 until types.length()) {
@@ -305,14 +309,19 @@ object AnixartVideoResolver {
         val official = mutableListOf<VideoSource>()
         val resp = getJson("/episode/$releaseId/$dubberId")
         if (resp != null && resp.optInt("code", -1) == 0) {
-            val sources = resp.optJSONArray("sources") ?: JSONArray()
-            for (i in 0 until sources.length()) {
-                val s = sources.optJSONObject(i) ?: continue
-                val id = s.optInt("id", 0)
-                if (id <= 0) continue
-                val name = s.optString("name").ifBlank { "Источник $id" }
-                if (isUnusableSourceName(name)) continue
-                official += VideoSource(id, name)
+            val native = AnixartNative.parseSources(resp)
+            if (native != null) {
+                official += native
+            } else {
+                val sources = resp.optJSONArray("sources") ?: JSONArray()
+                for (i in 0 until sources.length()) {
+                    val s = sources.optJSONObject(i) ?: continue
+                    val id = s.optInt("id", 0)
+                    if (id <= 0) continue
+                    val name = s.optString("name").ifBlank { "Источник $id" }
+                    if (isUnusableSourceName(name)) continue
+                    official += VideoSource(id, name)
+                }
             }
         }
         val result = if (official.isNotEmpty()) official else fetchSourcesFromUpdates(releaseId, dubberId)
@@ -327,14 +336,19 @@ object AnixartVideoResolver {
             if (resp.optInt("code", -1) != 0) break
             val rows = resp.optJSONArray("content") ?: break
             if (rows.length() == 0) break
-            for (i in 0 until rows.length()) {
-                val row = rows.optJSONObject(i) ?: continue
-                if (row.optInt("last_episode_type_update_id", 0) != dubberId) continue
-                val id = row.optInt("last_episode_source_update_id", 0)
-                if (id <= 0 || found.containsKey(id)) continue
-                val name = row.optString("last_episode_source_update_name").ifBlank { "Источник $id" }
-                if (isUnusableSourceName(name)) continue
-                found[id] = VideoSource(id, name)
+            val nativeRows = AnixartNative.parseSourcesFromUpdates(resp, dubberId)
+            if (nativeRows != null) {
+                for (row in nativeRows) found.putIfAbsent(row.id, row)
+            } else {
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    if (row.optInt("last_episode_type_update_id", 0) != dubberId) continue
+                    val id = row.optInt("last_episode_source_update_id", 0)
+                    if (id <= 0 || found.containsKey(id)) continue
+                    val name = row.optString("last_episode_source_update_name").ifBlank { "Источник $id" }
+                    if (isUnusableSourceName(name)) continue
+                    found[id] = VideoSource(id, name)
+                }
             }
             if (resp.optInt("total_page_count", 1) <= page + 1) break
         }
@@ -356,6 +370,10 @@ object AnixartVideoResolver {
             if (resp == null || resp.optInt("code", -1) != 0) {
                 episodesCache[cacheKey] = CacheEntry(emptyList(), System.currentTimeMillis())
                 return@withContext emptyList()
+            }
+            AnixartNative.parseEpisodes(resp)?.let { sorted ->
+                episodesCache[cacheKey] = CacheEntry(sorted, System.currentTimeMillis())
+                return@withContext sorted
             }
             val out = mutableListOf<Episode>()
             val episodes = resp.optJSONArray("episodes") ?: JSONArray()
@@ -380,6 +398,7 @@ object AnixartVideoResolver {
             if (releaseId <= 0 || sourceId <= 0 || position < 0) return@withContext null
             val resp = getJson("/episode/target/$releaseId/$sourceId/$position") ?: return@withContext null
             if (resp.optInt("code", -1) != 0) return@withContext null
+            AnixartNative.parseTargetEpisode(resp, position)?.let { return@withContext it }
             val e = resp.optJSONObject("episode") ?: return@withContext null
             val url = e.optString("url").takeUnless { it.isBlank() } ?: return@withContext null
             Episode(
@@ -408,6 +427,7 @@ object AnixartVideoResolver {
     )
 
     fun unionEpisodes(perSource: List<List<Episode>>): UnitedEpisodes {
+        AnixartNative.unionEpisodes(perSource)?.let { return it }
         val bestQuality = mutableMapOf<Int, String>()
         val names = mutableMapOf<Int, String>()
         for (episodes in perSource) {

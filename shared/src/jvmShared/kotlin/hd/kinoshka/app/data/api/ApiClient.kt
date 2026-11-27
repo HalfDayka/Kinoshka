@@ -293,6 +293,7 @@ object ApiClient {
         return when {
             p.startsWith("api/animes") || p == "api/genres" -> 24L * 60L * 60L
             p == "api/calendar" || p == "api/topics" -> 15L * 60L
+            p.startsWith("api/comments") -> 2L * 60L
             p.startsWith("api/characters") -> 24L * 60L * 60L
             else -> null
         }

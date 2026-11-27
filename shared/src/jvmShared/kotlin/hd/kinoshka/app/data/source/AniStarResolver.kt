@@ -201,6 +201,8 @@ object AniStarResolver {
      * поэтому декодируем только живой статичный 360 (sf2, Referer-зависимый).
      */
     private fun parsePlaylistPage(body: String, base: String): List<AniStarEpisode>? {
+        AniStarNative.episodes(body, base)?.let { return it }
+
         if (!body.contains("playlst")) return null
         val starts = Regex("""\{\s*title:"([^"]+)"\s*,\s*media_id:""").findAll(body).toList()
         if (starts.isEmpty()) return null
@@ -289,6 +291,8 @@ object AniStarResolver {
 
     /** Мультипаттерн: прямые .torrent, magnet, DLE-/engine/download.php только с «торрент»-текстом. */
     internal fun extractTorrents(articleBody: String, base: String): List<AniStarTorrent> {
+        AniStarNative.torrents(articleBody, base)?.let { return it }
+
         val results = linkedMapOf<String, AniStarTorrent>()
 
         fun add(label: String?, url: String?, magnet: String?) {

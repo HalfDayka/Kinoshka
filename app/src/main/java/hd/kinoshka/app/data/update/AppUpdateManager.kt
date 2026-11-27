@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import hd.kinoshka.app.BuildConfig
+import hd.kinoshka.app.data.download.ParallelDownloader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -26,14 +27,105 @@ class AppUpdateManager(private val appContext: Context) {
     }
 
     /**
-     * Checks GitHub Releases.
-     *
-     * [includePrereleases] = false uses `/releases/latest`, which GitHub already restricts to
-     * stable releases — beta tags are invisible to the normal update channel even if someone
-     * forgets to mark them as prerelease. When true, the release list is filtered locally and
-     * the highest version wins (stable 1.1.8 beats 1.1.8-beta.2).
+     * Prefers the project update server (GitHub is unreachable on some ISPs) and falls back to
+     * GitHub Releases only when the server check itself fails. [includePrereleases] selects the
+     * beta channel; otherwise the stable channel is used.
      */
     suspend fun checkForUpdate(
+        releasesUrl: String,
+        currentVersionName: String,
+        includePrereleases: Boolean = false,
+        serverUpdatesUrl: String? = null,
+        serverFallbackUrl: String? = null,
+    ): UpdateCheckResult {
+        var serverFailure: UpdateCheckResult.Error? = null
+        val serverUrls = listOfNotNull(
+            serverUpdatesUrl?.takeIf { it.isNotBlank() },
+            serverFallbackUrl?.takeIf { it.isNotBlank() && it != serverUpdatesUrl },
+        )
+        for (serverUrl in serverUrls) {
+            when (val server = checkServerUpdate(serverUrl, currentVersionName, includePrereleases)) {
+                is UpdateCheckResult.Error -> serverFailure = server
+                else -> return server
+            }
+        }
+        val github = checkGitHubUpdate(releasesUrl, currentVersionName, includePrereleases)
+        return if (github is UpdateCheckResult.Error && serverFailure != null) serverFailure else github
+    }
+
+    private suspend fun checkServerUpdate(
+        manifestUrl: String,
+        currentVersionName: String,
+        includePrereleases: Boolean,
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(manifestUrl)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "Kinoshka-Android/${BuildConfig.VERSION_NAME}")
+            .build()
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@use UpdateCheckResult.Error(
+                        message = "Сервер обновлений ответил HTTP ${response.code}."
+                    )
+                }
+                val body = response.body.string().orEmpty()
+                if (body.isBlank()) {
+                    return@use UpdateCheckResult.Error(message = "Сервер обновлений вернул пустой ответ.")
+                }
+                val root = JSONObject(body)
+                val channel = if (includePrereleases) "beta" else "stable"
+                val release = root.optJSONObject(channel)
+                    ?: return@use UpdateCheckResult.Error(
+                        message = "Канал «$channel» пока не опубликован на сервере."
+                    )
+                val tag = release.optString("versionName").trim()
+                    .ifBlank { release.optString("tag_name").trim() }
+                if (tag.isBlank()) {
+                    return@use UpdateCheckResult.Error(message = "В манифесте нет versionName.")
+                }
+                val directoryUrl = manifestUrl.substringBeforeLast('/') + "/"
+                fun resolveUrl(value: String, fallback: String): String {
+                    val raw = value.trim()
+                    if (raw.isBlank()) return fallback
+                    return runCatching { java.net.URI(manifestUrl).resolve(raw).toString() }
+                        .getOrDefault(raw)
+                }
+                val pageUrl = resolveUrl(release.optString("pageUrl"), directoryUrl)
+                if (!isRemoteVersionNewer(tag, currentVersionName)) {
+                    return@use UpdateCheckResult.UpToDate(latestTag = tag, releasesUrl = pageUrl)
+                }
+                val rawApkUrl = release.optString("apkUrl").trim()
+                    .ifBlank { release.optString("apk_url").trim() }
+                if (rawApkUrl.isBlank()) {
+                    return@use UpdateCheckResult.NoApkAsset(latestTag = tag, htmlUrl = pageUrl)
+                }
+                val apkUrl = resolveUrl(rawApkUrl, rawApkUrl)
+                val apkName = release.optString("apkName").trim()
+                    .ifBlank { rawApkUrl.substringAfterLast('/') }
+                UpdateCheckResult.UpdateAvailable(
+                    release = AppRelease(
+                        tagName = tag,
+                        apkName = apkName,
+                        apkDownloadUrl = apkUrl,
+                        htmlUrl = pageUrl,
+                        body = release.optString("changelog").ifBlank { release.optString("body") },
+                        apkSizeBytes = release.optLong("sizeBytes", 0L),
+                        publishedAt = release.optString("publishedAt"),
+                        isPrerelease = release.optBoolean("prerelease", includePrereleases),
+                    )
+                )
+            }
+        }.getOrElse { error ->
+            UpdateCheckResult.Error(
+                message = error.message ?: "Не удалось проверить обновления на сервере."
+            )
+        }
+    }
+
+    private suspend fun checkGitHubUpdate(
         releasesUrl: String,
         currentVersionName: String,
         includePrereleases: Boolean = false
@@ -183,37 +275,59 @@ class AppUpdateManager(private val appContext: Context) {
                 return@runCatching targetFile
             }
 
-            val request = Request.Builder()
-                .url(release.apkDownloadUrl)
-                .header("Accept", "application/octet-stream")
-                .header("User-Agent", "Kinoshka-Android/${BuildConfig.VERSION_NAME}")
-                .build()
+            // WAN throughput is limited per TCP flow, so try a few parallel Range
+            // requests first. Any probe/range failure leaves no .part behind and we
+            // fall back to the original single-stream download below.
+            val downloadHeaders = mapOf(
+                "Accept" to "application/octet-stream",
+                "User-Agent" to "Kinoshka-Android/${BuildConfig.VERSION_NAME}",
+            )
+            val parallelDownloaded = runCatching {
+                ParallelDownloader.download(
+                    url = release.apkDownloadUrl,
+                    target = tempFile,
+                    headers = downloadHeaders,
+                    expectedSize = release.apkSizeBytes,
+                    connections = 4,
+                    onProgress = onProgress,
+                )
+            }.getOrDefault(false)
 
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Unable to download APK (HTTP ${response.code}).")
-                }
-                val body = response.body
-                val totalBytes = body.contentLength()
-                var reportedProgress = -1
-                body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var readBytes = 0L
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            readBytes += read
-                            if (totalBytes > 0) {
-                                val percent = ((readBytes * 100) / totalBytes).toInt().coerceIn(0, 99)
-                                if (percent != reportedProgress) {
-                                    reportedProgress = percent
-                                    onProgress(percent)
+            if (!parallelDownloaded) {
+                if (tempFile.exists()) tempFile.delete()
+                val request = Request.Builder()
+                    .url(release.apkDownloadUrl)
+                    .header("Accept", "application/octet-stream")
+                    .header("Accept-Encoding", "identity")
+                    .header("User-Agent", "Kinoshka-Android/${BuildConfig.VERSION_NAME}")
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Unable to download APK (HTTP ${response.code}).")
+                    }
+                    val body = response.body
+                    val totalBytes = body.contentLength()
+                    var reportedProgress = -1
+                    body.byteStream().use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var readBytes = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                readBytes += read
+                                if (totalBytes > 0) {
+                                    val percent = ((readBytes * 100) / totalBytes).toInt().coerceIn(0, 99)
+                                    if (percent != reportedProgress) {
+                                        reportedProgress = percent
+                                        onProgress(percent)
+                                    }
                                 }
                             }
+                            output.flush()
                         }
-                        output.flush()
                     }
                 }
             }

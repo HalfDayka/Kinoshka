@@ -89,6 +89,7 @@ object StremioAddonResolver {
      * по порядку. Пусто — null нет, пустой список (различаем «нет series» и «0 серий»).
      */
     fun parseMetaVideos(raw: String): List<MetaEpisode> {
+        StremioNative.parseMetaVideos(raw)?.let { return it }
         val videos = runCatching { JSONObject(raw).optJSONObject("meta")?.optJSONArray("videos") }
             .getOrNull() ?: return emptyList()
         return (0 until videos.length()).mapNotNull { i ->
@@ -129,6 +130,7 @@ object StremioAddonResolver {
      * null — не JSON или нет id.
      */
     fun parseManifest(raw: String): StremioManifest? {
+        StremioNative.parseManifest(raw)?.let { return it }
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val id = json.optString("id").trim().ifEmpty { return null }
         val version = json.optString("version").trim()
@@ -181,6 +183,7 @@ object StremioAddonResolver {
      * (торренты/yt/external/архивы/битые) молча считаются — итог в логе резолва.
      */
     fun parseStreams(raw: String): Pair<List<StremioStream>, Int> {
+        StremioNative.parseStreams(raw)?.let { return it }
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList<StremioStream>() to 0
         val arr = json.optJSONArray("streams") ?: return emptyList<StremioStream>() to 0
         val out = mutableListOf<StremioStream>()
@@ -208,6 +211,7 @@ object StremioAddonResolver {
 
     /** Заголовки из behaviorHints.proxyHeaders.request (плоский string→string). */
     fun proxyRequestHeaders(stream: JSONObject): Map<String, String> {
+        StremioNative.proxyRequestHeaders(stream)?.let { return it }
         val hints = stream.optJSONObject("behaviorHints") ?: return emptyMap()
         val proxy = hints.optJSONObject("proxyHeaders") ?: return emptyMap()
         val req = proxy.optJSONObject("request") ?: return emptyMap()

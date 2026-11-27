@@ -49,7 +49,20 @@ class BrowserPreferences(
   val autoScrollToLastPlayed = preferenceStore.getBoolean("auto_scroll_to_last_played", false)
 
   // Watched threshold preference (percentage 1-100)
-  val watchedThreshold = preferenceStore.getInt("watched_threshold", 95)
+  val watchedThreshold = preferenceStore.getInt("watched_threshold", 80)
+
+  private val watchedThreshold80Migrated =
+    preferenceStore.getBoolean("watched_threshold_80_migrated", false)
+
+  init {
+    // beta.19: единый порог 80% вместо прежних 95%. Миграция один раз
+    // перезаписывает старое значение, чтобы у существующих установок
+    // отметка совпадала с ожиданием пользователя.
+    if (!watchedThreshold80Migrated.get()) {
+      watchedThreshold.set(80)
+      watchedThreshold80Migrated.set(true)
+    }
+  }
 }
 
 /**

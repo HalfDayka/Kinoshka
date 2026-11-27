@@ -52,7 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import app.marlboroadvance.mpvex.preferences.AudioPreferences
 import app.marlboroadvance.mpvex.preferences.GesturePreferences
 import app.marlboroadvance.mpvex.preferences.PlayerPreferences
@@ -135,7 +135,6 @@ fun GestureHandler(
   var lastTapPosition by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
   var lastTapRegion by remember { mutableStateOf<String?>(null) }
   var pendingSingleTapRegion by remember { mutableStateOf<String?>(null) }
-  var pendingSingleTapPosition by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
   val doubleTapTimeout = 250L
   val multiTapContinueWindow = 650L
 
@@ -157,6 +156,8 @@ fun GestureHandler(
           if (panelShown != Panels.None && !allowGesturesInPanels) {
             viewModel.panelShown.update { Panels.None }
           }
+          // Single tap is confirmed only after the double-tap window: a double tap
+          // must never reveal/hide the interface, not even for one frame.
           if (controlsShown) {
             viewModel.hideControls()
           } else {
@@ -164,7 +165,6 @@ fun GestureHandler(
           }
         }
         pendingSingleTapRegion = null
-        pendingSingleTapPosition = null
       }
       tapCount = 0
       lastTapRegion = null
@@ -205,6 +205,22 @@ fun GestureHandler(
             else -> "center"
           }
 
+          val positionDelta = sqrt(
+            (downPosition.x - lastTapPosition.x) * (downPosition.x - lastTapPosition.x) +
+              (downPosition.y - lastTapPosition.y) * (downPosition.y - lastTapPosition.y)
+          )
+          val isLikelySecondTap =
+            tapCount == 1 &&
+              downTime - lastTapTime < doubleTapTimeout &&
+              positionDelta < 100f
+
+          // A second tap is already down: cancel the pending single-tap action now,
+          // before its 250 ms timer fires. Otherwise a slow second tap would reveal
+          // controls in the middle of the double-tap seek.
+          if (isLikelySecondTap && lastTapRegion == region) {
+            pendingSingleTapRegion = null
+          }
+
           // Track for potential drag
           var isDrag = false
           var wasConsumedByTapGesture = false
@@ -221,6 +237,9 @@ fun GestureHandler(
 
             if (distance > 10f) {
               isDrag = true
+              // A drag is not a single tap: don't toggle controls halfway through
+              // a seek/brightness/volume gesture.
+              pendingSingleTapRegion = null
               // Don't consume - let other pointer inputs handle drag gestures
             }
 
@@ -254,7 +273,6 @@ fun GestureHandler(
                   lastTapTime = downTime
                   lastTapPosition = downPosition
                   pendingSingleTapRegion = null // Cancel pending single tap
-                  pendingSingleTapPosition = null
                   wasConsumedByTapGesture = true
                   pointer.consume()
 
@@ -318,7 +336,6 @@ fun GestureHandler(
                   lastTapPosition = downPosition
                   lastTapRegion = region
                   pendingSingleTapRegion = region
-                  pendingSingleTapPosition = downPosition
                   wasConsumedByTapGesture = true
                   pointer.consume()
                   // Don't execute single tap action yet - wait to see if second tap comes

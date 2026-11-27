@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -5,6 +6,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+}
+
+// Release остаётся ARM-only. Для локального Android TV/эмулятора можно собрать
+// debug с одной x86 ABI: `-Pkino.debugAbi=x86` (или x86_64). mpv-AAR содержит
+// обе x86-библиотеки, Rust core собирается cargo-ndk тем же списком.
+val debugAbi = providers.gradleProperty("kino.debugAbi").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val rustTargetAbis = when (debugAbi) {
+    null -> listOf("arm64-v8a", "armeabi-v7a")
+    "x86", "x86_64", "arm64-v8a", "armeabi-v7a" -> listOf(debugAbi)
+    else -> error("Неизвестный -Pkino.debugAbi=$debugAbi (x86, x86_64, arm64-v8a, armeabi-v7a)")
 }
 
 android {
@@ -15,17 +26,18 @@ android {
         applicationId = "hd.kinoshka.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 27
-        versionName = "1.1.9"
+        versionCode = 80
+        versionName = "1.2.1-beta.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
 
-        // mpv-AAR тащит нативные библиотеки для 4 ABI; x86/x86_64 нужны только эмулятору.
+        // mpv-AAR тащит нативные библиотеки для 4 ABI; x86/x86_64 нужны только
+        // локальному эмулятору/TV-стенду (`-Pkino.debugAbi=x86`).
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += rustTargetAbis
         }
 
         val localProps = Properties().apply {
@@ -46,8 +58,24 @@ android {
         val githubReleasesUrl = githubReleasesUrlRaw.trim()
             .removeSurrounding("\"")
             .removeSurrounding("'")
+        val updateServerUrlRaw = (project.findProperty("UPDATE_SERVER_URL") as String?)
+            ?: localProps.getProperty("UPDATE_SERVER_URL")
+            ?: System.getenv("UPDATE_SERVER_URL")
+            ?: "https://kinoshka.tw1.su/kinoshka/updates.json"
+        val updateServerUrl = updateServerUrlRaw.trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+        val updateServerFallbackUrlRaw = (project.findProperty("UPDATE_SERVER_FALLBACK_URL") as String?)
+            ?: localProps.getProperty("UPDATE_SERVER_FALLBACK_URL")
+            ?: System.getenv("UPDATE_SERVER_FALLBACK_URL")
+            ?: "https://norden.tw1.su/kinoshka/updates.json"
+        val updateServerFallbackUrl = updateServerFallbackUrlRaw.trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
         buildConfigField("String", "KP_API_KEY", "\"$apiKey\"")
         buildConfigField("String", "GITHUB_RELEASES_URL", "\"$githubReleasesUrl\"")
+        buildConfigField("String", "UPDATE_SERVER_URL", "\"$updateServerUrl\"")
+        buildConfigField("String", "UPDATE_SERVER_FALLBACK_URL", "\"$updateServerFallbackUrl\"")
         buildConfigField("boolean", "ENABLE_UPDATE_FEATURE", "true")
         buildConfigField("boolean", "SCOPED_STORAGE_ONLY", "false")
         buildConfigField("String", "GIT_SHA", "\"unknown\"")
@@ -139,10 +167,107 @@ android {
     }
 }
 
+// --- Rust core (Android) ------------------------------------------------------
+// Тот же crate, что desktop, но собранный cargo-ndk под ABI из defaultConfig.
+// .so кладутся в generated/jniLibs; без cargo-ndk/NDK сборка отключается
+// через -Pkino.rust.skip=true, и приложение работает на Kotlin-фолбэке.
+val rustDir = rootProject.layout.projectDirectory.dir("rust")
+val rustJniLibsDir = layout.buildDirectory.dir("generated/rustJniLibs")
+val skipRust = providers.gradleProperty("kino.rust.skip")
+    .map { it.toBoolean() }
+    .orElse(false)
+val requireRust = providers.gradleProperty("kino.rust.require")
+    .map { it.toBoolean() }
+    .orElse(false)
+
+/** Ищет исполняемый файл в PATH без запуска процесса (configuration time). */
+fun executableOnPath(name: String): File? {
+    val path = System.getenv("PATH").orEmpty()
+    if (path.isBlank()) return null
+    val extensions = if (System.getProperty("os.name").lowercase().contains("win")) {
+        listOf(".exe", ".cmd", ".bat", "")
+    } else {
+        listOf("")
+    }
+    return path.split(File.pathSeparatorChar)
+        .asSequence()
+        .filter { it.isNotBlank() }
+        .flatMap { dir -> extensions.asSequence().map { File(dir, name + it) } }
+        .firstOrNull { it.isFile && it.canExecute() }
+}
+
+val androidSdkDir: File? = run {
+    val props = Properties()
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use {
+        props.load(it)
+    }
+    props.getProperty("sdk.dir")?.let(::File)
+        ?: System.getenv("ANDROID_HOME")?.let(::File)
+        ?: System.getenv("ANDROID_SDK_ROOT")?.let(::File)
+}
+val androidNdkDir: File? = androidSdkDir
+    ?.resolve("ndk")
+    ?.listFiles()
+    ?.filter { it.isDirectory }
+    ?.maxByOrNull { it.name }
+val cargoExecutable = executableOnPath("cargo")
+val cargoNdkExecutable = executableOnPath("cargo-ndk")
+val rustSkipReason: String? = when {
+    skipRust.get() -> "явно отключено через -Pkino.rust.skip=true"
+    cargoExecutable == null -> "cargo не найден в PATH"
+    cargoNdkExecutable == null -> "cargo-ndk не найден в PATH (cargo install cargo-ndk)"
+    androidSdkDir == null -> "Android SDK не найден (local.properties sdk.dir / ANDROID_HOME)"
+    androidNdkDir == null -> "Android NDK не найден в ${androidSdkDir}/ndk"
+    else -> null
+}
+if (rustSkipReason != null) {
+    if (requireRust.get()) {
+        throw GradleException(
+            "Rust core для Android требуется (-Pkino.rust.require=true), но недоступен: " +
+                "$rustSkipReason. Установите инструменты или уберите kino.rust.require."
+        )
+    }
+    logger.warn(
+        "[rust] Android-ядро пропущено: $rustSkipReason. " +
+            "APK соберётся с Kotlin-фолбэком (turbo/Shiki работают медленнее)."
+    )
+}
+
+val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
+    group = "rust"
+    description = "Собирает libkino_core.so для Android (${rustTargetAbis.joinToString()})."
+    workingDir(rustDir.asFile)
+    androidNdkDir?.let { environment("ANDROID_NDK_HOME", it.absolutePath) }
+    commandLine(
+        listOf(cargoExecutable?.absolutePath ?: "cargo", "ndk") +
+            rustTargetAbis.flatMap { listOf("-t", it) } +
+            listOf(
+                "-o", rustJniLibsDir.get().asFile.absolutePath,
+                "build", "--release", "--features", "jni,mpv"
+            )
+    )
+    inputs.files(
+        rustDir.file("Cargo.toml"),
+        rustDir.file("Cargo.lock")
+    )
+    inputs.dir(rustDir.dir("src"))
+    outputs.dir(rustJniLibsDir)
+    onlyIf { rustSkipReason == null }
+}
+
+android.sourceSets.getByName("main").jniLibs.srcDir(rustJniLibsDir.get().asFile.absolutePath)
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }
+    .configureEach { dependsOn(cargoNdkBuild) }
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.03.00")
 
     implementation(project(":shared"))
+    // Shared libmpv/JNI engine and player UI contracts from MPVox (mavenLocal).
+    implementation("app.mpvox:mpv-engine:0.1.0")
+    implementation("app.mpvox:player-api:0.1.1")
+    implementation("app.mpvox:player-ui:0.1.1")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
@@ -152,6 +277,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("androidx.compose.animation:animation-graphics")
     implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
     implementation("androidx.navigation:navigation-compose:2.9.8")

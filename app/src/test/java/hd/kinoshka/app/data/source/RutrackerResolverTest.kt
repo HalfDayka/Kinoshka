@@ -70,6 +70,55 @@ class RutrackerResolverTest {
     }
 
     @Test
+    fun `parses captcha form with relative image and hidden sid`() {
+        val html = """
+            <form action="login.php" method="post">
+              <input type="text" name="login_username">
+              <input type="hidden" name="cap_sid" value="abc123">
+              <img id="cap_img" src="captcha.php?sid=abc123&amp;t=2">
+              <input type="text" name="cap_code">
+            </form>
+        """.trimIndent()
+
+        val form = RutrackerResolver.parseCaptchaForm(html, "https://rutracker.org/forum/login.php")
+            ?: error("captcha form not parsed")
+
+        assertEquals("abc123", form.sid)
+        assertEquals("https://rutracker.org/forum/captcha.php?sid=abc123&t=2", form.imageUrl)
+    }
+
+    @Test
+    fun `plain login page has no captcha form`() {
+        val loginForm = """<form action="login.php" method="post">
+            <input type="text" name="login_username" />
+            <input type="password" name="login_password" /></form>"""
+        assertNull(RutrackerResolver.parseCaptchaForm(loginForm, "https://rutracker.org/forum/login.php"))
+    }
+
+    @Test
+    fun `parses real rutracker captcha with dynamic cap_code field`() {
+        // Реальная разметка Rutracker: имя поля кода — cap_code_<hash>, картинка на CDN.
+        val html = """
+            <form id="login-form-full" action="login.php" method="post">
+              <input id="top-login-uname" type="text" name="login_username" value="user">
+              <input type="hidden" name="cap_sid" value="YKx6FsRW3UsFgh5uZ2VY">
+              <img src="https://static.rutracker.cc/captcha/e632753293b46224705f92cafd71503b.jpg?1764413248" width="120" height="72">
+              <input type="text" name="cap_code_bbc612279a41666e6c0c4ce507b79361" value>
+            </form>
+        """.trimIndent()
+
+        val form = RutrackerResolver.parseCaptchaForm(html, "https://rutracker.org/forum/login.php")
+            ?: error("captcha form not parsed")
+
+        assertEquals("YKx6FsRW3UsFgh5uZ2VY", form.sid)
+        assertEquals(
+            "https://static.rutracker.cc/captcha/e632753293b46224705f92cafd71503b.jpg?1764413248",
+            form.imageUrl
+        )
+        assertEquals("cap_code_bbc612279a41666e6c0c4ce507b79361", form.codeField)
+    }
+
+    @Test
     fun `unescapes html entities`() {
         assertEquals("Матрица & Ко", RutrackerResolver.unescapeHtml("Матрица &amp; Ко"))
         assertEquals("Тётя", RutrackerResolver.unescapeHtml("Т&#1105;тя"))

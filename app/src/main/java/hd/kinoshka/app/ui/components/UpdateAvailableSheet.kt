@@ -95,21 +95,6 @@ fun UpdateAvailableSheet(
                 )
             }
 
-            if (release.body.isNotBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Что нового",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = release.body.trim(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
             if (isDownloading) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -138,6 +123,8 @@ fun UpdateAvailableSheet(
                 }
             }
 
+            // Главное действие — сразу под версией и размером, до длинного
+            // списка изменений: кнопка не уезжает за нижний край шита.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -166,6 +153,21 @@ fun UpdateAvailableSheet(
                     } else {
                         Text("Скачать")
                     }
+                }
+            }
+
+            if (release.body.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Что нового",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = release.body.trim(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

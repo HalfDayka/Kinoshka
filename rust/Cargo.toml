@@ -1,0 +1,40 @@
+[package]
+name = "kino-core"
+version = "0.1.0"
+edition = "2021"
+description = "Native core for Kinoshka: shared, platform-neutral hot paths"
+license = "MIT"
+
+[lib]
+name = "kino_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# JNI-обёртка нужна только Android-сборке (`cargo ndk --features jni`).
+jni = ["dep:jni"]
+# Desktop playback spike: dynamically loads libmpv (no link-time dependency).
+# Android deliberately stays on `jni` only; see rust/MPV.md.
+mpv = ["dep:libloading"]
+
+[dependencies]
+base64 = "0.22"
+indexmap = { version = "2", features = ["serde"] }
+jni = { version = "0.21", optional = true }
+libloading = { version = "0.8", optional = true }
+once_cell = "1"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tiny_http = "0.12"
+# Blocking HTTPS client. The default `rustls` feature uses `ring`, which has
+# first-class Android support; `gzip` stays off so upstream bodies are relayed
+# byte-for-byte (`Content-Length`/`Range` remain meaningful).
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+url = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# panic = "unwind" (default): FFI-обёртки ловят панику через catch_unwind,
+# чтобы ошибка парсера не убивала всё приложение.

@@ -57,15 +57,12 @@ import androidx.compose.ui.unit.sp
 import hd.kinoshka.app.data.local.UserFilmStatus
 import hd.kinoshka.app.ui.screens.LibraryUiItem
 import hd.kinoshka.app.ui.screens.WatchTimeSummary
+import hd.kinoshka.app.ui.screens.buildActivityDays
 import hd.kinoshka.app.ui.screens.calcWatchStreak
 import hd.kinoshka.app.ui.screens.calcWatchTime
 import hd.kinoshka.app.ui.screens.formatStreak
 import hd.kinoshka.app.ui.screens.formatWatchTime
 import hd.kinoshka.app.ui.screens.statusSegments
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -293,7 +290,9 @@ fun TvActivitySection(
     /** Фокус на графике: корень уступает ему стрелки влево/вправо (иначе край открывает меню). */
     onFocusedChange: (Boolean) -> Unit = {},
 ) {
-    val values = remember(library) { buildTvActivityBars(library) }
+    val values = remember(library) {
+        library.buildActivityDays(days = 14).map { it.label to it.count }
+    }
     if (values.isEmpty()) return
     val streak = remember(library) { library.calcWatchStreak() }
     TvProfileSection(
@@ -449,32 +448,6 @@ fun TvActivitySection(
             }
         }
     }
-}
-
-/** Те же 14 дней по viewedAtMillis, что в мобильном профиле. */
-fun buildTvActivityBars(library: List<LibraryUiItem>): List<Pair<String, Int>> {
-    val calendar = Calendar.getInstance()
-    calendar.set(Calendar.HOUR_OF_DAY, 0)
-    calendar.set(Calendar.MINUTE, 0)
-    calendar.set(Calendar.SECOND, 0)
-    calendar.set(Calendar.MILLISECOND, 0)
-    val days = (13 downTo 0).map { offset ->
-        val c = calendar.clone() as Calendar
-        c.add(Calendar.DAY_OF_YEAR, -offset)
-        c.timeInMillis
-    }
-    val counts = mutableMapOf<Long, Int>()
-    library.mapNotNull { it.viewedAtMillis }.forEach { ts ->
-        val c = Calendar.getInstance().apply { timeInMillis = ts }
-        c.set(Calendar.HOUR_OF_DAY, 0)
-        c.set(Calendar.MINUTE, 0)
-        c.set(Calendar.SECOND, 0)
-        c.set(Calendar.MILLISECOND, 0)
-        val key = c.timeInMillis
-        counts[key] = (counts[key] ?: 0) + 1
-    }
-    val labelFormat = SimpleDateFormat("dd.MM", Locale.forLanguageTag("ru"))
-    return days.map { day -> labelFormat.format(Date(day)) to (counts[day] ?: 0) }
 }
 
 /**

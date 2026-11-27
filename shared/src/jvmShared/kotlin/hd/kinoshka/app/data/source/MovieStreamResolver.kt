@@ -257,6 +257,16 @@ object MovieStreamResolver {
     ): MovieStreamResult {
         if (references.isEmpty()) return MovieStreamResult.Unavailable(MoviePlaybackFailure.NO_PLAYABLE_REFERENCES)
         references.forEachIndexed { index, (_, playerUrl) ->
+            // Alloha's link is a protected player page, not a Kodik HLS url. Boot it in the
+            // headless browser (iframe wrapper + alloha.tv referer) and use the captured stream.
+            if (AllohaApi.isAllohaIframe(playerUrl)) {
+                val harvested = DdbbStreamResolver.resolveAllohaIframe(playerUrl)
+                if (harvested != null) {
+                    KLog.i(TAG, "Resolved Alloha candidate ${index + 1}/${references.size}")
+                    return MovieStreamResult.Success(harvested, episode)
+                }
+                return@forEachIndexed
+            }
             val qualities = runCatching {
                 AnimeStreamResolver.resolveKodikHls(AnimeStreamResolver.absoluteKodikUrl(playerUrl))
             }.onFailure {

@@ -140,6 +140,8 @@ object WebmasterStreamSources {
      * The `%n%` fixed-length form keeps the signed query strings (`&`, `;`-free) intact.
      */
     private fun collapsEdl(videoUrl: String, audioUrl: String?): String {
+        // Native first; null leaves the assembly to the Kotlin fallback.
+        WebmasterNative.collapsEdl(videoUrl, audioUrl)?.let { return it }
         if (audioUrl.isNullOrBlank()) return videoUrl
         fun part(url: String) = "%${url.toByteArray(Charsets.UTF_8).size}%$url"
         return "edl://${part(videoUrl)};!new_stream;${part(audioUrl)}"
@@ -373,6 +375,8 @@ object WebmasterStreamSources {
     }
 
     fun parseVideocdnFiles(filesValue: String): VideocdnFiles {
+        // Native first; any null/exception leaves parsing to the Kotlin fallback.
+        VideocdnNative.parseFiles(filesValue)?.let { return VideocdnFiles(it) }
         val outer = runCatching { org.json.JSONObject(filesValue.replace("&quot;", "\"")) }.getOrNull()
             ?: return VideocdnFiles(emptyMap())
         val perTranslation = LinkedHashMap<String, Map<String?, Map<String, String>>>()
@@ -404,6 +408,8 @@ object WebmasterStreamSources {
     /** "[1080p]//host/a.mp4 or [720p]//host/b.mp4,…" → ordered ladder; Lampa keeps the FIRST
      *  or-alternative for videocdn. Protocol-relative urls get pinned to https. */
     fun parseVideocdnQualityList(raw: String): LinkedHashMap<String, String> {
+        // Native first; null/exception falls through to the historical parser.
+        VideocdnNative.parseQualityList(raw)?.let { return it }
         val out = LinkedHashMap<String, String>()
         for (segment in raw.split(',')) {
             val m = Regex("""\[(\d{3,4})p\](.+)""").find(segment.trim()) ?: continue
@@ -418,6 +424,7 @@ object WebmasterStreamSources {
 
     /** "1_2" → (1, 2); null when the folder id carries no season/episode numbers. */
     private fun parseVideocdnFolderKey(key: String): Pair<Int, Int>? {
+        VideocdnNative.parseFolderKey(key)?.let { return it }
         val parts = key.split('_')
         if (parts.size != 2) return null
         val season = parts[0].toIntOrNull() ?: return null
@@ -601,6 +608,8 @@ object WebmasterStreamSources {
      * Both remain lenient-JSON: unquoted keys and single-quoted strings are accepted.
      */
     fun parseCollapsMakePlayer(html: String): CollapsParse? {
+        // Native first; any null/exception leaves parsing to the Kotlin fallback.
+        WebmasterNative.parseCollapsMakePlayer(html)?.let { return it }
         val flat = html.replace("\n", "")
         val arg = makePlayerArg(flat) ?: return null
         val seasonsArr = MAKEPLAYER_ARG_REGEX.find(arg)
@@ -725,7 +734,9 @@ object WebmasterStreamSources {
     // voidboost.cc (legacy gidonline-era domain) has no A record any more (verified 2026-09);
     // voidboost.net answers and 302s to the current host, which fetchHtmlTracked follows. The
     // resolve runs detached from the launch, so a dead mirror costs nothing user-visible.
-    private val VOIDBOOST_BASES = listOf("https://voidboost.net")
+    // voidboost.tv is a second A record of the same Rezka backend, kept as a mirror for
+    // networks where the .net host is filtered.
+    private val VOIDBOOST_BASES = listOf("https://voidboost.net", "https://voidboost.tv")
 
     internal suspend fun resolveVoidboost(kinopoiskId: Int): DdbbStreamResolver.SourceParse? =
         withContext(Dispatchers.IO) {
@@ -748,7 +759,7 @@ object WebmasterStreamSources {
                 KLog.w(TAG, "voidboost: no voice tokens for kp=$kinopoiskId")
                 return@withContext null
             }
-            val headers = mapOf("Referer" to "https://voidboost.net/", "User-Agent" to USER_AGENT)
+            val headers = mapOf("Referer" to "${base.trimEnd('/')}/", "User-Agent" to USER_AGENT)
 
             val tracks = mutableListOf<DdbbEpisodeTrack>()
             val voiceRows = LinkedHashMap<String, String>()
@@ -819,6 +830,8 @@ object WebmasterStreamSources {
     }
 
     fun parseVoidboostEmbed(html: String): VoidboostEmbed {
+        // Native first; null/exception falls through to the historical parser.
+        WebmasterNative.parseVoidboostEmbed(html)?.let { return it }
         val flat = html.replace("\n", "")
         fun selectContent(name: String): String? =
             Regex("""<select name="$name"[^>]*>(.*?)</select>""", RegexOption.DOT_MATCHES_ALL)
@@ -856,6 +869,8 @@ object WebmasterStreamSources {
     /** Port of the Lampa rezka decoder: the `file` blob is `#h`-marked base64 with `//_//`
      *  separators, junk-marker segments and a 2-char prefix phase shift. */
     fun decodeVoidboostFile(raw: String): String {
+        // Native first; "" is a valid native answer and skips the fallback.
+        WebmasterNative.decodeVoidboostFile(raw)?.let { return it }
         var s = raw.replace("#h", "").split("//_//").joinToString("")
         for (code in VOIDBOOST_TRASH_CODES) s = s.replace(code, "")
         if (s.length <= 2) return ""
@@ -870,6 +885,8 @@ object WebmasterStreamSources {
      * onto their plain "NNNNp" key (first url wins).
      */
     fun parseVoidboostQualityChunks(decoded: String): LinkedHashMap<String, String> {
+        // Native first; null/exception falls through to the historical parser.
+        WebmasterNative.parseVoidboostQualityChunks(decoded)?.let { return it }
         val out = LinkedHashMap<String, String>()
         for (chunk in decoded.trim().removePrefix("[").split(",[")) {
             val idx = chunk.indexOf(']')

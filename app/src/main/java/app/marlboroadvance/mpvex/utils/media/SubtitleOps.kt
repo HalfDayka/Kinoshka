@@ -4,7 +4,7 @@ import android.net.Uri
 import android.util.Log
 import app.marlboroadvance.mpvex.repository.NetworkRepository
 import app.marlboroadvance.mpvex.ui.browser.networkstreaming.proxy.NetworkStreamingProxy
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent

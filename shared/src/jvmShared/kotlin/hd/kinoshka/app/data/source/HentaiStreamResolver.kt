@@ -93,6 +93,8 @@ object HentaiStreamResolver {
     private const val AH_BASE = "https://allhentai.fun"
     private const val HD_BASE = "https://hentaidream.fun"
     private const val OPPAI_BASE = "https://oppai.stream"
+    private const val HENTFLIX_BASE = "https://v2.hentflix.org"
+    private const val BHT_BASE = "https://besthentaitube.com"
 
     /** Зеркало hentaiz: основной домен hentaiz.org РФ-недоступен (SNI-блок), зеркало отдаёт
      *  страницы, скриншоты и видео старых тайтлов; видео новых лежит только на hentaiz.org. */
@@ -258,6 +260,7 @@ object HentaiStreamResolver {
         withContext(Dispatchers.IO) {
             val queries = titleQueries(originalTitle, russianTitle)
             if (queries.isEmpty()) return@withContext null
+            resolveViaHentflix(queries)?.let { return@withContext it }
             resolveViaHentaiDream(queries)?.let { return@withContext it }
             resolveViaAllHentai(queries)?.let { return@withContext it }
             resolveViaAniStar(queries)?.let { return@withContext it }
@@ -265,6 +268,7 @@ object HentaiStreamResolver {
             resolveViaHanime1(queries)?.let { return@withContext it }
             resolveViaSmarthard(queries, shikimoriId = 0)?.let { return@withContext it }
             resolveViaOppai(queries)?.let { return@withContext it }
+            resolveViaBestHentai(queries)?.let { return@withContext it }
             KLog.i(TAG, "no hentai stream found for $queries")
             null
         }
@@ -287,17 +291,19 @@ object HentaiStreamResolver {
             }
 
             val providers: List<Pair<HentaiProvider, suspend () -> HentaiStream?>> = listOf(
+                HentaiProvider.HENTFLIX to { resolveViaHentflix(queries) },
                 HentaiProvider.HENTAIDREAM to {
                     resolveViaHentaiDream(queries, probeQualities = false)
                 },
-                HentaiProvider.HENTAIZ to { resolveViaHentaiz(queries) },
                 HentaiProvider.SMARTHARD to { resolveViaSmarthard(queries, shikimoriId = 0) },
+                HentaiProvider.HENTAIZ to { resolveViaHentaiz(queries) },
                 HentaiProvider.ALLHENTAI to {
                     resolveViaAllHentai(queries, probeQualities = false)
                 },
                 HentaiProvider.ANISTAR to { resolveViaAniStar(queries) },
                 HentaiProvider.HANIME1 to { resolveViaHanime1(queries) },
-                HentaiProvider.OPPAI to { resolveViaOppai(queries) }
+                HentaiProvider.OPPAI to { resolveViaOppai(queries) },
+                HentaiProvider.BESTHENTAI to { resolveViaBestHentai(queries) }
             )
             val winner = withTimeoutOrNull(INLINE_RESOLVE_TIMEOUT_MS) {
                 channelFlow {
@@ -344,7 +350,9 @@ object HentaiStreamResolver {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         return lower.contains(".mp4") || lower.contains(".m3u8") ||
-            lower.contains(".webm") || lower.contains(".mkv")
+            lower.contains(".webm") || lower.contains(".mkv") ||
+            // Some CDNs (hanime/BestHentaiTube) serve HLS from extension-less /hls/ paths.
+            lower.contains("/hls/")
     }
 
     /**
@@ -370,6 +378,8 @@ object HentaiStreamResolver {
             HentaiProvider.HANIME1 -> resolveViaHanime1(queries)
             HentaiProvider.SMARTHARD -> resolveViaSmarthard(queries, shikimoriId)
             HentaiProvider.OPPAI -> resolveViaOppai(queries)
+            HentaiProvider.HENTFLIX -> resolveViaHentflix(queries)
+            HentaiProvider.BESTHENTAI -> resolveViaBestHentai(queries)
         }
         if (stream != null) seriesBackup[backupKey(provider, originalTitle, russianTitle)] = stream
         stream
@@ -932,6 +942,155 @@ object HentaiStreamResolver {
         }
         KLog.i(TAG, "oppai: no match in ${entries.size} entries")
         return null
+    }
+
+    // ---- provider 7: Hentflix (RU voice/subs, HLS 720/1080p, RF-accessible) ----
+    private data class HentflixEpisode(val title: String, val url: String)
+
+    private suspend fun resolveViaHentflix(queries: List<String>): HentaiStream? {
+        val attempts = (queries + queries.mapNotNull(::translitRu)).distinct()
+        for (query in attempts) {
+            val episodes = runCatching { searchHentflix(query) }
+                .onFailure { KLog.w(TAG, "hentflix search failed for \"$query\": ${it.javaClass.simpleName}") }
+                .getOrDefault(emptyList())
+            KLog.i(TAG, "hentflix \"$query\" -> ${episodes.size} episodes")
+            if (episodes.isEmpty()) continue
+            // The site indexes Russian titles, so an English query returns a Russian-titled
+            // episode. pickBest handles both; the top search hit is the fallback.
+            val picked = pickBest(episodes.map { CandidateView(it.url, it.title) }, query)
+                ?: episodes.firstOrNull()?.url
+                ?: continue
+            val selected = episodes.firstOrNull { it.url == picked } ?: continue
+            KLog.i(TAG, "hentflix matched \"${selected.title}\"")
+            fetchHentflixStream(selected)?.let { return it }
+        }
+        return null
+    }
+
+    private fun searchHentflix(query: String): List<HentflixEpisode> {
+        val url = "$HENTFLIX_BASE/search/quick?q=${java.net.URLEncoder.encode(query, "UTF-8")}"
+        val body = httpGet(url, referer = "$HENTFLIX_BASE/") ?: return emptyList()
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val episodes = root.optJSONObject("results")?.optJSONArray("episodes") ?: return emptyList()
+        return (0 until episodes.length()).mapNotNull { index ->
+            val item = episodes.optJSONObject(index) ?: return@mapNotNull null
+            val pageUrl = item.optString("url").trim().takeIf { it.startsWith("http") }
+                ?: return@mapNotNull null
+            val title = item.optString("title").trim().ifBlank { pageUrl.substringAfterLast('/') }
+            HentflixEpisode(title, pageUrl)
+        }
+    }
+
+    private fun fetchHentflixStream(episode: HentflixEpisode): HentaiStream? {
+        val page = httpGet(episode.url, referer = "$HENTFLIX_BASE/") ?: return null
+        val versionsRaw = Regex("""data-player-versions='(.*?)'""", RegexOption.DOT_MATCHES_ALL)
+            .find(page)?.groupValues?.getOrNull(1) ?: run {
+            KLog.i(TAG, "hentflix ${episode.url}: no player versions")
+            return null
+        }
+        val versions = runCatching {
+            JSONArray(versionsRaw.replace("\\/", "/"))
+        }.getOrNull() ?: return null
+        val parsed = (0 until versions.length()).mapNotNull { versions.optJSONObject(it) }
+        if (parsed.isEmpty()) return null
+        val version = parsed.firstOrNull { it.optString("kind").equals("dub", true) } ?: parsed.first()
+        val rawPlayerUrl = version.optString("player_url").trim()
+        val playerUrl = when {
+            rawPlayerUrl.startsWith("//") -> "https:$rawPlayerUrl"
+            rawPlayerUrl.startsWith("/") -> HENTFLIX_BASE + rawPlayerUrl
+            else -> rawPlayerUrl
+        }.takeIf { it.startsWith("http") } ?: return null
+        val playerPage = httpGet(playerUrl, referer = episode.url)
+            ?: httpGet(playerUrl, referer = "$HENTFLIX_BASE/")
+            ?: return null
+        val qualities = linkedMapOf<String, String>()
+        Regex("""<source[^>]*src="([^"]+)"[^>]*res="(\d+)"[^>]*>""", RegexOption.IGNORE_CASE)
+            .findAll(playerPage)
+            .forEach { match ->
+                val src = unescapeHtml(match.groupValues[1]).replace("&amp;", "&")
+                val height = match.groupValues[2].toIntOrNull() ?: return@forEach
+                // Non-premium sessions get a "FullHD only for Premium" promo as the
+                // 1080p source. It is a warning video, not the title: keep the real 720p.
+                val premium = src.contains("/premium/", ignoreCase = true) ||
+                    src.contains("premium_", ignoreCase = true)
+                if (!premium && height >= 144 && src.startsWith("http")) {
+                    qualities["${height}p"] = src
+                }
+            }
+        if (qualities.isEmpty()) {
+            val any = Regex("""<source[^>]*src="([^"]+\.m3u8[^"]*)"""", RegexOption.IGNORE_CASE)
+                .find(playerPage)?.groupValues?.getOrNull(1)
+                ?.let(::unescapeHtml)
+                ?.takeIf {
+                    it.startsWith("http") &&
+                        !it.contains("/premium/", ignoreCase = true) &&
+                        !it.contains("premium_", ignoreCase = true)
+                }
+            if (any != null) qualities["Auto"] = any
+        }
+        if (qualities.isEmpty()) {
+            KLog.i(TAG, "hentflix ${episode.url}: no HLS sources")
+            return null
+        }
+        val best = qualities.keys.maxByOrNull { it.removeSuffix("p").toIntOrNull() ?: 0 } ?: "Auto"
+        return HentaiStream(
+            url = qualities[best] ?: qualities.values.first(),
+            qualities = qualities,
+            headers = mapOf("User-Agent" to USER_AGENT, "Referer" to playerUrl),
+            quality = best,
+            title = episode.title.ifBlank { "Hentflix" }
+        )
+    }
+
+    // ---- provider 8: BestHentaiTube (English tube, signed hanime HLS; VPN on RU) ----
+    private data class BhtHit(val title: String, val url: String, val quality: String)
+
+    private suspend fun resolveViaBestHentai(queries: List<String>): HentaiStream? {
+        val attempts = (queries + queries.mapNotNull(::translitRu)).distinct()
+        for (query in attempts) {
+            val hits = runCatching { searchBestHentai(query) }
+                .onFailure { KLog.w(TAG, "besthentai search failed for \"$query\": ${it.javaClass.simpleName}") }
+                .getOrDefault(emptyList())
+            KLog.i(TAG, "besthentai \"$query\" -> ${hits.size} hits")
+            if (hits.isEmpty()) continue
+            val picked = pickBest(hits.map { CandidateView(it.url, it.title) }, query)
+                ?: hits.firstOrNull()?.url
+                ?: continue
+            val hit = hits.firstOrNull { it.url == picked } ?: continue
+            return HentaiStream(
+                url = hit.url,
+                qualities = linkedMapOf(hit.quality to hit.url),
+                headers = mapOf("User-Agent" to USER_AGENT, "Referer" to "https://hanime.tv/"),
+                quality = hit.quality,
+                title = hit.title
+            )
+        }
+        return null
+    }
+
+    private fun searchBestHentai(query: String): List<BhtHit> {
+        val url = "$BHT_BASE/api/search?q=${java.net.URLEncoder.encode(query, "UTF-8")}"
+        val body = httpGet(url, referer = "$BHT_BASE/") ?: return emptyList()
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val hits = root.optJSONArray("hits") ?: return emptyList()
+        return (0 until hits.length()).mapNotNull { index ->
+            val item = hits.optJSONObject(index) ?: return@mapNotNull null
+            val stream = item.optString("directM3u8Url").trim().takeIf { it.startsWith("http") }
+                ?: return@mapNotNull null
+            val series = item.optJSONObject("series")?.optString("title").orEmpty()
+            val title = listOf(item.optString("title"), series)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(" ")
+            val rawQuality = item.optString("quality").removePrefix("Q").trim()
+            val quality = when {
+                rawQuality.isBlank() -> "Auto"
+                rawQuality.endsWith("p") -> rawQuality
+                else -> "${rawQuality}p"
+            }
+            BhtHit(title, stream, quality)
+        }
     }
 
     data class OppaiEntry(val slug: String, val name: String)
@@ -2137,6 +2296,16 @@ enum class HentaiProvider(
         "Oppai.Stream",
         "Английский сайт 4K-мастеров, MP4 720/1080p",
         "JA", true
+    ),
+    HENTFLIX(
+        "Hentflix",
+        "Русская озвучка/сабы, HLS 720–1080p, без VPN",
+        "RU", false
+    ),
+    BESTHENTAI(
+        "BestHentaiTube",
+        "Английский каталог, HLS 720p+, нужен VPN",
+        "EN", true
     );
 }
 
@@ -2149,6 +2318,8 @@ fun HentaiProvider.playbackSourceId(): String = when (this) {
     HentaiProvider.HANIME1 -> PlaybackSources.HENTAI_HANIME1
     HentaiProvider.SMARTHARD -> PlaybackSources.SMARTHARD
     HentaiProvider.OPPAI -> PlaybackSources.HENTAI_OPPAI
+    HentaiProvider.HENTFLIX -> PlaybackSources.HENTAI_HENTFLIX
+    HentaiProvider.BESTHENTAI -> PlaybackSources.HENTAI_BESTHENTAI
 }
 
 /** Источник строки хентая для шита озвучек плеера: реальное имя провайдера, а не «Kodik». */
@@ -2161,5 +2332,7 @@ fun HentaiProvider.toAnimeSourceType(): hd.kinoshka.app.data.model.AnimeSourceTy
         HentaiProvider.HANIME1 -> hd.kinoshka.app.data.model.AnimeSourceType.HENTAI_HANIME1
         HentaiProvider.SMARTHARD -> hd.kinoshka.app.data.model.AnimeSourceType.SMARTHARD
         HentaiProvider.OPPAI -> hd.kinoshka.app.data.model.AnimeSourceType.HENTAI_OPPAI
+        HentaiProvider.HENTFLIX -> hd.kinoshka.app.data.model.AnimeSourceType.HENTAI_HENTFLIX
+        HentaiProvider.BESTHENTAI -> hd.kinoshka.app.data.model.AnimeSourceType.HENTAI_BESTHENTAI
     }
 

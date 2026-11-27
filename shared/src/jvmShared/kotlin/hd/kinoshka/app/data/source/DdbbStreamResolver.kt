@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Extracts direct playable streams from video-source embed pages — the ddbb aggregator's
- * embeds (Turbo/Collaps/Alloha/Veoveo) PLUS the standalone webmaster sources (VideoCDN,
+ * embeds (Turbo/Collaps/Alloha) PLUS the standalone webmaster sources (VideoCDN,
  * Collaps, Voidboost, see [WebmasterStreamSources]) — so the native mpvEx player can play
  * movies Kodik does not carry. All sources resolve concurrently and their dub rows, episode
  * tracks and quality ladders merge into one catalog.
@@ -41,6 +41,10 @@ object DdbbStreamResolver {
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(hd.kinoshka.app.utils.DohFallbackDns)
+            // ddbb sources are commonly unreachable on RU ISPs; the in-app proxy must apply here
+            // too, otherwise the user enables it and Turbo/Alloha-via-ddbb still time out.
+            .proxySelector(StreamProxySelector())
+            .proxyAuthenticator(StreamProxyConfig.okHttpProxyAuthenticator())
             // Short connect budget: p2.ddbb.lol intermittently black-holes connections (live log:
             // 10s connect timeouts twice in a row, then instant success). Failing fast leaves
             // room for more attempts inside the same resolve deadline.
@@ -79,7 +83,7 @@ object DdbbStreamResolver {
     )
 
     /** Sources whose embeds are worth re-resolving inside a real browser environment. */
-    private val HARVESTABLE_TYPES = setOf("alloha", "veoveo", "collaps", "turbo")
+    private val HARVESTABLE_TYPES = setOf("alloha", "collaps", "turbo")
 
     /**
      * Cached entry point: the details screen prefetches on open and the Watch button resolves
@@ -96,6 +100,18 @@ object DdbbStreamResolver {
      * caller, so one cancelled screen cannot kill the download another caller is awaiting. */
     private val resolveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightResolves = java.util.concurrent.ConcurrentHashMap<Int, Deferred<DdbbStream?>>()
+
+    /** Detached helpers for providers that can black-hole a socket. A timeout must return the
+     *  picker early; blocking OkHttp calls cannot observe coroutine cancellation, so they run
+     *  outside the caller's coroutineScope and their late result is simply ignored. */
+    private val auxiliaryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private const val PROVIDER_PROBE_TIMEOUT_MS = 8_000L
+
+    private fun <T> timedAux(block: suspend () -> T): Deferred<T?> =
+        auxiliaryScope.async { withTimeoutOrNull(PROVIDER_PROBE_TIMEOUT_MS) { block() } }
+
+    private suspend fun <T> Deferred<T?>.awaitTimed(timeoutMs: Long = PROVIDER_PROBE_TIMEOUT_MS): T? =
+        withTimeoutOrNull(timeoutMs) { await() }
 
     /**
      * [onLateSources] fires when sources still in flight finish after the winner returned:
@@ -173,8 +189,8 @@ object DdbbStreamResolver {
     }
 
     /**
-     * Resolves [kinopoiskId] across ALL direct sources CONCURRENTLY — ddbb's embeds (Turbo,
-     * Collaps, Alloha, Veoveo) and the webmaster trio (VideoCDN, Collaps, Voidboost).
+     * Resolves [kinopoiskId] across ALL direct sources CONCURRENTLY - ddbb's embeds (Turbo,
+     * Collaps, Alloha) and the webmaster trio (VideoCDN, Collaps, Voidboost).
      *
      * PLAYBACK RETURNS AS SOON AS ONE SOURCE'S URL ANSWERS A PROBE (one attempt per arriving
      * parse; the shared probe budget guards dead sources). Sources still in flight run on the
@@ -188,12 +204,17 @@ object DdbbStreamResolver {
         onLateSources: ((DdbbStream) -> Unit)?,
     ): DdbbStream? = withContext(Dispatchers.IO) {
         if (kinopoiskId <= 0) return@withContext null
-        val players = fetchPlayers(kinopoiskId)
+        val players = timedAux { fetchPlayers(kinopoiskId) }.awaitTimed()
+            ?: emptyList<Pair<String, String>>().also {
+                KLog.w(TAG, "ddbb players timed out for kp=$kinopoiskId — continuing with independent sources")
+            }
         KLog.i(TAG, "ddbb offered ${players.size} sources for kp=$kinopoiskId: ${players.map { it.first }}")
         val deadline = System.currentTimeMillis() + RESOLVE_DEADLINE_MS
 
         val pending = mutableListOf<Deferred<SourceParse?>>()
         for ((type, iframeUrl) in players) {
+            if (type.equals("alloha", ignoreCase = true)) continue
+            if (type.equals("veoveo", ignoreCase = true)) continue
             pending += resolveScope.async {
                 val html = fetchHtml(iframeUrl)
                 if (html == null) {
@@ -203,17 +224,36 @@ object DdbbStreamResolver {
                 parseDdbbSource(kinopoiskId, type, iframeUrl, html)
             }
         }
-        pending += resolveScope.async {
+        // Alloha playback is a protected HTML player: without a WebView
+        // harvester (desktop) the iframe cannot become a media URL. Do not let
+        // it win the race and hand a 404 page to mpv.
+        if (DdbbHarvestBridge.harvester != null) {
+            pending += timedAux {
+                runCatching { AllohaApi.fetch(kinopoiskId) }
+                    .onFailure { KLog.w(TAG, "alloha: resolve failed", it) }
+                    .getOrNull()
+            }
+        }
+        // VideoHUB is also a PENDING source, not only a picker row: it carries
+        // direct MP4 ladders and is independent of ddbb. Without it desktop
+        // movies that only have Alloha/Webmaster sources end in
+        // NO_MATCHING_RESULTS even though VideoHUB has the title.
+        pending += timedAux {
+            runCatching { VideoHubApi.fetch(kinopoiskId, isSeries = false) }
+                .onFailure { KLog.w(TAG, "videohub: resolve failed", it) }
+                .getOrNull()
+        }
+        pending += timedAux {
             runCatching { WebmasterStreamSources.resolveVideoCdn(kinopoiskId) }
                 .onFailure { KLog.w(TAG, "videocdn: resolve failed", it) }
                 .getOrNull()
         }
-        pending += resolveScope.async {
+        pending += timedAux {
             runCatching { WebmasterStreamSources.resolveCollaps(kinopoiskId) }
                 .onFailure { KLog.w(TAG, "collaps: resolve failed", it) }
                 .getOrNull()
         }
-        pending += resolveScope.async {
+        pending += timedAux {
             runCatching { WebmasterStreamSources.resolveVoidboost(kinopoiskId) }
                 .onFailure { KLog.w(TAG, "voidboost: resolve failed", it) }
                 .getOrNull()
@@ -362,6 +402,7 @@ object DdbbStreamResolver {
         qualities: Map<String, String>,
         html: String,
     ): SourceParse? {
+        GenericEmbedNative.collaps(type, headers, qualities, html)?.let { return it }
         if (qualities.isEmpty()) return null
         val sourceName = type.replaceFirstChar { it.uppercase() }
         val collaps = runCatching { WebmasterStreamSources.parseCollapsMakePlayer(html) }.getOrNull()
@@ -438,6 +479,8 @@ object DdbbStreamResolver {
         html: String,
         headers: Map<String, String>,
     ): SourceParse? {
+        GenericEmbedNative.parse(sourceName, dubIdPrefix, embedUrl, html, headers)
+            ?.let { return it }
         val (_, qualities) = extractFromEmbed(html, embedUrl) ?: return null
         if (qualities.isEmpty()) return null
         val turboBlob = turboBlob(html)
@@ -480,10 +523,20 @@ object DdbbStreamResolver {
         if (System.currentTimeMillis() >= deadline) return null
         val (type, iframeUrl) = players.firstOrNull { it.first.lowercase() in HARVESTABLE_TYPES } ?: return null
         KLog.i(TAG, "${type.lowercase()}: direct extraction failed, harvesting embed in a headless browser…")
+        val lowerType = type.lowercase()
+        val providerOrigin = when (lowerType) {
+            "alloha" -> "https://alloha.tv/"
+            "veoveo" -> "https://veoveo.tv/"
+            else -> "https://ddbb.lol/"
+        }
         val harvested = DdbbHarvestBridge.harvest(
             embedUrl = iframeUrl,
-            pageReferer = "https://ddbb.lol/",
+            pageReferer = providerOrigin,
             timeoutMs = HARVEST_TIMEOUT_MS,
+            // Alloha/Veoveo replace their body with "content unavailable" when loaded as the
+            // top-level document; an iframe wrapper is what lets their player boot at all.
+            framed = lowerType == "alloha" || lowerType == "veoveo",
+            wrapperBaseUrl = providerOrigin,
         ) ?: run {
             KLog.w(TAG, "${type.lowercase()}: harvest found nothing")
             return null
@@ -492,24 +545,285 @@ object DdbbStreamResolver {
             ?: runCatching { java.net.URI(iframeUrl) }.getOrNull()?.let { "${it.scheme}://${it.host}/" }
             ?: "https://ddbb.lol/"
         KLog.i(TAG, "${type.lowercase()}: harvested ${harvested.url.take(100)}")
+        val headers = buildMap {
+            put("Referer", referer)
+            put("User-Agent", USER_AGENT)
+            // ddbb sometimes exposes Alloha directly; its CDN validates the iframe origin.
+            if (type.equals("alloha", ignoreCase = true)) {
+                allohaIframeOrigin(iframeUrl)?.let { put("Origin", it) }
+            }
+        }
         return SourceParse(
             sourceName = type.replaceFirstChar { it.uppercase() },
             url = harvested.url,
-            headers = mapOf("Referer" to referer, "User-Agent" to USER_AGENT),
+            headers = headers,
             qualities = linkedMapOf("Auto" to harvested.url)
         )
     }
+
+    /** Origin of the protected iframe page; userplay validates it on the manifest. */
+    fun allohaIframeOrigin(iframeUrl: String): String? = runCatching {
+        val uri = java.net.URI(iframeUrl)
+        val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" }
+            ?: return@runCatching null
+        val host = uri.host?.trim()?.takeIf { it.isNotEmpty() } ?: return@runCatching null
+        if (uri.port > 0) "$scheme://$host:${uri.port}" else "$scheme://$host"
+    }.getOrNull()
 
     /**
      * Provider of each merged voiceover row: first parse (priority order) wins the row,
      * mirroring [mergeSourceParses]' voiceRows putIfAbsent. Public for unit tests.
      */
     fun translationSources(parses: List<SourceParse>): Map<String, String> {
+        SourceParseNative.translationSources(parses)?.let { return it }
         val out = LinkedHashMap<String, String>()
         for (parse in parses) {
             for ((title, _) in parse.voiceRows) out.putIfAbsent(title, parse.sourceName)
         }
         return out
+    }
+
+    /**
+     * Resolves one Alloha protected iframe into a playable stream through the headless-WebView
+     * harvester (the page generates its own anti-bot `Borth` header; no HTTP-only extractor can
+     * reproduce it). Public: the movie picker and the in-player episode switcher both use it.
+     *
+     * [forceRefresh] drops a cached harvest first and is used after a failed playback: the signed
+     * `userplay` token in the cached URL is dead and replaying it only 403s again.
+     */
+    suspend fun resolveAllohaIframe(
+        iframeUrl: String,
+        timeoutMs: Long = ALLOHA_HARVEST_TIMEOUT_MS,
+        forceRefresh: Boolean = false,
+    ): hd.kinoshka.app.data.model.AnimeMediaStream? = withContext(Dispatchers.IO) {
+        // Desktop has no WebView harvester: fail in milliseconds instead of eating the whole
+        // harvest budget (and, worse, letting the picker wait on a page we can never boot).
+        if (DdbbHarvestBridge.harvester == null) {
+            KLog.w(TAG, "Alloha requires Android WebView — harvester bridge is not installed")
+            return@withContext null
+        }
+        val normalizedUrl = normalizeAllohaIframeUrl(iframeUrl)
+        if (normalizedUrl.isBlank() || !AllohaApi.isAllohaIframe(normalizedUrl)) {
+            return@withContext null
+        }
+        if (forceRefresh) {
+            // A playback failure invalidates every cached link for this iframe — including a
+            // legacy entry stored under the un-normalized variant.
+            allohaHarvestCache.remove(normalizedUrl)
+            allohaHarvestCache.remove(iframeUrl)
+        } else {
+            allohaHarvestCache[normalizedUrl]?.let { entry ->
+                if (System.currentTimeMillis() - entry.timestamp < ALLOHA_HARVEST_TTL_MS) {
+                    return@withContext entry.data
+                }
+                allohaHarvestCache.remove(normalizedUrl)
+            }
+        }
+        // Two boots: the first can land on a player page that is still warming up (Alloha's
+        // anti-bot handshake intermittently answers 404/403 on a cold WebView). Nothing is
+        // cached on failure, so the retry always starts from a fresh WebView + cookie jar.
+        val firstHarvest = harvestAllohaIframe(normalizedUrl, timeoutMs)
+        val harvested = if (firstHarvest != null) {
+            firstHarvest
+        } else {
+            allohaHarvestCache.remove(normalizedUrl)
+            KLog.w(TAG, "Alloha harvest empty after ${timeoutMs}ms, retrying once")
+            harvestAllohaIframe(normalizedUrl, maxOf(ALLOHA_RETRY_TIMEOUT_MS, timeoutMs))
+        } ?: run {
+            KLog.w(TAG, "Alloha harvest failed twice (iframe host=${HostCooldown.hostOf(normalizedUrl)})")
+            return@withContext null
+        }
+        // userplay checks the Origin of the page that owns the player. The iframe lives on
+        // the provider host (miyagi-as.stravers.live / stravers.live), NOT on alloha.tv;
+        // sending the wrapper origin (or no Origin at all) is a guaranteed 403.
+        val iframeOrigin = allohaIframeOrigin(normalizedUrl)
+        val baseHeaders = buildMap {
+            // Forward the player's own fetch headers: userplay signs the manifest with
+            // `authorizations`/`accepts-controls`; a bare Referer gets HTTP 403.
+            harvested.headers.forEach { (key, value) ->
+                when {
+                    key.equals("origin", true) || key.equals("referer", true) ||
+                        key.equals("user-agent", true) -> Unit
+                    // WebView may hand the headers back lowercased; mpv matches header names
+                    // case-insensitively, but keep the player's own spelling for readability
+                    // and for the Accepts-Controls/Authorizations sniffing on retry.
+                    key.equals("borth", true) -> put("Borth", value)
+                    key.equals("authorizations", true) -> put("Authorizations", value)
+                    else -> put(key, value)
+                }
+            }
+            iframeOrigin?.let { put("Origin", it) }
+            harvested.referer?.let { put("Referer", it) }
+            put("User-Agent", USER_AGENT)
+        }
+        // Hosts only: the query carries the signed movie/translation tokens.
+        KLog.i(
+            TAG,
+            "Alloha resolved: iframeHost=${HostCooldown.hostOf(normalizedUrl)} " +
+                "harvestHost=${HostCooldown.hostOf(harvested.url)} headers=${baseHeaders.keys}"
+        )
+        // Do NOT pre-fetch the master before playback: userplay rate-limits repeated
+        // requests and some edges invalidate the signed token after a second fetch.
+        // The WebView harvest is the only request we make; mpv fetches the master and
+        // all variants itself through the Rust proxy.
+        val workingHeaders = baseHeaders
+        // The harvester returns the player's master URL. Probe it once: this both yields the
+        // real HLS ladder and rejects an already-dead signed token before mpv shows its
+        // "stream not found" card. A non-HLS 200 (MP4) stays playable with Auto.
+        val probe = runCatching { probeAllohaMaster(harvested.url, workingHeaders) }
+            .getOrDefault(true to emptyMap())
+        if (!probe.first) {
+            KLog.w(TAG, "Alloha master rejected (403/404), dropping harvested URL")
+            allohaHarvestCache.remove(normalizedUrl)
+            return@withContext null
+        }
+        val ladder = probe.second
+        val qualities = if (ladder.isNotEmpty()) ladder else linkedMapOf("Auto" to harvested.url)
+        val bestKey = QUALITY_PREFERENCE_DESC.firstOrNull { qualities.containsKey(it) }
+            ?: qualities.keys.firstOrNull() ?: "Auto"
+        KLog.i(
+            TAG,
+            "Alloha master: " + if (ladder.isEmpty()) "auto-only" else "variants=${ladder.keys.joinToString("/")}"
+        )
+        hd.kinoshka.app.data.model.AnimeMediaStream(
+            // Keep the verified master URL as the fallback/cast target; the quality menu
+            // uses concrete variant URLs parsed from it.
+            url = harvested.url,
+            qualities = qualities,
+            headers = workingHeaders,
+            quality = bestKey,
+        ).also { allohaHarvestCache[normalizedUrl] = CacheEntry(it, System.currentTimeMillis()) }
+    }
+
+    /**
+     * Reads one HLS master. [first] is false only when the CDN explicitly rejected the URL
+     * (HTTP 4xx/5xx); a network timeout stays optimistic so a transient probe failure does
+     * not discard a stream the player could still open.
+     */
+    private fun probeAllohaMaster(
+        url: String,
+        headers: Map<String, String>,
+    ): Pair<Boolean, Map<String, String>> {
+        if (url.isBlank()) return false to emptyMap()
+        val request = Request.Builder().url(url).apply {
+            headers.forEach { (key, value) ->
+                if (value.isNotBlank() && !key.equals("User-Agent", ignoreCase = true)) {
+                    runCatching { header(key, value) }
+                }
+            }
+            if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                runCatching { header("User-Agent", USER_AGENT) }
+            }
+        }.build()
+        return httpClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(9, TimeUnit.SECONDS)
+            .build()
+            .newCall(request)
+            .execute()
+            .use { response ->
+                if (!response.isSuccessful) {
+                    KLog.w(TAG, "Alloha master probe HTTP ${response.code}")
+                    return@use false to emptyMap<String, String>()
+                }
+                val body = response.peekBody(96L * 1024L).string()
+                if (!body.trimStart().startsWith("#EXTM3U")) {
+                    // Direct MP4/WebM: playable, but there is no quality ladder.
+                    KLog.i(TAG, "Alloha master is not HLS; keeping Auto")
+                    return@use true to emptyMap<String, String>()
+                }
+                parseHlsVariantLadder(body, url).also { ladder ->
+                    KLog.i(TAG, "Alloha master probe HTTP=${response.code} variants=${ladder.keys}")
+                }.let { true to it }
+            }
+    }
+
+    /** `//host/...` and scheme-less iframe URLs come out of the rotated Alloha hosts. */
+    private fun normalizeAllohaIframeUrl(iframeUrl: String): String {
+        val trimmed = iframeUrl.trim()
+        return when {
+            trimmed.isEmpty() -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            else -> "https://$trimmed"
+        }
+    }
+
+    /** One Alloha player boot; never throws, null means "no candidate this time". */
+    private suspend fun harvestAllohaIframe(
+        iframeUrl: String,
+        timeoutMs: Long,
+    ): DdbbHarvestBridge.Harvested? =
+        try {
+            DdbbHarvestBridge.harvest(
+                embedUrl = iframeUrl,
+                pageReferer = ALLOHA_WRAPPER_ORIGIN,
+                timeoutMs = timeoutMs,
+                // Alloha replaces its body with "контент доступен только на нашем ресурсе" when
+                // it is the top-level document; only a real iframe lets its player boot.
+                framed = true,
+                wrapperBaseUrl = ALLOHA_WRAPPER_ORIGIN,
+            )
+        } catch (e: CancellationException) {
+            // A cancelled caller (screen closed / per-attempt timeout) must not be turned
+            // into a "harvest failed" result that starts another boot.
+            throw e
+        } catch (e: Exception) {
+            KLog.w(TAG, "Alloha harvest error: ${e.javaClass.simpleName}")
+            null
+        }
+
+    /** Pure master-playlist parser (unit-tested): one URL per concrete height, best bitrate wins. */
+    fun parseHlsVariantLadder(body: String, masterUrl: String): Map<String, String> {
+        SourceParseNative.parseHlsVariantLadder(body, masterUrl)?.let { return it }
+        val lines = body.lineSequence().map { it.trim() }.toList()
+        val best = LinkedHashMap<String, Pair<String, Long>>()
+        for (index in lines.indices) {
+            val line = lines[index]
+            if (!line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) continue
+            val height = Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE)
+                .find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
+            if (height < 144) continue
+            val bandwidth = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
+                .find(line)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+            val uri = lines.drop(index + 1)
+                .firstOrNull { it.isNotBlank() && !it.startsWith("#") } ?: continue
+            val absolute = if (uri.startsWith("http", ignoreCase = true)) uri
+            else runCatching { java.net.URI(masterUrl).resolve(uri).toString() }.getOrDefault(uri)
+            val quality = "${height}p"
+            val previous = best[quality]
+            if (previous == null || bandwidth >= previous.second) {
+                best[quality] = absolute to bandwidth
+            }
+        }
+        return best.entries
+            .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
+            .associateTo(LinkedHashMap()) { it.key to it.value.first }
+    }
+
+    private val allohaHarvestCache =
+        java.util.concurrent.ConcurrentHashMap<String, CacheEntry<hd.kinoshka.app.data.model.AnimeMediaStream>>()
+    private const val ALLOHA_HARVEST_TTL_MS = 4 * 60_000L
+    private const val ALLOHA_HARVEST_TIMEOUT_MS = 25_000L
+    private const val ALLOHA_RETRY_TIMEOUT_MS = 30_000L
+    private const val ALLOHA_WRAPPER_ORIGIN = "https://alloha.tv/"
+
+    /** Playback headers for an already-harvested Alloha iframe (referer is required by userplay). */
+    fun allohaHeadersFor(iframeUrl: String): Map<String, String> =
+        (allohaHarvestCache[normalizeAllohaIframeUrl(iframeUrl)] ?: allohaHarvestCache[iframeUrl])
+            ?.takeIf { System.currentTimeMillis() - it.timestamp < ALLOHA_HARVEST_TTL_MS }
+            ?.data?.headers
+            .orEmpty()
+
+    /**
+     * Drops every harvested Alloha URL. A failed load means the signed `userplay` token is
+     * dead (expired/IP/edge rejection); replaying it through the cache guarantees another
+     * 403, so the next resolve must run a fresh WebView harvest instead.
+     */
+    fun evictAllohaHarvestCache() {
+        allohaHarvestCache.clear()
     }
 
     /** Registers and builds the stream for an already-parsed set of sources (no probing). */
@@ -589,6 +903,7 @@ object DdbbStreamResolver {
      * ladders and per-url playback headers. Public for unit tests.
      */
     fun mergeSourceParses(parses: List<SourceParse>): SourceParse {
+        SourceParseNative.merge(parses)?.let { return it }
         if (parses.size <= 1) return parses.firstOrNull() ?: SourceParse("none", "", emptyMap(), emptyMap())
         val winner = parses.first()
         val tracks = LinkedHashMap<Triple<String, Int, Int>, hd.kinoshka.app.data.model.DdbbEpisodeTrack>()
@@ -809,7 +1124,7 @@ object DdbbStreamResolver {
 
     /**
      * Per-source parses for the movie selection page: every ddbb embed (Turbo/Collaps/
-     * Alloha/Veoveo) plus the webmaster trio (VideoCDN/Collaps/Voidboost) plus user
+     * Alloha) plus the webmaster trio (VideoCDN/Collaps/Voidboost) plus user
      * custom embed sources resolved CONCURRENTLY, returned unmerged and unprobed —
      * the picker groups dub/episode rows by [SourceParse.sourceName] itself.
      * Sources in [disabledIds] (PlaybackSources ids) are skipped outright.
@@ -820,58 +1135,97 @@ object DdbbStreamResolver {
         imdbId: String? = null,
         customSources: List<CustomSource> = emptyList(),
         isSeries: Boolean = false,
+        /** Called as each provider finishes, so the picker can show rows before slow ones time out. */
+        onParse: (suspend (SourceParse) -> Unit)? = null,
     ): List<SourceParse> = withContext(Dispatchers.IO) {
         if (kinopoiskId <= 0) return@withContext emptyList()
         val disabled = disabledIds.map { it.trim().lowercase() }.toSet()
         fun isDisabled(vararg names: String): Boolean =
             names.any { it.trim().lowercase() in disabled }
 
-        val players = fetchPlayers(kinopoiskId)
-        KLog.i(TAG, "picker parses: ddbb offered ${players.size} sources for kp=$kinopoiskId")
         coroutineScope {
             val jobs = mutableListOf<Deferred<SourceParse?>>()
-            for ((type, iframeUrl) in players) {
-                if (isDisabled(type, PlaybackSources.idToDdbbSourceName(type))) continue
-                jobs += async {
-                    val html = fetchHtml(iframeUrl)
-                    if (html == null) {
-                        KLog.w(TAG, "${type.lowercase()}: embed fetch failed (picker)")
-                        return@async null
+            fun track(job: Deferred<SourceParse?>) {
+                jobs += job
+                if (onParse != null) {
+                    launch {
+                        job.await()?.let { parse ->
+                            runCatching { onParse(parse) }
+                                .onFailure { KLog.w(TAG, "picker partial callback failed", it) }
+                        }
                     }
-                    parseDdbbSource(kinopoiskId, type, iframeUrl, html)
                 }
             }
+
+            // Independent providers start BEFORE the ddbb players lookup: on a blocked ddbb
+            // that lookup burns its full 8s timeout, and Alloha used to wait for it.
+            if (
+                DdbbHarvestBridge.harvester != null &&
+                !isDisabled("alloha", PlaybackSources.ALLOHA)
+            ) {
+                track(timedAux { AllohaApi.fetch(kinopoiskId) })
+            }
+            // VideoHUB exposes a flat episode×dub playlist; rows stay lazy (`videohub://`)
+            // and resolve one video endpoint when the user picks an episode/dub.
+            if (!isDisabled("videohub", PlaybackSources.VIDEOHUB)) {
+                track(timedAux { VideoHubApi.fetch(kinopoiskId, isSeries) })
+            }
             if (!isDisabled("videocdn", PlaybackSources.VIDEOCDN)) {
-                jobs += async {
+                track(timedAux {
                     runCatching { WebmasterStreamSources.resolveVideoCdn(kinopoiskId) }
                         .onFailure { KLog.w(TAG, "videocdn: picker resolve failed", it) }
                         .getOrNull()
-                }
+                })
             }
             if (!isDisabled("collaps", PlaybackSources.COLLAPS)) {
-                jobs += async {
+                track(timedAux {
                     runCatching { WebmasterStreamSources.resolveCollaps(kinopoiskId) }
                         .onFailure { KLog.w(TAG, "collaps: picker resolve failed", it) }
                         .getOrNull()
-                }
+                })
             }
             if (!isDisabled("voidboost", PlaybackSources.VOIDBOOST)) {
-                jobs += async {
+                track(timedAux {
                     runCatching { WebmasterStreamSources.resolveVoidboost(kinopoiskId) }
                         .onFailure { KLog.w(TAG, "voidboost: picker resolve failed", it) }
                         .getOrNull()
-                }
+                })
             }
             // Свои источники: тем же конкуррентным пулом, в порядке добавления.
             // STREMIO-сериалы скипаются внутри резолва (v1: только фильмы).
             for (custom in customSources) {
                 if (isDisabled(custom.id)) continue
-                jobs += async {
+                track(async {
                     runCatching { CustomSourceResolver.resolveOne(custom, kinopoiskId, imdbId, isSeries) }
                         .onFailure { KLog.w(TAG, "custom ${custom.id}: picker resolve failed", it) }
                         .getOrNull()
-                }
+                })
             }
+
+            val players = timedAux { fetchPlayers(kinopoiskId) }.awaitTimed()
+                ?: emptyList<Pair<String, String>>().also {
+                    KLog.w(TAG, "ddbb players timed out for kp=$kinopoiskId — continuing with independent sources")
+                }
+            KLog.i(TAG, "picker parses: ddbb offered ${players.size} sources for kp=$kinopoiskId")
+            for ((type, iframeUrl) in players) {
+                // Alloha is queried through its own API above: the ddbb embed disappears entirely
+                // when ddbb.lol is blocked, while api.alloha.tv keeps answering.
+                if (type.equals("alloha", ignoreCase = true)) continue
+                // Veoveo has no native extractor and is no longer offered (web player removed).
+                if (type.equals("veoveo", ignoreCase = true)) continue
+                if (isDisabled(type, PlaybackSources.idToDdbbSourceName(type))) continue
+                track(async {
+                    val html = withTimeoutOrNull(PROVIDER_PROBE_TIMEOUT_MS) {
+                        fetchHtml(iframeUrl)
+                    }
+                    if (html == null) {
+                        KLog.w(TAG, "${type.lowercase()}: embed fetch failed (picker)")
+                        return@async null
+                    }
+                    parseDdbbSource(kinopoiskId, type, iframeUrl, html)
+                })
+            }
+
             jobs.awaitAll().filterNotNull().sortedBy { sourceRank(it.sourceName) }
         }
     }
@@ -1020,6 +1374,7 @@ object DdbbStreamResolver {
      */
     // Public for unit tests (:app depends on :shared as a separate module, internal is invisible there).
     fun extractFromEmbed(html: String, embedUrl: String): Pair<Map<String, String>, Map<String, String>>? {
+        GenericEmbedNative.extract(html, embedUrl)?.let { return it }
         COLLAPS_HLS_REGEX.find(html)?.let { match ->
             val hls = match.groupValues[1].trim()
             if (hls.startsWith("http")) {
@@ -1052,7 +1407,8 @@ object DdbbStreamResolver {
     }
 
     // Public for unit tests (see extractFromEmbed above).
-    fun decodeTurboConfig(blob: String): String? = findTurboWindow(blob)
+    fun decodeTurboConfig(blob: String): String? =
+        DdbbTurboNative.windowProvider?.invoke(blob) ?: findTurboWindow(blob)
 
     /** True when a decoded window looks like a real player config (markers + plausible head). */
     private fun looksLikeTurboPayload(decoded: String?): Boolean =
@@ -1117,6 +1473,12 @@ object DdbbStreamResolver {
      * the next alignment, making the extraction resilient to single-byte corruption.
      */
     internal fun extractTurboQualities(blob: String): Map<String, String> {
+        // Native first (desktop): base64+regex разбор идёт в Rust. Пустой ответ
+        // проверяем Kotlin-путём — так баг нативного парсера не «съедает»
+        // источник молча; успешный разбор (частый путь) остаётся нативным.
+        DdbbTurboNative.qualitiesProvider?.invoke(blob)?.takeIf { it.isNotEmpty() }?.let { pairs ->
+            return linkedMapOf<String, String>().apply { putAll(pairs) }
+        }
         val decoded = findTurboWindow(blob) ?: return emptyMap()
         val qualities = linkedMapOf<String, String>()
         collectFileFieldQualities(decoded, qualities)
@@ -1179,6 +1541,7 @@ object DdbbStreamResolver {
     }
 
     private fun parseLadder(fileField: String): Map<String, String> {
+        SourceParseNative.parseLadder(fileField)?.let { return it }
         val out = linkedMapOf<String, String>()
         TURBO_FILE_REGEX.findAll(fileField).forEach { match ->
             val label = match.groupValues[1].trim()
@@ -1225,6 +1588,18 @@ object DdbbStreamResolver {
      * is what makes the full episode catalog visible.
      */
     internal fun extractTurboEntries(blob: String): List<TurboEntry> {
+        // Native first (desktop). Пустой/недоступный результат проверяем
+        // Kotlin-путём: успешный разбор идёт из Rust, а ошибка или регрессия
+        // нативной библиотеки не теряет источник.
+        DdbbTurboNative.entriesProvider?.invoke(blob)?.takeIf { it.isNotEmpty() }?.let { nativeEntries ->
+            return nativeEntries.map { entry ->
+                TurboEntry(
+                    rawTitle = entry.rawTitle,
+                    label = entry.label,
+                    ladder = linkedMapOf<String, String>().apply { putAll(entry.ladder) }
+                )
+            }
+        }
         val windows = findTurboWindows(blob)
         if (windows.isEmpty()) return emptyList()
 

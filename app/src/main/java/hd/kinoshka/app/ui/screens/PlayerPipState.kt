@@ -3,7 +3,7 @@ package hd.kinoshka.app.ui.screens
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.webkit.WebView
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import java.lang.ref.WeakReference
 
 object PlayerPipState {
@@ -16,12 +16,42 @@ object PlayerPipState {
     private var activeWebViewRef: WeakReference<WebView>? = null
     private var activeMpvViewRef: WeakReference<KinoMPVView>? = null
 
+    // Реальный aspect видео из активного WebView/MPV. Нужен MainActivity,
+    // чтобы PiP-окно подстраивалось под картинку, а не было всегда 16:9.
+    @Volatile
+    private var videoAspectRatio: Float? = null
+
     fun setActiveWebView(webView: WebView?) {
         activeWebViewRef = if (webView != null) WeakReference(webView) else null
+        if (webView == null) videoAspectRatio = null
     }
 
     fun setActiveMpvView(mpvView: KinoMPVView?) {
         activeMpvViewRef = if (mpvView != null) WeakReference(mpvView) else null
+    }
+
+    /** Вызывается из JS-моста WebView: v.videoWidth / v.videoHeight. */
+    fun setVideoAspectRatio(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        // Android PiP: 1:2.39..2.39:1; для 2.40:1 и ultrawide-вертикали
+        // поджимаем к допустимому краю вместо отката к 16:9.
+        videoAspectRatio = (width.toFloat() / height.toFloat()).coerceIn(1f / 2.39f, 2.39f)
+    }
+
+    fun clearVideoAspectRatio() {
+        videoAspectRatio = null
+    }
+
+    /**
+     * Текущий aspect видео. Для WebView его сообщает JS-мост, для нативного
+     * KinoMPVView — mpv; если данных ещё нет, null (MainActivity возьмёт 16:9).
+     */
+    fun currentVideoAspectRatio(): Float? {
+        videoAspectRatio?.let { return it }
+        val mpv = activeMpvViewRef?.get() ?: return null
+        return runCatching { mpv.getVideoOutAspect()?.toFloat() }
+            .getOrNull()
+            ?.takeIf { it in (1f / 2.39f)..2.39f }
     }
 
     /**

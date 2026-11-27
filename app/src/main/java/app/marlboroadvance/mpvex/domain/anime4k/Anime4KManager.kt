@@ -1,7 +1,7 @@
 package app.marlboroadvance.mpvex.domain.anime4k
 
 import android.content.Context
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 
 import java.io.File
 import java.io.FileOutputStream

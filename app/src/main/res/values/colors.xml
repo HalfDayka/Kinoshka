@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fallback Material-подобный primary для монохромной иконки сплэша. -->
+    <color name="splash_icon_tint">#A7C8FF</color>
+</resources>

@@ -233,6 +233,11 @@ object HdrezkaApi {
 
     /** Public for unit tests. */
     fun parseSearchHits(base: String, html: String): List<SearchHit> {
+        HdrezkaNative.searchHits(base, html)?.let { return it }
+        return kotlinParseSearchHits(base, html)
+    }
+
+    private fun kotlinParseSearchHits(base: String, html: String): List<SearchHit> {
         val flat = html.replace("\n", " ")
         val out = LinkedHashMap<String, SearchHit>()
         // Карточки выдачи: <div class="b-content__inline_item" data-url="...">…<div
@@ -279,6 +284,9 @@ object HdrezkaApi {
 
     private suspend fun loadTitle(base: String, url: String): TitlePage? {
         val html = fetchHtml(url, "$base/") ?: return null
+        // Один native-вызов разбирает всю карточку: повторять HTML-проходы
+        // четырьмя отдельными JNI-вызовами дороже, чем один JSON.
+        HdrezkaNative.titlePage(url, html)?.let { return it }
         val postId = parsePostId(html) ?: run {
             KLog.w(TAG, "no post id at $url")
             return null
@@ -292,6 +300,11 @@ object HdrezkaApi {
 
     /** Public for unit tests. */
     fun parseTranslators(html: String): List<Translator> {
+        HdrezkaNative.translators(html)?.let { return it }
+        return kotlinParseTranslators(html)
+    }
+
+    private fun kotlinParseTranslators(html: String): List<Translator> {
         val flat = html.replace("\n", " ")
         return Regex("""data-translator_id="(\d+)"[^>]*>([^<]{1,80})<""")
             .findAll(flat)
@@ -303,15 +316,22 @@ object HdrezkaApi {
 
     /** Public for unit tests. */
     fun parsePostId(html: String): String? =
+        HdrezkaNative.postId(html) ?: kotlinParsePostId(html)
+
+    private fun kotlinParsePostId(html: String): String? =
         Regex("""data-post_id="(\d+)"""").find(html)?.groupValues?.get(1)
             ?: Regex("""initCDN(?:Series|Movies)Events\((\d+)""").find(html)?.groupValues?.get(1)
 
     /** Public for unit tests. */
     fun parseDefaultTranslator(html: String): String? =
+        HdrezkaNative.defaultTranslator(html) ?: kotlinParseDefaultTranslator(html)
+
+    private fun kotlinParseDefaultTranslator(html: String): String? =
         Regex("""initCDN(?:Series|Movies)Events\(\d+,\s*(\d+)""").find(html)?.groupValues?.get(1)
 
     /** Public for unit tests. */
     fun parseSeasons(html: String): List<Int> {
+        HdrezkaNative.seasons(html)?.let { return it }
         val block = Regex("""simple-seasons-tabs[^>]*>(.*?)</ul>""", RegexOption.DOT_MATCHES_ALL)
             .find(html)?.groupValues?.get(1) ?: return emptyList()
         return Regex("""data-tab_id="(\d+)"""").findAll(block)
@@ -321,6 +341,11 @@ object HdrezkaApi {
 
     /** Public for unit tests. */
     fun parseEpisodes(html: String, season: Int): List<EpisodeRef> {
+        HdrezkaNative.episodes(html, season)?.let { return it }
+        return kotlinParseEpisodes(html, season)
+    }
+
+    private fun kotlinParseEpisodes(html: String, season: Int): List<EpisodeRef> {
         val block = Regex(
             """id="simple-episodes-list-$season"[^>]*>(.*?)</ul>""",
             RegexOption.DOT_MATCHES_ALL
@@ -451,6 +476,7 @@ object HdrezkaApi {
      * закодированный file-blob — через rezka-декодер. Public for unit tests.
      */
     fun ladderFromUrl(raw: String): Pair<String, Map<String, String>>? {
+        HdrezkaNative.ladderFromUrl(raw)?.let { return it }
         // "false" — штатный ответ ajax без потоков (гео-фильтр): тихо пропускаем.
         if (raw.isBlank() || raw.trim() == "false") return null
         // 1) Готовый список "[1080p]url, …" из ajax (декодировать нечего).
@@ -602,10 +628,16 @@ object HdrezkaApi {
     }
 
     /** Public for unit tests. */
-    fun isAnubisChallenge(html: String): Boolean = html.contains("anubis_challenge")
+    fun isAnubisChallenge(html: String): Boolean =
+        HdrezkaNative.isAnubisChallenge(html) ?: html.contains("anubis_challenge")
 
     /** Public for unit tests. */
-    fun parseAnubisChallenge(html: String): AnubisChallenge? = runCatching {
+    fun parseAnubisChallenge(html: String): AnubisChallenge? {
+        HdrezkaNative.anubisChallenge(html)?.let { return it }
+        return kotlinParseAnubisChallenge(html)
+    }
+
+    private fun kotlinParseAnubisChallenge(html: String): AnubisChallenge? = runCatching {
         val json = Regex("""<script id="anubis_challenge"[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
             .find(html)?.groupValues?.get(1) ?: return null
         val root = org.json.JSONObject(json)
@@ -673,6 +705,7 @@ object HdrezkaApi {
      * Public for unit tests.
      */
     fun solveAnubisNonce(randomData: String, difficulty: Int, maxAttempts: Int = 2_000_000): Pair<Long, String>? {
+        HdrezkaNative.solveAnubis(randomData, difficulty, maxAttempts)?.let { return it }
         val fullZeroBytes = difficulty / 2
         val needsHalfNibble = difficulty % 2 == 1
         val digest = MessageDigest.getInstance("SHA-256")
@@ -708,6 +741,8 @@ object HdrezkaApi {
         redir: String,
         elapsedMs: Long
     ): String {
+        HdrezkaNative.anubisPassUrl(base, basePrefix, id, hashHex, nonce, redir, elapsedMs)
+            ?.let { return it }
         fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
         return "${base.trimEnd('/')}$basePrefix/.within.website/x/cmd/anubis/api/pass-challenge" +
             "?id=${enc(id)}&response=${enc(hashHex)}&nonce=$nonce" +

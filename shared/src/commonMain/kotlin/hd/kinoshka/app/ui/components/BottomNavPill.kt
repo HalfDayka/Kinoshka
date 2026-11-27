@@ -15,8 +15,9 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +53,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import hd.kinoshka.app.ui.platform.rememberReduceMotion
 import kotlin.math.abs
@@ -276,6 +281,7 @@ private fun NavPillButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val isFocused by interactionSource.collectIsFocusedAsState()
     val haptic = LocalHapticFeedback.current
 
     // Первая ступень тактильности: лёгкий тик в момент нажатия.
@@ -315,13 +321,20 @@ private fun NavPillButton(
                 scaleY = pressScaleY
             }
             .clip(CircleShape)
-            .clickable(
+            .then(
+                if (isFocused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                else Modifier
+            )
+            .semantics { contentDescription = item.contentDescription }
+            .selectable(
+                selected = item.selected,
                 interactionSource = interactionSource,
                 indication = ripple(
                     bounded = true,
                     radius = 28.dp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
                 ),
+                role = Role.Tab,
                 onClick = {
                     // Вторая ступень: подтверждение только при реальной смене выбора.
                     if (!item.selected && hapticsEnabled) {

@@ -27,7 +27,7 @@ import app.marlboroadvance.mpvex.repository.wyzie.WyzieSearchRepository
 import app.marlboroadvance.mpvex.repository.wyzie.WyzieSubtitle
 import app.marlboroadvance.mpvex.utils.media.ChecksumUtils
 import app.marlboroadvance.mpvex.utils.media.MediaInfoParser
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
@@ -350,6 +350,10 @@ class PlayerViewModel(
     if (!enabled) {
       _pos.value = null
       _duration.value = null
+      // The seekbar must not keep the previous file's duration: a longer old
+      // episode made a tap on the new one map past its end.
+      _precisePosition.value = 0f
+      _preciseDuration.value = 0f
       return
     }
     propertyPollJob = viewModelScope.launch {
@@ -1150,33 +1154,92 @@ class PlayerViewModel(
 
   // ==================== Seeking ====================
 
+  /** Set when mpv has unloaded the file at EOF; a seek must reload it first. */
+  @Volatile
+  private var playbackEnded = false
+
+  /** True while a post-EOF seek is waiting for the drag to settle before reloading. */
+  @Volatile
+  private var endSeekRecovery = false
+
+  private var endSeekJob: Job? = null
+  private var pendingEndSeekPosition = 0
+
+  /**
+   * PlayerActivity installs this to reload the current stream at the requested position.
+   * mpv drops the file from the core at EOF, so `seek` on the dead core silently no-ops.
+   */
+  var onSeekAfterEnd: ((Int) -> Unit)? = null
+
+  fun notePlaybackEnded() {
+    playbackEnded = true
+  }
+
+  fun notePlaybackStarted() {
+    playbackEnded = false
+    endSeekRecovery = false
+    endSeekJob?.cancel()
+    endSeekJob = null
+  }
+
+  /**
+   * A seekbar drag emits dozens of seekTo calls. Reloading on the first one used the
+   * touch-down position (the end), so dragging back re-ended the episode. Keep only the
+   * last requested position and reload once the drag settles.
+   */
+  private fun queueSeekAfterEnd(position: Int) {
+    endSeekRecovery = true
+    pendingEndSeekPosition = position
+    endSeekJob?.cancel()
+    endSeekJob = viewModelScope.launch(Dispatchers.Main) {
+      delay(350)
+      if (!endSeekRecovery) return@launch
+      endSeekRecovery = false
+      playbackEnded = false
+      Log.i(TAG, "seek after EOF — reloading at $pendingEndSeekPosition")
+      onSeekAfterEnd?.invoke(pendingEndSeekPosition)
+    }
+  }
+
   fun seekBy(offset: Int) {
     coalesceSeek(offset)
   }
 
   fun seekTo(position: Int) {
+    if (playbackEnded || endSeekRecovery) {
+      queueSeekAfterEnd(position)
+      return
+    }
     viewModelScope.launch(Dispatchers.IO) {
-      val maxDuration = MPVLib.getPropertyInt("duration") ?: 0
-      var clampedPosition = position.coerceIn(0, maxDuration)
+      // `duration` is unavailable once mpv reached EOF; fall back to the last
+      // known values so a user seek can still recover instead of no-op'ing.
+      val liveDuration = MPVLib.getPropertyDouble("duration")
+        ?.takeIf { it.isFinite() && it > 1.0 }
+        ?: _duration.value?.toDouble()?.takeIf { it > 1.0 }
+        ?: _preciseDuration.value.toDouble().takeIf { it > 1.0 }
+      var clampedPosition = SeekPolicy.clampTarget(position.toDouble(), liveDuration ?: 0.0)
 
       // Clamp within AB loop if active
       val loopA = _abLoopA.value
       val loopB = _abLoopB.value
       if (loopA != null && loopB != null) {
-        val min = minOf(loopA.toInt(), loopB.toInt())
-        val max = maxOf(loopA.toInt(), loopB.toInt())
-        clampedPosition = clampedPosition.coerceIn(min, max)
+        val min = minOf(loopA.toDouble(), loopB.toDouble())
+        val max = maxOf(loopA.toDouble(), loopB.toDouble())
+        clampedPosition = SeekPolicy.clampTarget(
+          clampedPosition.coerceIn(min, max),
+          liveDuration ?: 0.0
+        )
       }
-
-      if (clampedPosition !in 0..maxDuration) return@launch
 
       // Cancel pending relative seek before absolute seek
       seekCoalesceJob?.cancel()
       pendingSeekOffset = 0
-      
+
       // Use precise seeking for videos shorter than 2 minutes (120 seconds) or if preference is enabled
-      val shouldUsePreciseSeeking = playerPreferences.usePreciseSeeking.get() || maxDuration < 120
+      val shouldUsePreciseSeeking =
+        playerPreferences.usePreciseSeeking.get() || (liveDuration ?: 0.0) < 120
       val seekMode = if (shouldUsePreciseSeeking) "absolute+exact" else "absolute+keyframes"
+      Log.d(TAG, "seekTo $position -> $clampedPosition (duration=$liveDuration)")
       noteUserSeek()
       MPVLib.command("seek", clampedPosition.toString(), seekMode)
     }
@@ -1190,21 +1253,36 @@ class PlayerViewModel(
         delay(SEEK_COALESCE_DELAY_MS)
         val toApply = pendingSeekOffset
         pendingSeekOffset = 0
-        
+
         if (toApply != 0) {
           noteUserSeek()
-          val duration = MPVLib.getPropertyInt("duration") ?: 0
-          val currentPos = MPVLib.getPropertyInt("time-pos") ?: 0
-          
-          if (duration > 0 && currentPos + toApply >= duration) {
-              // If seeking past the end, force seek to 100% absolute to ensure EOF is triggered
-              MPVLib.command("seek", "100", "absolute-percent+exact")
-          } else {
-              // Use precise seeking for videos shorter than 2 minutes (120 seconds) or if preference is enabled
-              val shouldUsePreciseSeeking = playerPreferences.usePreciseSeeking.get() || duration < 120
-              val seekMode = if (shouldUsePreciseSeeking) "relative+exact" else "relative+keyframes"
-              MPVLib.command("seek", toApply.toString(), seekMode)
+          val ended = playbackEnded || endSeekRecovery
+          val liveDuration = MPVLib.getPropertyDouble("duration")
+            ?.takeIf { it.isFinite() && it > 1.0 }
+            ?: _duration.value?.toDouble()?.takeIf { it > 1.0 }
+            ?: _preciseDuration.value.toDouble().takeIf { it > 1.0 }
+          // While a new file is opening, time-pos is unavailable. Falling back to
+          // the previous file's position there made +10 jump near the old end.
+          val currentPos = MPVLib.getPropertyDouble("time-pos")
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+            ?: if (ended) {
+              _precisePosition.value.toDouble().takeIf { it >= 0.0 } ?: 0.0
+            } else {
+              0.0
+            }
+          // Never land exactly on the end: mpv's EOF makes time-pos/duration
+          // unavailable and the next seek is silently dropped (stuck at end).
+          val target = SeekPolicy.clampTarget(currentPos + toApply, liveDuration ?: 0.0)
+          if (ended) {
+            Log.i(TAG, "relative seek after EOF — queue reload at $target")
+            queueSeekAfterEnd(target.toInt())
+            return@launch
           }
+          val shouldUsePreciseSeeking =
+            playerPreferences.usePreciseSeeking.get() || (liveDuration ?: 0.0) < 120
+          val seekMode = if (shouldUsePreciseSeeking) "absolute+exact" else "absolute+keyframes"
+          Log.d(TAG, "relative seek $toApply from $currentPos -> $target (duration=$liveDuration)")
+          MPVLib.command("seek", target.toString(), seekMode)
         }
       }
   }
@@ -1218,7 +1296,9 @@ class PlayerViewModel(
   }
 
   fun rightSeek() {
-    if ((pos ?: 0) < (duration ?: 0)) {
+    val current = pos ?: 0
+    val live = (duration ?: 0).toDouble()
+    if (!SeekPolicy.isPastEnd(current, doubleTapToSeekDuration, live)) {
       _doubleTapSeekAmount.value += doubleTapToSeekDuration
     }
     _isSeekingForwards.value = true

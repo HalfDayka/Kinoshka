@@ -55,13 +55,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -166,8 +175,10 @@ import hd.kinoshka.app.data.model.FilmDetails
 import hd.kinoshka.app.data.model.FlatTranslation
 import hd.kinoshka.app.data.model.MovieSeriesPlaybackContext
 import hd.kinoshka.app.data.model.NativePlaybackMode
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class NativePlayerArgs(
     val streamUrl: String,
@@ -226,8 +237,45 @@ fun KinoApp() {
         val scope = rememberCoroutineScope()
         var isUpdateFlowRunning by remember { mutableStateOf(false) }
         var activeNativePlayerArgs by remember { mutableStateOf<NativePlayerArgs?>(null) }
+        // Full-screen MPVEX covers the feed, but the feed stays composed underneath.
+        // Pause/release its ExoPlayers while the native player is open.
+        LaunchedEffect(activeNativePlayerArgs) {
+            FullPlayerState.open = activeNativePlayerArgs != null
+        }
+        // Shared entry point for details and the feed: one mode-selection rule everywhere.
+        val openNativePlayer: (
+            String,
+            Map<String, String>,
+            Map<String, String>,
+            String,
+            Int,
+            String,
+            Int,
+            Int,
+            String,
+            List<AnimeEpisode>,
+            List<FlatTranslation>,
+            String?,
+            MovieSeriesPlaybackContext?
+        ) -> Unit = { streamUrl, headers, qualities, title, epNum, epTitle,
+            shikimoriId, kinopoiskId, srcType, episodes, translations, trId, seriesContext ->
+            val mode = when {
+                seriesContext != null -> NativePlaybackMode.MOVIE_SERIES
+                srcType == "PENDING" -> NativePlaybackMode.PENDING_MOVIE
+                episodes.isEmpty() && shikimoriId == 0 -> NativePlaybackMode.QUALITY_ONLY_MOVIE
+                else -> NativePlaybackMode.ANIME
+            }
+            activeNativePlayerArgs = NativePlayerArgs(
+                streamUrl, headers, qualities, title, epNum, epTitle,
+                shikimoriId, kinopoiskId, srcType, episodes, translations,
+                trId, seriesContext, mode
+            )
+        }
         var showUpdateSheet by remember { mutableStateOf(false) }
         var showUpdateFallback by remember { mutableStateOf(false) }
+        // Cast target-first: device chosen before the episode/voice/source picker.
+        var showCastTargetPicker by remember { mutableStateOf(false) }
+        var castReadyAction by remember { mutableStateOf<(() -> Unit)?>(null) }
         var releaseNotificationsVersion by remember { mutableIntStateOf(0) }
         // TV-профиль: диалоги входа в аккаунты (мобильные шиты ProfileScreen на ТВ не используются).
         var showTvShikimoriLogin by remember { mutableStateOf(false) }
@@ -365,68 +413,42 @@ fun KinoApp() {
 
         val runUpdateCheck: (Boolean, Boolean) -> Unit = { fromUserAction, installIfAvailable ->
             if (isUpdateFlowRunning) {
-                if (fromUserAction) {
-                    Toast.makeText(
-                        appContext,
-                        "Проверка обновления уже выполняется.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
+                // Тихий no-op: результат уже показывается строкой статуса на
+                // странице «О приложении», всплывающих уведомлений снизу нет.
             } else {
                 scope.launch {
                     isUpdateFlowRunning = true
                     try {
                         setUpdateStatus("Проверяю наличие новой версии...")
-                        if (fromUserAction) {
-                            Toast.makeText(
-                                appContext,
-                                "Проверяю наличие новой версии...",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
 
                         when (
                             val checkResult = updateManager.checkForUpdate(
                                 releasesUrl = releasesUrl,
                                 currentVersionName = BuildConfig.VERSION_NAME,
-                                includePrereleases = betaUpdatesEnabled
+                                includePrereleases = betaUpdatesEnabled,
+                                serverUpdatesUrl = BuildConfig.UPDATE_SERVER_URL,
+                                serverFallbackUrl = BuildConfig.UPDATE_SERVER_FALLBACK_URL,
                             )
                         ) {
                             is UpdateCheckResult.UpToDate -> {
                                 availableRelease = null
                                 setUpdateStatus("Установлена последняя версия")
-                                if (fromUserAction) {
-                                    Toast.makeText(
-                                        appContext,
-                                        "Установлена актуальная версия (${BuildConfig.VERSION_NAME}).",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
                             }
 
                             is UpdateCheckResult.NoApkAsset -> {
                                 setUpdateStatus("Доступна версия ${checkResult.latestTag}, но в релизе нет APK.")
                                 if (fromUserAction) {
-                                    Toast.makeText(
-                                        appContext,
-                                        "В релизе ${checkResult.latestTag} нет APK. Открываю Releases.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    // Только открываем страницу релизов; итог уже виден
+                                    // строкой статуса, без toast-уведомления снизу.
                                     openInBrowser(checkResult.htmlUrl)
-                                } else {
-                                    Toast.makeText(
-                                        appContext,
-                                        "Найдена новая версия ${checkResult.latestTag}, но без APK.",
-                                        Toast.LENGTH_LONG
-                                    ).show()
                                 }
                             }
 
                             is UpdateCheckResult.Error -> {
-                                setUpdateStatus("Не удалось проверить обновления через GitHub.")
-                                if (fromUserAction) {
-                                    showUpdateFallback = true
-                                }
+                                setUpdateStatus("Не удалось проверить обновления на сервере и в GitHub.")
+                                // Итог уже виден строкой статуса на странице «О приложении».
+                                // Нижний лист/уведомление по нажатию «Проверить обновления»
+                                // не открываем — пользователь остаётся на месте.
                             }
 
                             is UpdateCheckResult.UpdateAvailable -> {
@@ -434,13 +456,10 @@ fun KinoApp() {
                                 val channel = if (release.isPrerelease) " (бета)" else ""
                                 setUpdateStatus("Доступна новая версия ${release.tagName}$channel.")
                                 availableRelease = release
-                                // A manual check only opens the release card — the APK is
-                                // downloaded by the explicit «Скачать» button, never as a
-                                // side effect of checking. Auto-checks stay silent.
-                                when {
-                                    installIfAvailable -> performInstall(release)
-                                    fromUserAction -> showUpdateSheet = true
-                                }
+                                // Manual check only updates the inline status and the
+                                // «Скачать обновление» button. The release sheet opens
+                                // solely on an explicit download tap.
+                                if (installIfAvailable) performInstall(release)
                             }
                         }
                     } finally {
@@ -500,6 +519,16 @@ fun KinoApp() {
             }
         }
 
+        // Splash: минимум 650 мс, затем ждём домашние данные (не дольше 3.5 с), чтобы
+        // иконка увеличилась ровно на готовом экране, а не на пустом фоне.
+        LaunchedEffect(vm) {
+            delay(650L)
+            withTimeoutOrNull(3_500L) {
+                while (vm.uiState.loading || vm.uiState.overviewLoading) delay(50L)
+            }
+            hd.kinoshka.app.AppSplashState.markReady()
+        }
+
         // Тестовый фид рекомендаций (TikTok-стиль): изолированная ViewModel, удаляется одним коммитом
         val feedVm: FeedViewModel = viewModel(
             factory = FeedViewModelFactory(
@@ -546,8 +575,31 @@ fun KinoApp() {
             if (cloudSyncStatus.restoreCount > 0) vm.refreshAfterRestore()
         }
 
+        // Android TV — 10-foot UI: телефонные 12–16sp с трёх метров не читаются.
+        // Масштабируем плотность целиком (текст, иконки, отступы), чтобы весь
+        // интерфейс вырос согласованно; адаптивные брейкпоинты пересчитаются сами.
+        val baseDensity = LocalDensity.current
+        val tvDensity = remember(baseDensity, isTv) {
+            if (isTv) Density(baseDensity.density * 1.35f, baseDensity.fontScale) else baseDensity
+        }
+        CompositionLocalProvider(LocalDensity provides tvDensity) {
         KinoTheme(themeMode = vm.uiState.themeMode) {
-            Surface(modifier = Modifier.fillMaxSize()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusGroup()
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            (event.key == Key.Escape ||
+                                (event.isAltPressed && event.key == Key.DirectionLeft))
+                        ) {
+                            context.findActivity()?.onBackPressedDispatcher?.onBackPressed()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+            ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Without host-level defaults navigation-compose falls back to its built-in
                     // 700 ms fades for every direction a route doesn't spell out (e.g. home's
@@ -592,6 +644,7 @@ fun KinoApp() {
                                 onQueryChange = vm::onQueryChange,
                                 onInstantSearch = vm::onSearchQueryChanged,
                                 onSubmitSearch = vm::submitSearch,
+                                onSearchCommitted = vm::rememberCurrentSearchQuery,
                                 onRetry = vm::retryHome,
                                 onTabSelected = vm::onTabSelected,
                                 onContentTypeSelected = vm::onContentTypeSelected,
@@ -771,6 +824,7 @@ fun KinoApp() {
                                         onReact = feedVm::react,
                                         onItemShown = feedVm::onItemShown,
                                         onOpenDetails = { id -> navController.navigate(detailsRoute(id)) },
+                                        onPreparePlayback = feedVm::prepareFullFeedPlayback,
                                         onToggleSound = feedVm::toggleSound,
                                         onSelectGenre = feedVm::selectFeedGenre,
                                         onSurprise = feedVm::surpriseMe,
@@ -868,10 +922,14 @@ fun KinoApp() {
                                         onLogoutAnixart = vm::logoutAnixart,
                                         anixartImportProgress = vm.uiState.anixartImportProgress,
                                         onOpenSettings = { navController.navigate("settings") },
-                                    onOpenSettingsEntry = { entry -> navController.navigate(entry.route) },
+                                        onOpenSettingsEntry = { entry -> navController.navigate(entry.route) },
                                         onOpenDownloads = { if (!isTv) navController.navigate("downloads") },
-                                        isAmoled = vm.uiState.themeMode == AppThemeMode.AMOLED,
-                                        showDownloads = !isTv
+                                        showDownloads = !isTv,
+                                        onOpenTitle = { id -> navController.navigate(detailsRoute(id)) },
+                                        onOpenAbout = { navController.navigate("about") },
+                                        onRefreshLibrary = vm::refreshLibrary,
+                                        isRefreshing = vm.uiState.libraryRefreshing,
+                                        appVersion = BuildConfig.VERSION_NAME
                                     )
                                 },
                                 onLibrarySortSelected = vm::setLibrarySortType,
@@ -1216,6 +1274,7 @@ fun KinoApp() {
                                 onReact = feedVm::react,
                                 onItemShown = feedVm::onItemShown,
                                 onOpenDetails = { id -> navController.navigate(detailsRoute(id)) },
+                                onPreparePlayback = feedVm::prepareFullFeedPlayback,
                                 onToggleSound = feedVm::toggleSound,
                                 onSelectGenre = feedVm::selectFeedGenre,
                                 onSurprise = feedVm::surpriseMe,
@@ -1296,6 +1355,7 @@ fun KinoApp() {
                                 onWatch = vm::onWatch,
                                 onSaveUserProfile = vm::saveUserProfile,
                                 onOpenUrl = { rawUrl -> navController.navigate("web?url=${Uri.encode(rawUrl)}") },
+                                onOpenExternalUrl = openInBrowser,
                                 onOpenFilm = { targetId -> navController.navigate(detailsRoute(targetId)) },
                                 onBack = {
                                     // Детали из контекста Обзора: возвращаемся сразу на home,
@@ -1307,26 +1367,12 @@ fun KinoApp() {
                                         navController.popBackStack()
                                     }
                                 },
-                                onOpenGenre = { genreName, isAnime ->
-                                    vm.searchGenre(genreName, isAnime)
+                                onOpenGenre = { genreName, isAnime, genreId ->
+                                    vm.searchGenre(genreName, isAnime, shikimoriGenreId = genreId)
                                     vm.consumeDetailsFromOverview()
                                     navController.popBackStack("home", false)
                                 },
-                                 onOpenNativePlayer = { streamUrl, headers, qualities, title, epNum, epTitle, shikimoriId, kinopoiskId, srcType, episodes, translations, trId, seriesContext ->
-                                     val mode = when {
-                                         seriesContext != null -> NativePlaybackMode.MOVIE_SERIES
-                                         // Movies/series launched unresolved from the details page: the
-                                         // player opens at once and resolves its stream in the background.
-                                         srcType == "PENDING" -> NativePlaybackMode.PENDING_MOVIE
-                                         // Voiceover-only launches (kodik/ddbb movies and ddbb series
-                                         // fallbacks): translations carry direct or lazily-resolved
-                                         // links, handled by setQualityOnlyMovieExtras. Episodes stay
-                                         // the ANIME/MOVIE_SERIES discriminator, not translations.
-                                         episodes.isEmpty() && shikimoriId == 0 -> NativePlaybackMode.QUALITY_ONLY_MOVIE
-                                         else -> NativePlaybackMode.ANIME
-                                     }
-                                     activeNativePlayerArgs = NativePlayerArgs(streamUrl, headers, qualities, title, epNum, epTitle, shikimoriId, kinopoiskId, srcType, episodes, translations, trId, seriesContext, mode)
-                                 },
+                                onOpenNativePlayer = openNativePlayer,
                                 // Плеер всегда mpvEx (выбора в настройках больше нет).
                                 playerMode = PlayerMode.MPVEX,
                                 releaseNotificationsEnabled = detailsNotificationsEnabled,
@@ -1372,12 +1418,14 @@ fun KinoApp() {
                                 sourceIcon = { id, size ->
                                     AppSourceIcon(id, Modifier.size(size))
                                 },
-                                animeSelectionScreen = { shikimoriId, kinopoiskId, animeTitle, imdbId, onDismissRequest, onStreamSelected ->
+                                animeSelectionScreen = { shikimoriId, kinopoiskId, animeTitle, imdbId, isMovie, expectedEpisodes, onDismissRequest, onStreamSelected ->
                                     AnimePlaybackSelectionScreen(
                                         shikimoriId = shikimoriId,
                                         kinopoiskId = kinopoiskId,
                                         animeTitle = animeTitle,
                                         imdbId = imdbId,
+                                        isMovie = isMovie,
+                                        expectedEpisodes = expectedEpisodes,
                                         onDismissRequest = onDismissRequest,
                                         onStreamSelected = onStreamSelected
                                     )
@@ -1395,16 +1443,14 @@ fun KinoApp() {
                                 onCastMovieSelected = { result, displayTitle, kinopoiskId ->
                                     castMovieFromPicker(detailsContext, result, displayTitle, kinopoiskId)
                                 },
-                                castButton = { item, isAnime, onOpenCastPicker ->
-                                    TitleCastButton(
-                                        shikimoriId = if (isAnime && item.kinopoiskId > hd.kinoshka.app.data.model.ANIME_ID_OFFSET) {
-                                            item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
-                                        } else 0,
-                                        kinopoiskId = item.kinopoiskId,
-                                        title = item.nameRu ?: item.nameOriginal ?: item.nameEn ?: "",
-                                        isAnime = isAnime,
-                                        onOpenCastPicker = onOpenCastPicker
-                                    )
+                                onRequestCast = { onTargetReady ->
+                                    if (hd.kinoshka.app.data.cast.CastPlayback.isCasting) {
+                                        hd.kinoshka.app.data.cast.PcCastRouter.clear()
+                                        onTargetReady()
+                                    } else {
+                                        castReadyAction = onTargetReady
+                                        showCastTargetPicker = true
+                                    }
                                 },
                                 hentaiDownloadButton = if (isTv) null else { title, kinopoiskId, provider, label, episodeNumber, episodeUrl, headers ->
                                     HentaiDownloadButton(title, kinopoiskId, provider, label, episodeNumber, episodeUrl, headers)
@@ -1477,8 +1523,12 @@ fun KinoApp() {
                                     onOpenSettings = { navController.navigate("settings") },
                                     onOpenSettingsEntry = { entry -> navController.navigate(entry.route) },
                                     onOpenDownloads = { if (!isTv) navController.navigate("downloads") },
-                                    isAmoled = vm.uiState.themeMode == AppThemeMode.AMOLED,
-                                    showDownloads = !isTv
+                                    showDownloads = !isTv,
+                                    onOpenTitle = { id -> navController.navigate(detailsRoute(id)) },
+                                    onOpenAbout = { navController.navigate("about") },
+                                    onRefreshLibrary = vm::refreshLibrary,
+                                    isRefreshing = vm.uiState.libraryRefreshing,
+                                    appVersion = BuildConfig.VERSION_NAME
                                 )
                             }
                         }
@@ -1516,6 +1566,9 @@ fun KinoApp() {
                                 LaunchedEffect(Unit) {
                                     proxySummary = proxySummaryText(loadProxyStore(settingsContext))
                                 }
+                                var rustPlayerCore by remember {
+                                    mutableStateOf(readRustPlayerCore(settingsContext))
+                                }
                                 SettingsScreen(
                                     onBack = { navController.popBackStack() },
                                     selectedThemeMode = vm.uiState.themeMode,
@@ -1525,6 +1578,11 @@ fun KinoApp() {
                                     selectedShowFpsCounter = vm.uiState.showFpsCounter,
                                     fastEpisodeLaunch = vm.uiState.fastEpisodeLaunch,
                                     onFastEpisodeLaunchChanged = vm::setFastEpisodeLaunch,
+                                    rustPlayerCore = rustPlayerCore,
+                                    onRustPlayerCoreChanged = { value ->
+                                        rustPlayerCore = value
+                                        writeRustPlayerCore(settingsContext, value)
+                                    },
                                     autoPlayNextEpisode = vm.uiState.autoPlayNextEpisode,
                                     onAutoPlayNextEpisodeChanged = vm::setAutoPlayNextEpisode,
                                     autoResumePlayback = vm.uiState.autoResumePlayback,
@@ -1840,7 +1898,6 @@ fun KinoApp() {
                                             }
                                         }
                                     },
-                                    isAmoled = vm.uiState.themeMode == AppThemeMode.AMOLED,
                                     libraryGlyph = { sel ->
                                         NavGlyph(
                                             filled = hd.kinoshka.app.R.drawable.ic_nav_library_filled,
@@ -2259,18 +2316,19 @@ fun KinoApp() {
                                             Image(
                                                 bitmap = iconBitmap,
                                                 contentDescription = "Иконка приложения",
-                                                modifier = Modifier.size(90.dp).clip(CircleShape)
+                                                modifier = Modifier.size(84.dp).clip(CircleShape)
                                             )
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Rounded.SmartDisplay,
                                                 contentDescription = "Иконка приложения",
                                                 tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(90.dp)
+                                                modifier = Modifier.size(84.dp)
                                             )
                                         }
                                     },
                                     appVersion = BuildConfig.VERSION_NAME,
+                                    appVersionCode = BuildConfig.VERSION_CODE,
                                     appPackage = BuildConfig.APPLICATION_ID,
                                     onReportProblem = {
                                         context.findActivity()?.let { AppDiagnostics.shareReport(it) }
@@ -2376,7 +2434,92 @@ fun KinoApp() {
                         )
                     }
                 }
+                if (showCastTargetPicker) {
+                    // Единый каст-пикер в стиле приложения: сначала ПК с «Киношкой»,
+                    // затем Google Cast-маршруты. Системный диалог — только фолбэк.
+                    val openSystemCastChooser: () -> Unit = {
+                        showCastTargetPicker = false
+                        hd.kinoshka.app.data.cast.PcCastRouter.clear()
+                        val activity = context.findActivity() ?: context
+                        hd.kinoshka.app.data.cast.CastPlayback.init(
+                            context = appContext,
+                            owner = activity,
+                            onSessionStarted = {
+                                castReadyAction?.invoke()
+                                castReadyAction = null
+                            },
+                            onSessionEnded = {}
+                        )
+                        runCatching {
+                            androidx.mediarouter.app.MediaRouteChooserDialog(context).apply {
+                                routeSelector = hd.kinoshka.app.data.cast.CastDiscovery.selector
+                            }.show()
+                        }
+                    }
+                    hd.kinoshka.app.ui.components.CastTargetPickerDialog(
+                        onDismiss = {
+                            showCastTargetPicker = false
+                            castReadyAction = null
+                        },
+                        onPcSelected = { device ->
+                            hd.kinoshka.app.data.cast.PcCastRouter.target = device
+                            showCastTargetPicker = false
+                            castReadyAction?.invoke()
+                            castReadyAction = null
+                        },
+                        onCastRouteSelected = { route ->
+                            showCastTargetPicker = false
+                            hd.kinoshka.app.data.cast.PcCastRouter.clear()
+                            val activity = context.findActivity() ?: context
+                            // Слушатель сессии ставим ДО selectRoute: onSessionStarted
+                            // может прийти раньше, чем диалог успеет закрыться.
+                            hd.kinoshka.app.data.cast.CastPlayback.init(
+                                context = appContext,
+                                owner = activity,
+                                onSessionStarted = {
+                                    castReadyAction?.invoke()
+                                    castReadyAction = null
+                                },
+                                onSessionEnded = {}
+                            )
+                            runCatching {
+                                androidx.mediarouter.media.MediaRouter
+                                    .getInstance(context.applicationContext)
+                                    .selectRoute(route)
+                            }.onFailure { openSystemCastChooser() }
+                        },
+                        onSystemChooser = openSystemCastChooser,
+                    )
+                }
+                // Горизонтальный плеер живёт на верхнем уровне, а не внутри секции
+                // ленты: смена orientation пересоздаёт окно/HomeScreen, и плеер
+                // должен остаться на экране, а не свернуться обратно в ленту.
+                if (hd.kinoshka.app.ui.components.FeedTheaterState.open) {
+                    hd.kinoshka.app.ui.screens.FeedTheater(
+                        items = feedVm.uiState.items,
+                        streams = feedVm.uiState.inlineStreams,
+                        startItemId = hd.kinoshka.app.ui.components.FeedTheaterState.startId,
+                        soundOn = feedVm.uiState.soundOn,
+                        enrichingIds = feedVm.uiState.inlineEnriching,
+                        onClose = {
+                            hd.kinoshka.app.ui.components.FeedTheaterState.open = false
+                        },
+                        onToggleSound = feedVm::toggleSound,
+                        onOpenDetails = { id ->
+                            hd.kinoshka.app.ui.components.FeedTheaterState.open = false
+                            navController.navigate(detailsRoute(id))
+                        },
+                        onLoadMore = feedVm::loadMore,
+                        onItemShown = { index ->
+                            val items = feedVm.uiState.items
+                            feedVm.onItemShown(items, index.coerceIn(0, items.lastIndex.coerceAtLeast(0)))
+                        },
+                        onEnsureStream = feedVm::ensureInlineStream,
+                        onResolveEpisode = feedVm::resolveFeedEpisode
+                    )
+                }
             }
+        }
         }
     }
 }
@@ -2396,6 +2539,33 @@ private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
 // Прокси списком (страницы в стиле Telegram). Старый одиночный
 // `stream_proxy_url` мигрирует в список при первом чтении.
 // ------------------------------------------------------------------
+
+private const val PLAYER_CORE_PREFS_NAME = "kino_player"
+private const val PLAYER_CORE_KEY = "player_core"
+
+/**
+ * Reads the explicit player-core preference. Without a stored value the
+ * effective default is Rust in debug builds and the AAR in release, matching
+ * [hd.kinoshka.app.player.KinoMpvLib.selectBackend].
+ */
+private fun readRustPlayerCore(context: Context): Boolean {
+    val stored = context.getSharedPreferences(PLAYER_CORE_PREFS_NAME, Context.MODE_PRIVATE)
+        .getString(PLAYER_CORE_KEY, null)
+        ?.trim()
+        ?.lowercase()
+    return when (stored) {
+        "rust" -> true
+        "legacy" -> false
+        else -> true
+    }
+}
+
+private fun writeRustPlayerCore(context: Context, rust: Boolean) {
+    context.getSharedPreferences(PLAYER_CORE_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(PLAYER_CORE_KEY, if (rust) "rust" else "legacy")
+        .apply()
+}
 
 private const val PROXY_PREFS_NAME = "kinoshka_app_settings"
 private const val KEY_PROXY_URL_LEGACY = "stream_proxy_url"
@@ -2486,6 +2656,18 @@ private fun castAnimeFromPicker(
 ) {
     // Без ABR-мастера: приёмник жуёт явный ранг лучше (см. пульт) — пиним лучший.
     val pinned = qualities.keys.maxByOrNull { hd.kinoshka.app.data.model.qualityRank(it) }
+    hd.kinoshka.app.data.cast.PcCastRouter.target?.let { pc ->
+        hd.kinoshka.app.data.cast.PcCastClient.loadAsync(
+            device = pc, url = streamUrl, title = title, headers = headers
+        ) { ok ->
+            Toast.makeText(
+                context,
+                if (ok) "Трансляция на ПК" else "ПК не принял поток",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        return
+    }
     val relay = hd.kinoshka.app.data.cast.CastRelayServer.getInstance()
         .register(context, streamUrl, headers, qualities, pinned)
     if (relay == null) {
@@ -2525,6 +2707,21 @@ private fun castMovieFromPicker(
     val stream = result.stream
     val pinned = stream.qualities.keys.maxByOrNull { hd.kinoshka.app.data.model.qualityRank(it) }
         ?: qualitiesBestFallback(stream.qualities)
+    hd.kinoshka.app.data.cast.PcCastRouter.target?.let { pc ->
+        hd.kinoshka.app.data.cast.PcCastClient.loadAsync(
+            device = pc,
+            url = stream.url,
+            title = displayTitle,
+            headers = stream.headers,
+        ) { ok ->
+            Toast.makeText(
+                context,
+                if (ok) "Трансляция на ПК" else "ПК не принял поток",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        return
+    }
     val relay = hd.kinoshka.app.data.cast.CastRelayServer.getInstance()
         .register(context, stream.url, stream.headers, stream.qualities, pinned)
     if (relay == null) {

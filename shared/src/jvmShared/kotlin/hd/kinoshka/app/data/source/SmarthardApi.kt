@@ -151,6 +151,7 @@ object SmarthardApi {
      * детерминированный между вызовами (translationId выживает между сессиями).
      */
     fun groupRecords(records: List<SmarthardRecord>): List<SmarthardGroup> {
+        SmarthardNative.groupRecords(records)?.let { return it }
         val groups = LinkedHashMap<String, SmarthardGroup>()
         for (record in records.sortedBy { it.id }) {
             if (record.url.isBlank()) continue
@@ -356,7 +357,12 @@ object SmarthardApi {
         }
     }.getOrNull()
 
-    private fun parseRecords(body: String): List<SmarthardRecord> = runCatching {
+    private fun parseRecords(body: String): List<SmarthardRecord> {
+        SmarthardNative.parseRecords(body)?.let { return it }
+        return kotlinParseRecords(body)
+    }
+
+    private fun kotlinParseRecords(body: String): List<SmarthardRecord> = runCatching {
         val array = org.json.JSONArray(body)
         buildList {
             for (i in 0 until array.length()) {

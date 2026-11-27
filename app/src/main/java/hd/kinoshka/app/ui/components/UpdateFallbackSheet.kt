@@ -18,9 +18,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
- * Shown when the GitHub update check could not reach the project (404, timeout, blocked).
- * The app still has no fallback manifest, so the honest next step is to point the user at
- * the two places where the release is mirrored: Telegram and the 4PDA topic.
+ * Shown when neither the project update server nor GitHub could be reached.
+ * The honest next step is to point the user at the release mirrors: Telegram and 4PDA.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,12 +40,12 @@ fun UpdateFallbackSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "GitHub недоступен",
+                text = "Обновления недоступны",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Не удалось проверить обновления через GitHub. " +
+                text = "Не удалось проверить обновления на сервере проекта и в GitHub. " +
                     "Актуальную версию можно посмотреть в Telegram-канале или теме 4PDA.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

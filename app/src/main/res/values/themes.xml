@@ -9,4 +9,12 @@
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:windowSplashScreenBackground">@android:color/black</item>
     </style>
+
+    <!-- Twitter-style cold start: monochrome Material icon on black; dart enlarges on exit. -->
+    <style name="Theme.Kino.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@android:color/black</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_monochrome</item>
+        <item name="windowSplashScreenAnimationDuration">250</item>
+        <item name="postSplashScreenTheme">@style/Theme.Kino</item>
+    </style>
 </resources>

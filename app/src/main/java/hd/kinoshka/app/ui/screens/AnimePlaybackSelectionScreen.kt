@@ -4,37 +4,52 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.*
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import hd.kinoshka.app.data.local.AnimeRatingPoint
 import hd.kinoshka.app.data.model.*
 import hd.kinoshka.app.data.download.DownloadBridges
 import hd.kinoshka.app.data.download.DownloadPhase
@@ -46,10 +61,18 @@ import hd.kinoshka.app.data.download.toAnimeMediaStream
 import hd.kinoshka.app.data.download.tryRequestNotificationPermission
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.CustomSource
+import hd.kinoshka.app.data.source.EpisodeRating
+import hd.kinoshka.app.data.source.EpisodeRatingsRepository
 import hd.kinoshka.app.data.source.SourceCategory
+import hd.kinoshka.app.ui.components.AdaptiveContentFrame
+import hd.kinoshka.app.ui.components.AnimeRatingHistoryChart
 import hd.kinoshka.app.ui.components.AppSourceIcon
+import hd.kinoshka.app.ui.components.EpisodeStatusBadge
 import hd.kinoshka.app.ui.components.KinoLoadingIndicator
+import hd.kinoshka.app.ui.components.ratingAtOrNear
+import hd.kinoshka.app.ui.tv.rememberTvLayout
 import app.marlboroadvance.mpvex.domain.playbackstate.repository.PlaybackStateRepository
+import app.marlboroadvance.mpvex.database.entities.PlaybackStateEntity
 import org.koin.compose.koinInject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -58,6 +81,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Locale
 
 
 private enum class FilterMode {
@@ -123,9 +149,6 @@ private fun PickerSortButton(
     }
 }
 
-private fun pickerQualityRank(label: String?): Int =
-    label?.removeSuffix("p")?.substringBefore(' ')?.toIntOrNull() ?: -1
-
 /** Load lifecycle of one media source on the progressive selection page. */
 internal sealed interface SourceLoadState {
     data object Loading : SourceLoadState
@@ -152,6 +175,42 @@ private const val WATCHED_FRACTION_THRESHOLD = 0.8f
 
 /** Минимальная доля просмотра серии, с которой она считается начатой. */
 private const val STARTED_FRACTION = 0.02f
+
+/** Допуск для поиска точки рейтинга рядом с датой серии (±2 недели). */
+private const val EPISODE_RATING_TOLERANCE_MS = 14L * 24 * 60 * 60 * 1000
+
+/** Потолок «закодированных» номеров сезонов: season * 100000 + episode. */
+private const val ENCODED_EPISODE_START = 100_000
+
+/**
+ * Оценка даты выхода серии по недельному шагу от даты старта показа.
+ * Для закодированных сезонов и сезонов >1 премьера сериала не даёт дату серии — null,
+ * чтобы не рисовать заведомо неверный рейтинг.
+ */
+private fun estimatedEpisodeAirDateMillis(airedOn: String?, episode: AnimeEpisode): Long? {
+    if (airedOn.isNullOrBlank()) return null
+    if (episode.number >= ENCODED_EPISODE_START || (episode.season ?: 1) > 1) return null
+    val start = runCatching { LocalDate.parse(airedOn.trim()) }.getOrNull() ?: return null
+    val weeks = (episode.number.coerceAtLeast(1) - 1).toLong()
+    return start.plusWeeks(weeks)
+        .atStartOfDay(ZoneId.systemDefault())
+        .toInstant()
+        .toEpochMilli()
+}
+
+/** Видимая рамка фокуса для скруглённых кликабельных карточек (ТВ/клавиатура). */
+@Composable
+private fun Modifier.pickerFocusBorder(
+    interaction: MutableInteractionSource,
+    shape: RoundedCornerShape
+): Modifier {
+    val focused by interaction.collectIsFocusedAsState()
+    return border(
+        width = 1.5.dp,
+        color = if (focused) MaterialTheme.colorScheme.primary else Color.Transparent,
+        shape = shape
+    )
+}
 
 /**
  * Семейства имён озвучек: одна команда под разными подписями в каталогах источников.
@@ -196,7 +255,9 @@ private data class DubGroup(
     /** Лучший (recency, count) ранг по памяти просмотра среди вариантов имени — «любимая». */
     val favoriteRank: Pair<Long, Int> = 0L to 0,
     /** Лучшее качество по всем источникам этой озвучки (бейдж, null — подсказок нет). */
-    val qualityBadge: String? = null
+    val qualityBadge: String? = null,
+    /** Сырой ранг лучшего качества (1080/720/…): сортировать по бейджу нельзя. */
+    val bestQualityRank: Int = 0
 )
 
 /** True if the episode carries a real (non-synthetic) title, e.g. from AniLiberty. */
@@ -238,6 +299,9 @@ fun AnimePlaybackSelectionScreen(
     kinopoiskId: Int = 0,
     // Raw IMDb id for Stremio custom sources (movies/series bridge); blank = derive via Kodik.
     imdbId: String? = null,
+    /** Movie entries must never inherit a TV season from a fuzzy title search. */
+    isMovie: Boolean = false,
+    expectedEpisodes: Int? = null,
     onDismissRequest: () -> Unit,
     onStreamSelected: (
         stream: AnimeMediaStream,
@@ -327,6 +391,11 @@ fun AnimePlaybackSelectionScreen(
     // Дубликаты по (source, translationId) прячутся за сетевой строкой — local-first резолв
     // всё равно играет локальный файл.
     val itemKey = animeItemKey(shikimoriId, kinopoiskId)
+    // Ключ библиотечного профиля: Shikimori-тайтлы живут под id + ANIME_ID_OFFSET,
+    // открытые из обычного поиска — под сырым Kinopoisk id.
+    val profileKey = remember(shikimoriId, kinopoiskId) {
+        if (shikimoriId > 0) shikimoriId + ANIME_ID_OFFSET else kinopoiskId
+    }
     // Per-title ключ памяти озвучек (тот же формат, что пишет плеер): любимая озвучка тайтла
     // ранжируется по его собственной истории, а не по глобальной памяти всех тайтлов.
     val dubMediaKey = when {
@@ -344,8 +413,22 @@ fun AnimePlaybackSelectionScreen(
             allTranslations.none { it.source == off.source && it.translationId == off.translationId }
         }
     }
-    val effectiveTranslations = remember(allTranslations, offlineTranslations, hiddenPickerSources) {
-        allTranslations.filter { it.source.name !in hiddenPickerSources } + offlineTranslations
+    val effectiveTranslations = remember(
+        allTranslations,
+        offlineTranslations,
+        hiddenPickerSources,
+        isMovie,
+        expectedEpisodes
+    ) {
+        val merged = allTranslations.filter { it.source.name !in hiddenPickerSources } + offlineTranslations
+        // A movie is one playable item. Source searches often fall back to a TV season on a
+        // colon-separated title ("Клинок, рассекающий демонов: ... Фильм"), so drop every
+        // multi-episode row instead of showing an 11-episode season under the film.
+        if (isMovie || expectedEpisodes == 1) {
+            merged.filter { it.episodes.size == 1 }
+        } else {
+            merged
+        }
     }
 
     // Скачивание из пикера: кнопка на серии качает одну; кнопка на озвучке —
@@ -574,18 +657,71 @@ fun AnimePlaybackSelectionScreen(
     // High-water-mark watched-episode count (per-anime), used to mark watched episodes in the
     // picker. Sourced from UserStateStore profiles (written by PlayerActivity on watched threshold).
     var watchedEpisodes by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(shikimoriId) {
-        watchedEpisodes = withContext(Dispatchers.IO) {
-            // Titles opened from regular search carry no shikimori mapping (shikimoriId == 0);
-            // their profiles live under the raw Kinopoisk id passed by the caller.
-            val profileKey = if (shikimoriId > 0) {
-                shikimoriId + hd.kinoshka.app.data.model.ANIME_ID_OFFSET
-            } else {
-                kinopoiskId
-            }
-            hd.kinoshka.app.data.local.UserStateStore(context)
-                .getProfile(profileKey)
-                ?.watchedEpisodes
+    // Известное общее число серий профиля: нужно редактору прогресса для верхней границы и
+    // чтобы счётчик не превращался в «N/0», когда тотал неизвестен.
+    var knownTotalEpisodes by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(profileKey) {
+        if (profileKey <= 0) return@LaunchedEffect
+        val profile = withContext(Dispatchers.IO) {
+            hd.kinoshka.app.data.local.UserStateStore(context).getProfile(profileKey)
+        }
+        watchedEpisodes = profile?.watchedEpisodes
+        knownTotalEpisodes = profile?.totalEpisodes?.takeIf { it > 0 }
+    }
+
+    // Community-рейтинг Shikimori и история его изменений — компактная карточка на шаге серий.
+    // Сначала отдаём кэш/историю с диска, затем фоново уточняем текущую оценку и дату старта.
+    var ratingHistory by remember(profileKey) { mutableStateOf<List<AnimeRatingPoint>>(emptyList()) }
+    var currentShikimoriScore by remember { mutableStateOf<Double?>(null) }
+    var animeAiredOn by remember { mutableStateOf<String?>(null) }
+    var animeShikimoriName by remember(shikimoriId) { mutableStateOf<String?>(null) }
+    var animeShikimoriRussian by remember(shikimoriId) { mutableStateOf<String?>(null) }
+    var tmdbRatings by remember(shikimoriId) { mutableStateOf<Map<Int, EpisodeRating>>(emptyMap()) }
+    LaunchedEffect(profileKey, shikimoriId) {
+        if (profileKey <= 0) return@LaunchedEffect
+        val store = hd.kinoshka.app.data.local.UserStateStore(context)
+        ratingHistory = withContext(Dispatchers.IO) { store.getAnimeRatingHistory(profileKey) }
+        if (shikimoriId <= 0) return@LaunchedEffect
+        val cachedScore = withContext(Dispatchers.IO) {
+            store.getShikimoriAnimeInfo(shikimoriId)?.score?.toDoubleOrNull()
+        }
+        currentShikimoriScore = cachedScore?.takeIf { it.isFinite() && it > 0.0 }
+        val details = withContext(Dispatchers.IO) {
+            runCatching {
+                hd.kinoshka.app.data.api.ApiClient.shikimoriApi(context.cacheDir).details(shikimoriId)
+            }.getOrNull()
+        }
+        if (details != null) {
+            currentShikimoriScore = details.score?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?: currentShikimoriScore
+            animeAiredOn = details.airedOn
+            animeShikimoriName = details.name
+            animeShikimoriRussian = details.russian
+        }
+    }
+    val animeYear = remember(animeAiredOn) { animeAiredOn?.trim()?.take(4)?.toIntOrNull() }
+
+    // Реальные оценки серий TMDB (через Wyzie): грузятся фоном после появления списка серий
+    // и не блокируют показ источников/серий. Ключ результата — номер серии источника.
+    LaunchedEffect(
+        shikimoriId,
+        animeTitle,
+        animeShikimoriName,
+        animeShikimoriRussian,
+        animeYear,
+        mergedEpisodes
+    ) {
+        if (mergedEpisodes.isEmpty()) {
+            tmdbRatings = emptyMap()
+            return@LaunchedEffect
+        }
+        val candidates = listOfNotNull(animeShikimoriRussian, animeShikimoriName, animeTitle)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        tmdbRatings = withContext(Dispatchers.IO) {
+            EpisodeRatingsRepository.fetchForAnime(candidates, animeYear, mergedEpisodes)
         }
     }
 
@@ -593,37 +729,53 @@ fun AnimePlaybackSelectionScreen(
     // на плитках серий и честную точку «Продолжить с…». Ключи плеера: ks_anime_{профиль}_e{серия},
     // прогресс не зависит от озвучки.
     val playbackStateRepository = koinInject<PlaybackStateRepository>()
+    // Порог «серия просмотрена» — тот же, что у плеера (по умолчанию 95%), иначе
+    // плитка показывала галочку уже на 80%, а профиль/«Прогресс» оставались прежними.
+    val browserPreferences = koinInject<app.marlboroadvance.mpvex.preferences.BrowserPreferences>()
+    val watchedFractionThreshold = (browserPreferences.watchedThreshold.get() / 100f).coerceIn(0.5f, 1f)
     var episodeProgress by remember { mutableStateOf<Map<Int, Float>>(emptyMap()) }
     LaunchedEffect(shikimoriId, kinopoiskId) {
         val progressKey = if (shikimoriId > 0) shikimoriId + ANIME_ID_OFFSET else kinopoiskId
         if (progressKey <= 0) return@LaunchedEffect
         episodeProgress = withContext(Dispatchers.IO) {
-            playbackStateRepository.getStatesByTitlePrefix("ks_anime_${progressKey}_e")
-                .mapNotNull { state ->
-                    val number = state.mediaTitle.substringAfterLast("_e").toIntOrNull()
-                        ?: return@mapNotNull null
-                    val fraction = when {
-                        state.hasBeenWatched -> 1f
-                        state.lastPosition <= 0 -> 0f
-                        state.timeRemaining <= 0 -> 1f
-                        else -> state.lastPosition.toFloat() / (state.lastPosition + state.timeRemaining)
-                    }
-                    if (fraction > 0f) number to fraction else null
-                }
-                .toMap()
+            loadEpisodeProgress(playbackStateRepository, progressKey)
         }
+    }
+
+    // Плеер — отдельная Activity: пока он открыт, этот экран остаётся в композиции,
+    // а LaunchedEffect(profileKey) второй раз не запускается. Без перечитывания на
+    // ON_RESUME прогресс оставался старым (0/6) после реально просмотренной серии,
+    // а галочка на только что просмотренной серии не появлялась до пересоздания экрана.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, profileKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && profileKey > 0) {
+                scope.launch {
+                    val profile = withContext(Dispatchers.IO) {
+                        hd.kinoshka.app.data.local.UserStateStore(context).getProfile(profileKey)
+                    }
+                    watchedEpisodes = profile?.watchedEpisodes
+                    profile?.totalEpisodes?.takeIf { it > 0 }?.let { knownTotalEpisodes = it }
+                    episodeProgress = withContext(Dispatchers.IO) {
+                        loadEpisodeProgress(playbackStateRepository, profileKey)
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Точка «Продолжить с…» — не просто последняя запущенная серия, а место, где пользователь
     // реально остановился: недосмотренная серия (прогресс ниже порога) продолжается сама,
     // после досмотренной (≥ порога или отметки профиля) предлагается следующая.
-    val resumeSuggestion = remember(lastPlayback, effectiveTranslations, watchedEpisodes, episodeProgress, playbackUsage, dubMediaKey) {
+    val resumeSuggestion = remember(lastPlayback, effectiveTranslations, watchedEpisodes, episodeProgress, playbackUsage, dubMediaKey, watchedFractionThreshold) {
         val watchedHigh = maxOf(
             watchedEpisodes ?: 0,
-            episodeProgress.filterValues { it >= WATCHED_FRACTION_THRESHOLD }.maxOfOrNull { it.key } ?: 0
+            episodeProgress.filterValues { it >= watchedFractionThreshold }.maxOfOrNull { it.key } ?: 0
         )
         val partialEpisode = episodeProgress
-            .filterValues { it >= STARTED_FRACTION && it < WATCHED_FRACTION_THRESHOLD }
+            .filterValues { it >= STARTED_FRACTION && it < watchedFractionThreshold }
             .maxOfOrNull { it.key }
         val launched = lastPlayback?.episodeNumber ?: 0
 
@@ -773,21 +925,151 @@ fun AnimePlaybackSelectionScreen(
         }
     }
 
+    // Редактор прогресса удалён из списка серий: прогресс двигается только просмотром
+    // (плеер) или точечной отметкой серии долгим нажатием.
+
+    fun markEpisodesWatched(throughEpisode: Int, allowDecrease: Boolean = false) {
+        if (profileKey <= 0) return
+        // Диалог прогресса уже ограничил значение известным тоталом; отметка конкретной
+        // серии не режется, иначе «отметить серию N» могла бы отметить меньше N.
+        val safeTarget = throughEpisode.coerceAtLeast(0)
+        val uiHighBefore = watchedEpisodes ?: 0
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                hd.kinoshka.app.data.local.UserStateStore(context).markAnimeEpisodesWatched(
+                    kinopoiskId = profileKey,
+                    throughEpisode = safeTarget,
+                    totalEpisodes = knownTotalEpisodes,
+                    title = animeTitle,
+                    allowDecrease = allowDecrease
+                )
+            }
+            val effective = if (allowDecrease) {
+                updated?.watchedEpisodes ?: safeTarget
+            } else {
+                maxOf(uiHighBefore, updated?.watchedEpisodes ?: safeTarget)
+            }
+            watchedEpisodes = effective
+            updated?.totalEpisodes?.takeIf { it > 0 }?.let { knownTotalEpisodes = it }
+
+            // Локально закрашиваем все серии до отметки включительно; при понижении прогресса
+            // снимаем только синтетические «полные» доли, не трогая реальные позиции плеера.
+            val knownNumbers = (
+                mergedEpisodes.map { it.number } +
+                    effectiveTranslations.flatMap { tr -> tr.episodes.map { it.number } } +
+                    episodeProgress.keys
+                ).distinct()
+            val nextProgress = episodeProgress.toMutableMap()
+            if (allowDecrease) {
+                nextProgress.keys
+                    .filter { it > effective && nextProgress[it] == 1f }
+                    .forEach { nextProgress.remove(it) }
+            }
+            knownNumbers.filter { it <= effective }.forEach { nextProgress[it] = 1f }
+            episodeProgress = nextProgress
+
+            val message = when {
+                allowDecrease && safeTarget <= 0 -> "Прогресс сброшен"
+                allowDecrease -> "Прогресс сохранён"
+                else -> "Отмечено просмотренным"
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * Отметить ровно одну серию. Прогресс-«водораздел» (watchedEpisodes) двигаем только
+     * когда серия идёт сразу за ним: иначе отметка 5-й серии прежде 1–4 выглядела бы
+     * как «просмотрено 5 серий». Сама отметка хранится per-episode в PlaybackState
+     * (hasBeenWatched) — её видит и пикер, и плеер; на диске она переживает перезапуск.
+     */
+    fun markSingleEpisodeWatched(ep: AnimeEpisode) {
+        if (profileKey <= 0) return
+        val uiHighBefore = watchedEpisodes ?: 0
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val store = hd.kinoshka.app.data.local.UserStateStore(context)
+                // The picker may open before its async profile read finishes. Reading the
+                // persisted high-water here prevents a tap on episode 1 from visually
+                // resetting a profile that already has 8–12 episodes watched.
+                val persisted = store.getProfile(profileKey)
+                val highBefore = maxOf(persisted?.watchedEpisodes ?: 0, uiHighBefore)
+
+                val key = "ks_anime_${profileKey}_e${ep.number}"
+                val existing = playbackStateRepository.getVideoDataByTitle(key)
+                val state = (existing ?: PlaybackStateEntity(
+                    mediaTitle = key,
+                    lastPosition = 0,
+                    playbackSpeed = 1.0,
+                    sid = 0,
+                    subDelay = 0,
+                    subSpeed = 1.0,
+                    aid = 0,
+                    audioDelay = 0,
+                    timeRemaining = 0
+                )).copy(hasBeenWatched = true)
+                playbackStateRepository.upsert(state)
+
+                val updated = if (ep.number == highBefore + 1) {
+                    store.markAnimeEpisodesWatched(
+                        kinopoiskId = profileKey,
+                        throughEpisode = ep.number,
+                        totalEpisodes = knownTotalEpisodes,
+                        title = animeTitle
+                    )
+                } else {
+                    null
+                }
+                Triple(highBefore, updated, persisted)
+            }
+
+            val (highBefore, updated, persisted) = result
+            val effectiveHigh = maxOf(highBefore, updated?.watchedEpisodes ?: 0)
+            val total = maxOf(
+                knownTotalEpisodes ?: 0,
+                updated?.totalEpisodes ?: 0,
+                persisted?.totalEpisodes ?: 0
+            )
+            if (total > 0) knownTotalEpisodes = total
+
+            // Keep the entire high-water range painted, not just the tapped episode.
+            // A stale local watchedEpisodes=null used to leave only episode 1 marked.
+            val nextProgress = episodeProgress.toMutableMap()
+            mergedEpisodes.map { it.number }
+                .filter { it <= effectiveHigh }
+                .forEach { nextProgress[it] = 1f }
+            nextProgress[ep.number] = 1f
+            episodeProgress = nextProgress
+            if (effectiveHigh > 0) watchedEpisodes = effectiveHigh
+            Toast.makeText(context, "Отмечено просмотренным", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val tvLayout = rememberTvLayout()
+
     Dialog(
         onDismissRequest = onDismissRequest,
         // Рисуем окно под системными барами — без этого по краям виден фон Details-экрана.
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        // На ТВ/ПК окно — боковая панель, а не модальный диалог: системное затемнение
+        // окна убираем, оставляем только собственный лёгкий scrim, чтобы детали были видны.
+        val dialogView = LocalView.current
+        LaunchedEffect(tvLayout) {
+            if (tvLayout) {
+                runCatching {
+                    (dialogView.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
+                }
+            }
+        }
         // BackHandler обязан жить ВНУТРИ Dialog: у диалога своё окно и свой
         // OnBackPressedDispatcher, и back-события (в т.ч. жест) приходят только ему —
         // хендлер снаружи не срабатывает, окно закрывалось через onDismissRequest.
         BackHandler {
             handleBack()
         }
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
-        ) {
+        // Общее содержимое шагов: на телефоне — полноэкранный мастер, на ТВ/ПК — панель справа.
+        val pickerContent: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1017,6 +1299,17 @@ fun AnimePlaybackSelectionScreen(
                                             showDubCount = selectedTranslation == null,
                                             watchedEpisodes = watchedEpisodes,
                                             episodeProgress = episodeProgress,
+                                            watchedThresholdFraction = watchedFractionThreshold,
+                                            onMarkWatched = if (profileKey > 0) {
+                                                { ep: AnimeEpisode -> markSingleEpisodeWatched(ep) }
+                                            } else null,
+                                            onMarkThrough = if (profileKey > 0) {
+                                                { ep: AnimeEpisode -> markEpisodesWatched(ep.number) }
+                                            } else null,
+                                            ratingHistory = ratingHistory,
+                                            currentScore = currentShikimoriScore,
+                                            airedOn = animeAiredOn,
+                                            tmdbRatings = tmdbRatings,
                                             resumeSuggestion = activeResumeSuggestion,
                                             onResumeSelected = { tr, ep -> resolveAndPlay(ep, tr, tr.source) },
                                             onEpisodeSelected = { ep ->
@@ -1033,17 +1326,27 @@ fun AnimePlaybackSelectionScreen(
                                                     resolveAndPlay(ep, tr, selectedSourceType ?: tr.source)
                                                 }
                                             },
-                                            // Кнопка «скачать» на серии видна, когда озвучка уже выбрана —
-                                            // иначе непонятно, какую озвучку качать.
-                                            onDownloadEpisode = selectedTranslation?.let { tr ->
-                                                { ep: AnimeEpisode -> askQuality { quality -> downloadSingleEpisode(ep, tr, quality) } }
+                                            // Кнопка «скачать» на серии видна всегда: без выбранной
+                                            // озвучки берём лучшую для этой серии (память просмотров/источник).
+                                            onDownloadEpisode = { ep: AnimeEpisode ->
+                                                val tr = selectedTranslation
+                                                    ?: bestTranslationForEpisode(ep.number)
+                                                if (tr != null) {
+                                                    askQuality { quality ->
+                                                        downloadSingleEpisode(ep, tr, quality)
+                                                    }
+                                                }
                                             },
                                             isEpisodeDownloaded = { num ->
-                                                selectedTranslation?.let { tr ->
+                                                val tr = selectedTranslation
+                                                if (tr != null) {
                                                     EpisodeDownloadManager.findLibraryEntry(
                                                         offlineKey(itemKey, tr.source.name, tr.translationId, num)
                                                     ) != null
-                                                } ?: false
+                                                } else {
+                                                    // Общий список: серия скачана в любой озвучке.
+                                                    library.any { it.itemKey == itemKey && it.episodeNumber == num }
+                                                }
                                             },
                                             episodeTaskFor = { num ->
                                                 selectedTranslation?.let { tr ->
@@ -1062,6 +1365,58 @@ fun AnimePlaybackSelectionScreen(
                 }
             }
         }
+        if (tvLayout) {
+            // ТВ/ПК: окно выбора — панель справа, детали остаются видны за затемнением.
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.26f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismissRequest
+                    )
+            ) {
+                val panelWidth = (maxWidth * 0.42f)
+                    .coerceAtLeast(380.dp)
+                    .coerceAtMost(760.dp)
+                    .coerceAtMost(maxWidth)
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(panelWidth)
+                        .fillMaxHeight()
+                        .padding(vertical = 14.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        ),
+                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 8.dp
+                ) {
+                    pickerContent()
+                }
+            }
+        } else {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                // На планшете не растягиваем мастер выбора на всю ширину:
+                // центрированная панель (~68% окна) вместо длинных полос по краям.
+                AdaptiveContentFrame(
+                    modifier = Modifier.fillMaxSize(),
+                    widthFraction = 0.68f,
+                    maxContentWidth = 1320.dp,
+                    wideFrom = 600.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    pickerContent()
+                }
+            }
+        }
         qualityAsk?.let { ask ->
             DownloadQualityDialog(
                 onDismiss = { qualityAsk = null },
@@ -1072,6 +1427,31 @@ fun AnimePlaybackSelectionScreen(
             )
         }
     }
+}
+
+/**
+ * Доли просмотра серий (0..1) из сохранённых состояний плеера. Ключи — `ks_anime_{профиль}_e{серия}`;
+ * используется и при первом открытии, и при возврате из плеера, иначе галочки на плитках и
+ * «Продолжить с…» показывали состояние до просмотра.
+ */
+private suspend fun loadEpisodeProgress(
+    repository: PlaybackStateRepository,
+    profileKey: Int
+): Map<Int, Float> {
+    if (profileKey <= 0) return emptyMap()
+    return repository.getStatesByTitlePrefix("ks_anime_${profileKey}_e")
+        .mapNotNull { state ->
+            val number = state.mediaTitle.substringAfterLast("_e").toIntOrNull()
+                ?: return@mapNotNull null
+            val fraction = when {
+                state.hasBeenWatched -> 1f
+                state.lastPosition <= 0 -> 0f
+                state.timeRemaining <= 0 -> 1f
+                else -> state.lastPosition.toFloat() / (state.lastPosition + state.timeRemaining)
+            }
+            if (fraction > 0f) number to fraction else null
+        }
+        .toMap()
 }
 
 /** Recency-then-frequency rank of a source in the global usage memory. */
@@ -1141,6 +1521,7 @@ private fun SelectTranslationStep(
         filteredList
             .groupBy { dubTitleKey(it.title) }
             .map { (key, variants) ->
+                val qualityHints = variants.flatMap { it.episodes }.mapNotNull { it.maxQuality }
                 DubGroup(
                     titleKey = key,
                     title = dubFamilyDisplay(key) ?: variants.first().title.trim(),
@@ -1148,8 +1529,9 @@ private fun SelectTranslationStep(
                     episodeCount = variants.maxOf { it.episodes.size },
                     // Лучшее качество по всем источникам озвучки — бейдж на строке озвучки.
                     qualityBadge = qualityBadgeLabel(
-                        variants.flatMap { it.episodes }.maxByOrNull { qualityRank(it.maxQuality) }?.maxQuality
+                        qualityHints.maxByOrNull { qualityRank(it) }
                     ),
+                    bestQualityRank = qualityHints.maxOfOrNull { qualityRank(it) } ?: 0,
                     // Любимость группы — по любому из написаний имени: какую запись
                     // пользователь реально смотрел, та и поднимает всю группу.
                     favoriteRank = variants.fold(0L to 0) { best, variant ->
@@ -1169,12 +1551,12 @@ private fun SelectTranslationStep(
         when (sortMode) {
             PickerSortMode.DEFAULT -> dubGroups
             PickerSortMode.QUALITY -> dubGroups.sortedWith(
-                compareByDescending<DubGroup> { pickerQualityRank(it.qualityBadge) }
+                compareByDescending<DubGroup> { it.bestQualityRank }
                     .thenByDescending { it.episodeCount }
             )
             PickerSortMode.EPISODES -> dubGroups.sortedWith(
                 compareByDescending<DubGroup> { it.episodeCount }
-                    .thenByDescending { pickerQualityRank(it.qualityBadge) }
+                    .thenByDescending { it.bestQualityRank }
             )
         }
     }
@@ -1211,41 +1593,64 @@ private fun SelectTranslationStep(
             }
         }
         item {
-            // Translation tabs (Voice / Subtitles)
+            // Озвучка / Субтитры: скруглённые кнопки без прямоугольного ripple внутри
+            // (SecondaryTabRow рисовал квадратную заливку на всю ширину таба).
             val filterOptions = listOf(FilterMode.VOICE, FilterMode.SUBTITLES)
-            SecondaryTabRow(
-                selectedTabIndex = filterOptions.indexOf(filterMode),
-                containerColor = Color.Transparent,
-                divider = {},
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 filterOptions.forEach { mode ->
                     val isSelected = filterMode == mode
-                    Tab(
-                        selected = isSelected,
-                        onClick = { filterMode = mode },
-                        text = {
-                            // Те же иконки, что и в ряду перевода ниже (Mic/ClosedCaption),
-                            // в одну строку с текстом — чтобы таб не терял компактную высоту.
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (mode == FilterMode.VOICE) Icons.Default.Mic else Icons.Default.ClosedCaption,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (mode == FilterMode.VOICE) "Озвучка" else "Субтитры",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            }
+                    val shape = RoundedCornerShape(12.dp)
+                    val interaction = remember(mode) { MutableInteractionSource() }
+                    Surface(
+                        shape = shape,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
                         },
-                        selectedContentColor = MaterialTheme.colorScheme.primary,
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        contentColor = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        border = if (isSelected) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                        } else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .pickerFocusBorder(interaction, shape)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = { filterMode = mode }
+                            )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (mode == FilterMode.VOICE) Icons.Default.Mic else Icons.Default.ClosedCaption,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (mode == FilterMode.VOICE) "Озвучка" else "Субтитры",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1303,13 +1708,21 @@ private fun SelectTranslationStep(
             ) { index ->
                 val dub = sortedDubGroups[index]
                 val isSub = !dub.voiceMode
+                val shape = RoundedCornerShape(16.dp)
+                val interaction = remember(dub.titleKey) { MutableInteractionSource() }
                 Surface(
-                    onClick = { onDubSelected(dub) },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = shape,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(shape)
+                        .pickerFocusBorder(interaction, shape)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            onClick = { onDubSelected(dub) }
+                        )
                 ) {
                     Row(
                         modifier = Modifier
@@ -1518,13 +1931,21 @@ private fun SelectSourceStep(
                 key = { index -> "${sortedVariants[index].source.name}:${sortedVariants[index].translationId}:$index" }
             ) { index ->
                 val tr = sortedVariants[index]
+                val shape = RoundedCornerShape(16.dp)
+                val interaction = remember(tr.source, tr.translationId, index) { MutableInteractionSource() }
                 Surface(
-                    onClick = { onSourceSelected(tr) },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = shape,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(shape)
+                        .pickerFocusBorder(interaction, shape)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            onClick = { onSourceSelected(tr) }
+                        )
                 ) {
                     Row(
                         modifier = Modifier
@@ -1703,13 +2124,21 @@ private fun ResumeWatchingCard(
     episodeNumber: Int,
     onClick: () -> Unit
 ) {
+    val shape = RoundedCornerShape(16.dp)
+    val interaction = remember { MutableInteractionSource() }
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = shape,
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(shape)
+            .pickerFocusBorder(interaction, shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier
@@ -1759,6 +2188,7 @@ private fun ResumeWatchingCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SelectEpisodeStep(
     episodes: List<AnimeEpisode>,
@@ -1770,6 +2200,19 @@ private fun SelectEpisodeStep(
     // Доля просмотра серии (0..1) из сохранённых состояний плеера — линия прогресса на плитке
     // и порог «считается просмотренной».
     episodeProgress: Map<Int, Float> = emptyMap(),
+    // Порог «просмотрено» из настроек плеера: одна граница для галочек и для профиля.
+    watchedThresholdFraction: Float = WATCHED_FRACTION_THRESHOLD,
+    // Отметка «просмотрено» (кнопка в строке и пункт долгого нажатия).
+    // onMarkWatched — только эта серия; onMarkThrough — эта и все предыдущие.
+    onMarkWatched: ((AnimeEpisode) -> Unit)? = null,
+    onMarkThrough: ((AnimeEpisode) -> Unit)? = null,
+    // История community-рейтинга и дата старта показа — компактная динамика и бейджи серий.
+    ratingHistory: List<AnimeRatingPoint> = emptyList(),
+    currentScore: Double? = null,
+    airedOn: String? = null,
+    // Реальные оценки серий TMDB (ключ — номер серии источника): приоритетнее локальной
+    // оценки по истории рейтинга Shikimori.
+    tmdbRatings: Map<Int, EpisodeRating> = emptyMap(),
     // «Продолжить с…»: последняя озвучка/серия; карточка показывается только на первом шаге.
     resumeSuggestion: Pair<FlatTranslation, AnimeEpisode>? = null,
     onResumeSelected: ((FlatTranslation, AnimeEpisode) -> Unit)? = null,
@@ -1784,6 +2227,8 @@ private fun SelectEpisodeStep(
     offlineNumbers: Set<Int> = emptySet()
 ) {
     var isSortAscending by remember { mutableStateOf(true) }
+    // Серия, для которой открыто меню долгого нажатия (скачать / отметить просмотренной).
+    var actionEpisode by remember { mutableStateOf<AnimeEpisode?>(null) }
 
     val sortedEpisodes = remember(episodes, isSortAscending) {
         if (isSortAscending) episodes.sortedBy { it.number } else episodes.sortedByDescending { it.number }
@@ -1805,21 +2250,15 @@ private fun SelectEpisodeStep(
             }
         }
         item {
-            // Actions row (Sort options)
+            // Только сортировка: строка «Прогресс: N/N» убрана, чтобы список серий не
+            // дублировал прогресс и не давал править его вручную.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Всего серий: ${episodes.size}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium
-                )
-
                 TextButton(
                     onClick = { isSortAscending = !isSortAscending },
                     contentPadding = PaddingValues(horizontal = 8.dp)
@@ -1838,6 +2277,7 @@ private fun SelectEpisodeStep(
             }
         }
 
+        // Плитка «Оценка по сериям» убрана: оценки показываются прямо на сериях.
         if (sortedEpisodes.isEmpty()) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -1853,13 +2293,39 @@ private fun SelectEpisodeStep(
             ) { index ->
                 val ep = sortedEpisodes[index]
                 val fraction = episodeProgress[ep.number]
+                val watchedHigh = watchedEpisodes ?: 0
+                // Закодированные сезоны (season * 100000 + episode) не должны закрашиваться
+                // обычным прогрессом, а прогресс, отмеченный в сезоне, — закрашивать их.
+                val isWatched = (
+                    watchedHigh > 0 && ep.number <= watchedHigh &&
+                        (ep.number < ENCODED_EPISODE_START || watchedHigh >= ENCODED_EPISODE_START)
+                    ) || (fraction != null && fraction >= watchedThresholdFraction)
+                val localRating = remember(ep.number, airedOn, ratingHistory) {
+                    estimatedEpisodeAirDateMillis(airedOn, ep)?.let { at ->
+                        ratingAtOrNear(ratingHistory, at, EPISODE_RATING_TOLERANCE_MS)
+                    }
+                }
+                // TMDB — реальная оценка серии; локальная оценка по истории — только фолбэк.
+                val ratingBadge = tmdbRatings[ep.number]?.score ?: localRating
+                val shape = RoundedCornerShape(16.dp)
+                val interaction = remember(ep.number) { MutableInteractionSource() }
+                val hasRowMenu = onMarkWatched != null || onMarkThrough != null || onDownloadEpisode != null
                 Surface(
-                    onClick = { onEpisodeSelected(ep) },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = shape,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(shape)
+                        .pickerFocusBorder(interaction, shape)
+                        .combinedClickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            onClick = { onEpisodeSelected(ep) },
+                            onLongClick = if (hasRowMenu) {
+                                { actionEpisode = ep }
+                            } else null
+                        )
                 ) {
                     Box(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -1868,27 +2334,10 @@ private fun SelectEpisodeStep(
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // ≥80% — серия считается просмотренной (линия не рисуется).
-                            val isWatched = (watchedEpisodes != null && ep.number <= watchedEpisodes && ep.number < 10000) ||
-                                (fraction != null && fraction >= WATCHED_FRACTION_THRESHOLD)
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isWatched) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isWatched) Icons.Filled.Check else Icons.Filled.PlayArrow,
-                                    contentDescription = if (isWatched) "Просмотрено" else null,
-                                    tint = if (isWatched) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(14.dp))
+                            // Иконка состояния как в beta.2: светлый круг с галочкой
+                            // для просмотренной серии, тёмный круг с Play — для нет.
+                            EpisodeStatusBadge(watched = isWatched, size = 40.dp)
+                            Spacer(Modifier.width(14.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
@@ -1927,6 +2376,34 @@ private fun SelectEpisodeStep(
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                    // Оценка серии: TMDB, иначе локальная около даты выхода.
+                                    // Нет ни того, ни другого — бейджа нет.
+                                    if (ratingBadge != null) {
+                                        Surface(
+                                            modifier = Modifier.padding(start = 8.dp),
+                                            shape = RoundedCornerShape(7.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Star,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text(
+                                                    text = String.format(Locale.US, "%.1f", ratingBadge),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
                                                     fontWeight = FontWeight.Bold
                                                 )
                                             }
@@ -2014,7 +2491,7 @@ private fun SelectEpisodeStep(
                             }
                         }
                         // Линия прогресса: сколько серии просмотрено и где остановился.
-                        if (fraction != null && fraction >= STARTED_FRACTION && fraction < WATCHED_FRACTION_THRESHOLD) {
+                        if (fraction != null && fraction >= STARTED_FRACTION && fraction < watchedThresholdFraction) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
@@ -2027,6 +2504,139 @@ private fun SelectEpisodeStep(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    actionEpisode?.let { ep ->
+        EpisodeActionsDialog(
+            episode = ep,
+            canDownload = onDownloadEpisode != null,
+            onDownload = onDownloadEpisode?.let { download ->
+                { download(ep); actionEpisode = null }
+            },
+            onMarkWatched = onMarkWatched?.let { mark ->
+                { mark(ep); actionEpisode = null }
+            },
+            onMarkThrough = onMarkThrough?.let { mark ->
+                { mark(ep); actionEpisode = null }
+            },
+            onDismiss = { actionEpisode = null }
+        )
+    }
+}
+
+/** Меню долгого нажатия на серии: скачивание и отметки просмотра. */
+@Composable
+private fun EpisodeActionsDialog(
+    episode: AnimeEpisode,
+    canDownload: Boolean,
+    onDownload: (() -> Unit)?,
+    onMarkWatched: (() -> Unit)?,
+    onMarkThrough: (() -> Unit)?,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(vertical = 14.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    Text(
+                        text = "Серия ${episode.number}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (hasRealTitle(episode)) {
+                        Text(
+                            text = episode.title.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                EpisodeActionRow(
+                    icon = Icons.Rounded.Download,
+                    title = "Скачать серию",
+                    enabled = canDownload,
+                    hint = if (canDownload) null else "Сначала выберите озвучку",
+                    onClick = onDownload
+                )
+                EpisodeActionRow(
+                    icon = Icons.Default.Check,
+                    title = "Отметить просмотренной",
+                    enabled = onMarkWatched != null,
+                    onClick = onMarkWatched
+                )
+                EpisodeActionRow(
+                    icon = Icons.Default.DoneAll,
+                    title = "Отметить эту и все предыдущие",
+                    enabled = onMarkThrough != null,
+                    onClick = onMarkThrough
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Отмена") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeActionRow(
+    icon: ImageVector,
+    title: String,
+    enabled: Boolean = true,
+    hint: String? = null,
+    onClick: (() -> Unit)?
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 1.dp)
+            .clip(shape)
+            .pickerFocusBorder(interaction, shape)
+            .clickable(
+                enabled = enabled && onClick != null,
+                interactionSource = interaction,
+                indication = null,
+                onClick = { onClick?.invoke() }
+            )
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Column {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (hint != null) {
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

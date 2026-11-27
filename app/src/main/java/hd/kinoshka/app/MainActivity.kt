@@ -12,18 +12,23 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.KeyEvent
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.splashscreen.SplashScreenViewProvider
 import hd.kinoshka.app.data.download.DownloadNotifications
 import hd.kinoshka.app.ui.DownloadsNav
 import hd.kinoshka.app.ui.KinoApp
 import hd.kinoshka.app.ui.screens.PlayerPipState
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -39,6 +44,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Install before super.onCreate: the system splash must own the first frame.
+        val splashScreen = installSplashScreen()
+        splashScreen.setKeepOnScreenCondition { !AppSplashState.isReady }
+        splashScreen.setOnExitAnimationListener(::animateSplashExit)
         super.onCreate(savedInstanceState)
         // Телефон/планшет остаются портретными (android:screenOrientation="portrait").
         // Горизонталь разрешаем только на Android TV — landscape включает
@@ -68,6 +77,153 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Cold-start handoff through a vector overlay.
+     *
+     * The androidx splash icon is a bitmap by the time it reaches the window; scaling it
+     * up makes the K blurry. We put a full-screen [SplashLogoOverlayView] above the decor,
+     * remove the system splash, and continue the animation there: the icon slides left so
+     * the K's opening is centered, pulses once, then zooms through the letter while the
+     * black backdrop dissolves. The vector is redrawn every frame, so the logo stays sharp.
+     */
+    private fun animateSplashExit(provider: SplashScreenViewProvider) {
+        // На повторном запуске/CLER_TASK система может отдать провайдер без
+        // валидного iconView; раньше это давало NPE в onSplashScreenExit.
+        runCatching { animateSplashExitInner(provider) }
+            .onFailure { runCatching { provider.remove() } }
+    }
+
+    private fun animateSplashExitInner(provider: SplashScreenViewProvider) {
+        val root = window.decorView as? ViewGroup
+        if (root == null) {
+            animateSplashExitLegacy(provider)
+            return
+        }
+        val icon = provider.iconView
+        val bounds = Rect()
+        (icon as? android.widget.ImageView)?.drawable?.copyBounds(bounds)
+        if (bounds.width() <= 0 || bounds.height() <= 0) {
+            bounds.set(0, 0, icon.width, icon.height)
+        }
+        val iconLocation = IntArray(2)
+        icon.getLocationOnScreen(iconLocation)
+
+        val overlay = SplashLogoOverlayView(this)
+        root.addView(
+            overlay,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        overlay.addOnLayoutChangeListener(object : android.view.View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                view: android.view.View,
+                left: Int,
+                top: Int,
+                right: Int,
+                bottom: Int,
+                oldLeft: Int,
+                oldTop: Int,
+                oldRight: Int,
+                oldBottom: Int
+            ) {
+                if (view.width <= 0 || view.height <= 0) return
+                overlay.removeOnLayoutChangeListener(this)
+                val overlayLocation = IntArray(2)
+                overlay.getLocationOnScreen(overlayLocation)
+                // The platform starting window draws the vector at 1.5x its intrinsic
+                // bounds (the icon view itself stays 504 px). Match that factor so the
+                // handoff is seamless; otherwise the logo visibly shrinks on frame one.
+                val systemScale = 1.5f
+                val sx = icon.scaleX * systemScale
+                val sy = icon.scaleY * systemScale
+                val centreX = iconLocation[0] + icon.pivotX +
+                    (bounds.centerX() - icon.pivotX) * icon.scaleX + icon.translationX
+                val centreY = iconLocation[1] + icon.pivotY +
+                    (bounds.centerY() - icon.pivotY) * icon.scaleY + icon.translationY
+                val halfWidth = bounds.width() * sx / 2f
+                val halfHeight = bounds.height() * sy / 2f
+                val startRect = RectF(
+                    centreX - halfWidth - overlayLocation[0],
+                    centreY - halfHeight - overlayLocation[1],
+                    centreX + halfWidth - overlayLocation[0],
+                    centreY + halfHeight - overlayLocation[1]
+                )
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.d("KinoSplash", "handoff start=$startRect")
+                }
+                // The overlay is already laid out and draws in this frame; removing the
+                // system splash now cannot expose a blank frame.
+                provider.remove()
+                overlay.start(startRect) {
+                    runCatching { root.removeView(overlay) }
+                }
+            }
+        })
+    }
+
+    /**
+     * Fallback for an unusual window hierarchy: the system icon fades out in place.
+     * Kept so a failed handoff still ends with the known animation instead of hanging.
+     */
+    private fun animateSplashExitLegacy(provider: SplashScreenViewProvider) {
+        val splashView = provider.view
+        val icon = provider.iconView
+        // Never paint an opaque plate behind the glyph: the K's gaps must show the
+        // already-composed home screen through them.
+        icon.background = null
+        startSplashFade(splashView, icon, provider)
+    }
+
+    private fun startSplashFade(
+        splashView: android.view.View,
+        icon: android.view.View,
+        provider: SplashScreenViewProvider
+    ) {
+        // No zoom and no pulse: the centered icon simply dissolves together with
+        // the splash backdrop, revealing the already-composed app underneath.
+        fadeSplashBackdrops(splashView, skip = icon, duration = 320L, startDelay = 50L)
+        icon.animate()
+            .alpha(0f)
+            .setStartDelay(50L)
+            .setDuration(320L)
+            .setInterpolator(android.view.animation.AccelerateInterpolator())
+            .withEndAction { provider.remove() }
+            .start()
+    }
+
+    /** Fades every opaque backdrop in the splash hierarchy except the icon itself. */
+    private fun fadeSplashBackdrops(
+        view: android.view.View,
+        skip: android.view.View,
+        duration: Long,
+        startDelay: Long
+    ) {
+        if (view !== skip) {
+            val background = view.background
+            if (background != null) {
+                val drawable = background.mutate()
+                val animator = android.animation.ValueAnimator.ofInt(255, 0).apply {
+                    this.duration = duration
+                    this.startDelay = startDelay
+                    addUpdateListener { drawable.alpha = it.animatedValue as Int }
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                            view.background = null
+                        }
+                    })
+                }
+                animator.start()
+            }
+        }
+        if (view is android.view.ViewGroup) {
+            for (index in 0 until view.childCount) {
+                fadeSplashBackdrops(view.getChildAt(index), skip, duration, startDelay)
+            }
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         return when (keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
@@ -84,6 +240,21 @@ class MainActivity : ComponentActivity() {
                 PlayerPipState.pause()
                 updatePipParams()
                 true
+            }
+            // Hardware keyboard back: Compose only sees key events while a focus target
+            // exists, so Escape/Alt+Left must be caught here as well (TV remotes send BACK,
+            // which the framework already routes).
+            KeyEvent.KEYCODE_ESCAPE -> {
+                if (event?.repeatCount == 0) onBackPressedDispatcher.onBackPressed()
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (event?.isAltPressed == true) {
+                    if (event.repeatCount == 0) onBackPressedDispatcher.onBackPressed()
+                    true
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
             }
             else -> super.onKeyDown(keyCode, event)
         }
@@ -141,15 +312,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildPipParams(): PictureInPictureParams {
-        val ratio = Rational(16, 9)
-        val decor = window?.decorView
-        val width = decor?.width ?: 0
-        val height = decor?.height ?: 0
-        val sourceRectHint = calculateCenterCropRect(width, height, ratio)
-
+        // PiP должен повторять aspect самого видео, а не всегда 16:9.
+        // WebView сообщает размеры через JS-мост, нативный MPV — через mpv;
+        // если данных ещё нет, остаётся безопасный 16:9.
+        val ratio = PlayerPipState.currentVideoAspectRatio()
+            ?.let { Rational((it * 10000f).roundToInt(), 10000) }
+            ?: Rational(16, 9)
         val builder = PictureInPictureParams.Builder().setAspectRatio(ratio)
-        sourceRectHint?.let {
-            builder.setSourceRectHint(it)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            builder.setSeamlessResizeEnabled(false)
         }
 
         val pendingFlags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -163,21 +334,6 @@ class MainActivity : ComponentActivity() {
         builder.setActions(arrayListOf(action))
 
         return builder.build()
-    }
-
-    private fun calculateCenterCropRect(width: Int, height: Int, targetRatio: Rational): Rect? {
-        if (width <= 0 || height <= 0) return null
-        val target = targetRatio.toFloat()
-        val current = width.toFloat() / height.toFloat()
-        return if (current > target) {
-            val targetWidth = (height * target).toInt()
-            val left = (width - targetWidth) / 2
-            Rect(left, 0, left + targetWidth, height)
-        } else {
-            val targetHeight = (width / target).toInt()
-            val top = (height - targetHeight) / 2
-            Rect(0, top, width, top + targetHeight)
-        }
     }
 
     companion object {

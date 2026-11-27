@@ -27,6 +27,8 @@ expect fun KinoshkaAsyncImage(
      *  для верхнего слоя двухслойного кроссфейда, под которым уже лежит
      *  закэшированное превью (см. ProfileEditorCoverBackdrop). */
     transparentWhileLoading: Boolean = false,
+    /** Вызывается, когда bitmap уже можно рисовать (для load-gated кроссфейдов). */
+    onLoaded: (() -> Unit)? = null,
     /** Успешная загрузка: платформенно-нейтральные размеры загруженной картинки
      *  (вместо Coil-state; размер может быть неизвестен — вызывающие код защищён). */
     onSuccess: ((width: Int, height: Int) -> Unit)? = null

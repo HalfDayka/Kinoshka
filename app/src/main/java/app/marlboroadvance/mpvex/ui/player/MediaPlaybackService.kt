@@ -26,7 +26,7 @@ import androidx.core.app.ServiceCompat
 import androidx.media.MediaBrowserServiceCompat
 import androidx.media.session.MediaButtonReceiver
 import hd.kinoshka.app.R
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import `is`.xyz.mpv.MPVNode
 import app.marlboroadvance.mpvex.preferences.PlayerPreferences
 import org.koin.core.component.KoinComponent
@@ -207,24 +207,30 @@ class MediaPlaybackService :
             override fun onSkipToNext() {
               Log.d(TAG, "onSkipToNext called")
               // Use precise seeking for videos shorter than 2 minutes (120 seconds) or if preference is enabled
-              val duration = MPVLib.getPropertyInt("duration") ?: 0
+              val duration = MPVLib.getPropertyDouble("duration") ?: 0.0
               val shouldUsePreciseSeeking = playerPreferences.usePreciseSeeking.get() || duration < 120
-              val seekMode = if (shouldUsePreciseSeeking) "relative+exact" else "relative+keyframes"
-              MPVLib.command("seek", "10", seekMode)
+              val seekMode = if (shouldUsePreciseSeeking) "absolute+exact" else "absolute+keyframes"
+              val current = MPVLib.getPropertyDouble("time-pos") ?: 0.0
+              val target = SeekPolicy.clampTarget(current + 10.0, duration)
+              MPVLib.command("seek", target.toString(), seekMode)
             }
 
             override fun onSkipToPrevious() {
               Log.d(TAG, "onSkipToPrevious called")
               // Use precise seeking for videos shorter than 2 minutes (120 seconds) or if preference is enabled
-              val duration = MPVLib.getPropertyInt("duration") ?: 0
+              val duration = MPVLib.getPropertyDouble("duration") ?: 0.0
               val shouldUsePreciseSeeking = playerPreferences.usePreciseSeeking.get() || duration < 120
-              val seekMode = if (shouldUsePreciseSeeking) "relative+exact" else "relative+keyframes"
-              MPVLib.command("seek", "-10", seekMode)
+              val seekMode = if (shouldUsePreciseSeeking) "absolute+exact" else "absolute+keyframes"
+              val current = MPVLib.getPropertyDouble("time-pos") ?: 0.0
+              val target = SeekPolicy.clampTarget(current - 10.0, duration)
+              MPVLib.command("seek", target.toString(), seekMode)
             }
 
             override fun onSeekTo(pos: Long) {
               Log.d(TAG, "onSeekTo called: $pos")
-              MPVLib.setPropertyDouble("time-pos", pos / 1000.0)
+              val duration = MPVLib.getPropertyDouble("duration") ?: 0.0
+              val target = SeekPolicy.clampTarget(pos / 1000.0, duration)
+              MPVLib.setPropertyDouble("time-pos", target)
             }
           },
         )

@@ -30,7 +30,7 @@ import androidx.constraintlayout.compose.ConstraintLayout
 import hd.kinoshka.app.R
 import app.marlboroadvance.mpvex.preferences.AudioPreferences
 import app.marlboroadvance.mpvex.ui.theme.spacing
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
 

@@ -80,7 +80,7 @@ fun AppSourceIcon(sourceId: String, modifier: Modifier = Modifier) {
         PlaybackSources.VOIDBOOST ->
             Badge(Color(0xFF141414), R.drawable.ic_src_voidboost, 0.9f, ContentScale.Fit, modifier)
         // Логотипов не существует — рисованный бейдж.
-        else -> SourceBrandIcon(sourceId = sourceId)
+        else -> SourceBrandIcon(sourceId = sourceId, modifier = modifier)
     }
 }
 

@@ -55,3 +55,52 @@
 3. Установите на Android-устройство.
 
 Требования: Android 8.0+ и подключение к интернету.
+
+## ПК-версия
+
+```powershell
+.\gradlew.bat :desktopApp:run
+```
+
+Интерфейс — общий Android TV-дизайн (`HomeScreenTv`): та же шапка, drawer,
+ряды и экран профиля, что на телевизоре. В шапке есть кнопка fullscreen;
+`F11`/`Esc` работают с клавиатуры. Размер и позиция окна сохраняются между
+запусками в `%USERPROFILE%\.kino-desktop\window.properties` (окно за пределами
+подключённых мониторов автоматически центрируется).
+
+Плеер — libmpv; на ПК playback-ядро mpvEx работает через Rust (`kino-mpv`):
+libmpv загружается динамически, команды/свойства/события идут через C ABI/JNA,
+Kotlin/JNA-путь остаётся аварийным фолбэком (`KINO_PLAYER_CORE=kotlin`).
+libmpv и `kino_core` входят в дистрибутив/MSI. На ПК HLS-потоки с заголовками
+провайдера идут через локальный Rust-прокси (Referer/UA, rewrite сегментов,
+Range/CORS); отключается `KINO_STREAM_PROXY=0`. Android-сборка также собирает
+`libkino_core.so` (arm64-v8a/armeabi-v7a), но Android-плеер пока использует
+проверенный mpv-AAR — его перенос на Rust-ядро отдельный этап. Если Rust-тулчейна нет,
+сборка не падает: соответствующие задачи пропускаются с предупреждением.
+Для CI есть `:rustTest`, `:rustClippy`, `:rustClippyJni`, `:rustCheck` и
+`:rustDoctor`.
+
+Упакованная ПК-версия:
+
+```powershell
+.\gradlew.bat :desktopApp:createDistributable
+.\gradlew.bat :desktopApp:packageMsi
+# exe: desktopApp/build/compose/binaries/main/app/Kinoshka/Kinoshka.exe
+# msi: desktopApp/build/compose/binaries/main/msi/Kinoshka-1.1.10.msi
+```
+
+Иконка, версия, вендор и установщик MSI настраиваются в
+`desktopApp/build.gradle.kts`. Метаданные MSI — ASCII: WiX пишет их в базу с
+code page 1252, кириллица в `description` даёт `LGHT0311`. Подробности и
+чек-листы — в [`rust/README.md`](rust/README.md) и [`playbooks/`](playbooks/).
+
+## Проверка и архитектура
+
+```powershell
+# Android + desktop unit-тесты и debug APK
+.\scripts\verify.ps1
+```
+
+Архитектура ленты, общего пула ExoPlayer, жестов, любимых озвучек и каста —
+[`docs/PLAYER.md`](docs/PLAYER.md). Для CI добавлен workflow
+`.github/workflows/unit-tests.yml` (unit-тесты без Rust-тулчейна).

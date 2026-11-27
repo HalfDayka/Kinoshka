@@ -45,8 +45,36 @@ data class ShikimoriImage(
         return if (rawPath.startsWith("/")) "https://shikimori.io$rawPath" else rawPath
     }
 
-    fun getFullOriginalUrl(animeId: Int? = null): String? = getUrl(ShikimoriImageQuality.ORIGINAL, animeId)
-    fun getFullPreviewUrl(animeId: Int? = null): String? = getUrl(ShikimoriImageQuality.PREVIEW, animeId)
+    fun getFullOriginalUrl(animeId: Int? = null): String? =
+        // Shikimori's own `original` is only ~225 px wide. Prefer smarthard's HD poster
+        // whenever the anime id is known; the image loader falls back to the Shikimori
+        // original automatically if smarthard has no file for this title.
+        if (animeId != null && animeId > 0) {
+            "https://smarthard.net/static/animes/$animeId.jpeg"
+        } else {
+            getUrl(ShikimoriImageQuality.ORIGINAL)
+        }
+
+    /**
+     * Poster previews are shown in grids, cards and pickers — all of them deserve the sharp
+     * source. Coil still downsamples to the view bounds, so the grid uses a tile-sized bitmap.
+     */
+    fun getFullPreviewUrl(animeId: Int? = null): String? = getFullOriginalUrl(animeId)
+}
+
+/**
+ * Upgrades any Shikimori anime poster URL (x48/x96/x160/preview and even the 225 px
+ * `original`) to smarthard's HD poster. Old library/history entries keep working
+ * without a data migration.
+ */
+fun upgradeShikimoriImageUrl(url: String?): String? {
+    val raw = url?.takeIf { it.isNotBlank() } ?: return null
+    if (raw.contains("missing", ignoreCase = true)) return raw
+    if (raw.contains("smarthard.net")) return raw
+    val animeId = Regex("""/animes/(?:original/|preview/|x48/|x96/|x160/)?(\d+)\.(?:jpe?g|png|webp)""")
+        .find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        ?: return raw
+    return "https://smarthard.net/static/animes/$animeId.jpeg"
 }
 
 data class ShikimoriStudio(
@@ -200,7 +228,9 @@ data class ShikimoriAnimeDetails(
             ?.replace(Regex("\\[/?(b|i|u|s|url)]"), "")
             ?.trim()
 
-        val genresList = genres.orEmpty().map { NameOnly(genre = it.russian ?: it.name) }
+        val genresList = genres.orEmpty().map {
+            NameOnly(genre = it.russian ?: it.name, shikimoriGenreId = it.id)
+        }
         val studioNames = studios.mapNotNull { it.name }.joinToString(", ")
         val kindStr = when (kind?.lowercase()) {
             "tv" -> "ТВ"
@@ -307,7 +337,7 @@ data class ShikimoriScreenshot(
     @SerializedName("preview") val preview: String
 ) {
     fun getFullOriginalUrl(): String = if (original.startsWith("/")) "https://shikimori.io$original" else original
-    fun getFullPreviewUrl(): String = if (preview.startsWith("/")) "https://shikimori.io$preview" else preview
+    fun getFullPreviewUrl(): String = getFullOriginalUrl()
 }
 
 data class ShikimoriRelatedItem(
@@ -353,6 +383,18 @@ data class ShikimoriWhoami(
     @SerializedName("avatar") val avatar: String? = null,
     @SerializedName("image") val image: ShikimoriImage? = null
 )
+
+/** Аватар пользователя Shikimori: x160 крупнее x48 из поля avatar, путь может быть относительным. */
+val ShikimoriWhoami.displayAvatarUrl: String?
+    get() {
+        val img = image
+        val raw = when {
+            img != null && !img.isMissingPlaceholder ->
+                img.x160 ?: img.preview ?: img.x96 ?: img.x48 ?: img.original
+            else -> avatar?.takeIf { !it.contains("missing", ignoreCase = true) }
+        } ?: return null
+        return if (raw.startsWith("/")) "https://shikimori.io$raw" else raw
+    }
 
 data class ShikimoriUserRate(
     @SerializedName("id") val id: Int = 0,
@@ -416,8 +458,34 @@ data class ShikimoriComment(
     @SerializedName("user") val user: ShikimoriWhoami? = null,
     @SerializedName("body") val body: String? = null,
     @SerializedName("html_body") val htmlBody: String? = null,
-    @SerializedName("created_at") val createdAt: String? = null
+    @SerializedName("created_at") val createdAt: String? = null,
+    @SerializedName("updated_at") val updatedAt: String? = null,
+    @SerializedName("is_offtopic") val isOfftopic: Boolean = false
 )
+
+/** Топик обсуждения аниме и его первая страница комментариев. */
+data class ShikimoriCommentsPage(
+    val topicId: Int,
+    val totalCount: Int,
+    val comments: List<ShikimoriComment>
+)
+
+private val commentParentRef = Regex(
+    """\[(?:comment|quote)=c?(\d+)(?:;[^\]]*)?\]""",
+    RegexOption.IGNORE_CASE
+)
+
+/**
+ * ID комментария, на который отвечает автор: первый [comment=…] или [quote=c…]
+ * в начале тела. Shikimori не отдаёт parent_id, поэтому связь восстанавливается
+ * из BBCode-разметки ответа.
+ */
+fun ShikimoriComment.parentCommentId(): Int? {
+    val text = body?.trimStart() ?: return null
+    val match = commentParentRef.find(text) ?: return null
+    if (match.range.first != 0) return null
+    return match.groupValues.getOrNull(1)?.toIntOrNull()
+}
 
 data class ShikimoriTokenResponse(
     @SerializedName("access_token") val accessToken: String,

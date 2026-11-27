@@ -28,7 +28,7 @@ import app.marlboroadvance.mpvex.ui.player.FilterPreset
 import app.marlboroadvance.mpvex.ui.player.controls.CARDS_MAX_WIDTH
 import app.marlboroadvance.mpvex.ui.player.controls.panelCardsColors
 import app.marlboroadvance.mpvex.ui.theme.spacing
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import org.koin.compose.koinInject
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -45,8 +45,9 @@ object StreamProxyConfig {
         // YouTube-трейлеры
         "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com",
         // Торрент-трекеры (SNI/IP-блокировки; DoH их не пробивает).
-        // Rutracker: зеркала из RutrackerResolver.MIRRORS.
-        "rutracker.org", "rutracker.net", "rutracker.nl",
+        // Rutracker: зеркала из RutrackerResolver.MIRRORS + статический CDN
+        // (static.rutracker.cc отдаёт картинку капчи при входе).
+        "rutracker.org", "rutracker.net", "rutracker.cc",
         // Rutor: зеркала из AnimeStreamResolver.
         "rutor.info", "rutor.is",
     )

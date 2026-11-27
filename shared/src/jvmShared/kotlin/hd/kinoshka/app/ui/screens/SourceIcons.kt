@@ -53,9 +53,9 @@ import hd.kinoshka.app.data.source.PlaybackSources
  * (архив shikicinema — тёмный + розовый акцент).
  */
 @Composable
-fun SourceBrandIcon(sourceId: String, size: Dp = 44.dp) {
+fun SourceBrandIcon(sourceId: String, size: Dp = 44.dp, modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(size)
             .clip(CircleShape),
         contentAlignment = Alignment.Center
@@ -102,8 +102,14 @@ fun SourceBrandIcon(sourceId: String, size: Dp = 44.dp) {
                 letter = "V", fg = Color(0xFFE53935), bg = Color(0xFF141414), scale = 0.52f, size = size
             )
             PlaybackSources.ALLOHA -> AllohaBadge(Modifier.fillMaxSize())
+            PlaybackSources.VIDEOHUB -> BrandLetter(
+                letter = "VH", fg = Color.White, bg = Color(0xFF4A3AFF), scale = 0.34f, size = size
+            )
             PlaybackSources.HDREZKA -> BrandLetter(
                 letter = "HD", fg = Color.White, bg = Color(0xFF8E1414), scale = 0.32f, size = size
+            )
+            PlaybackSources.RUTUBE -> BrandLetter(
+                letter = "R", fg = Color.White, bg = Color(0xFF111111), scale = 0.52f, size = size
             )
             PlaybackSources.VEOVEO -> BrandLetter(
                 letter = "V", fg = Color.White, bg = Color(0xFF00A88E), scale = 0.52f, size = size
@@ -119,6 +125,12 @@ fun SourceBrandIcon(sourceId: String, size: Dp = 44.dp) {
                 letter = "H", fg = Color(0xFFE93030), bg = Color(0xFF0D0D0F), scale = 0.52f, size = size
             )
             PlaybackSources.HENTAI_OPPAI -> OppaiBadge(Modifier.fillMaxSize())
+            PlaybackSources.HENTAI_HENTFLIX -> BrandLetter(
+                letter = "HF", fg = Color(0xFFFF7AB8), bg = Color(0xFF1E1B26), scale = 0.34f, size = size
+            )
+            PlaybackSources.HENTAI_BESTHENTAI -> BrandLetter(
+                letter = "BH", fg = Color.White, bg = Color(0xFFE53935), scale = 0.34f, size = size
+            )
             else -> BrandLetter(
                 letter = sourceId.take(1).uppercase(),
                 fg = MaterialTheme.colorScheme.onSurface,

@@ -32,12 +32,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
@@ -57,10 +63,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -73,6 +81,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
@@ -83,8 +94,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
+import com.google.gson.JsonElement
+import com.google.gson.JsonPrimitive
 import hd.kinoshka.app.data.local.AppThemeMode
 import hd.kinoshka.app.data.local.UserStateStoreBase
 import hd.kinoshka.app.data.model.AnimeEpisode
@@ -95,15 +109,25 @@ import hd.kinoshka.app.data.source.KodikMovieParser
 import hd.kinoshka.app.data.model.MovieContentKind
 import hd.kinoshka.app.data.model.MoviePlaybackRequest
 import hd.kinoshka.app.data.model.MovieSeriesPlaybackContext
+import hd.kinoshka.app.data.model.MovieVoiceoverStreamStore
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.model.PendingMovieRequestStore
 import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.data.source.AnimeStreamResolver
-import hd.kinoshka.app.player.desktop.MpvPlayer
+import hd.kinoshka.app.data.streamproxy.StreamProxy
+import hd.kinoshka.app.player.desktop.MpvChapter
+import hd.kinoshka.app.player.desktop.MpvSession
+import hd.kinoshka.app.player.desktop.MpvSessions
+import hd.kinoshka.app.player.desktop.MpvTrack
+import hd.kinoshka.app.player.desktop.parseMpvChapterList
+import hd.kinoshka.app.player.desktop.parseMpvTrackList
 import hd.kinoshka.app.ui.components.KinoLoadingIndicator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.awt.Dialog
 import java.awt.Rectangle
@@ -117,7 +141,7 @@ private const val DEMO_URL =
 private const val MIN_WATCH_SECONDS_FOR_LIBRARY = 300
 
 /** Заголовок окна плеера (по нему ищется HWND для z-порядка окна видео). */
-const val PLAYER_WINDOW_TITLE = "Kino Player"
+const val PLAYER_WINDOW_TITLE = "Киношка — плеер"
 
 /** Заголовок отдельного окна, в которое рендерит mpv; живёт ПОД окном плеера. */
 private const val VIDEO_WINDOW_TITLE = "KinoVideoSurface"
@@ -150,6 +174,9 @@ data class PlayerLaunchArgs(
     val nameEn: String? = null,
     val originalTitle: String? = null,
     val seriesKind: Boolean = false,
+    // Настройки плеера из общего Settings/UI state.
+    val autoPlayNextEpisode: Boolean = true,
+    val autoResumePlayback: Boolean = false,
 )
 
 private data class LoadCommand(val url: String, val headers: Map<String, String> = emptyMap())
@@ -168,14 +195,54 @@ private data class DropdownOption(val id: String, val label: String)
 fun PlayerWindow(
     args: PlayerLaunchArgs,
     userStateStore: UserStateStoreBase?,
+    parentBounds: java.awt.Rectangle? = null,
+    parentFullscreen: Boolean = false,
     onClose: () -> Unit,
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val screen = remember { Toolkit.getDefaultToolkit().screenSize }
-    val widthDp = with(density) { screen.width.toFloat().toDp() }
-    val heightDp = with(density) { screen.height.toFloat().toDp() }
-    val state = remember(widthDp, heightDp) {
-        WindowState(width = widthDp, height = heightDp, position = WindowPosition(0.dp, 0.dp))
+    val monitor = remember {
+        java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+            .defaultScreenDevice.defaultConfiguration.bounds
+    }
+    val insets = remember {
+        runCatching {
+            Toolkit.getDefaultToolkit().getScreenInsets(
+                java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                    .defaultScreenDevice.defaultConfiguration
+            )
+        }.getOrDefault(java.awt.Insets(0, 0, 0, 0))
+    }
+    val workW = (monitor.width - insets.left - insets.right).coerceAtLeast(960)
+    val workH = (monitor.height - insets.top - insets.bottom).coerceAtLeast(540)
+    // Не разворачиваем плеер на весь монитор: если главное окно было windowed,
+    // открываем 16:9 примерно по его ширине; иначе — 80% рабочей области.
+    val baseWidth = if (!parentFullscreen && parentBounds != null) {
+        parentBounds.width
+    } else {
+        (workW * 0.8f).toInt()
+    }
+    var targetW = baseWidth.coerceIn(960, (workW * 0.94f).toInt())
+    var targetH = (targetW * 9 / 16)
+    if (targetH > workH * 0.92f) {
+        targetH = (workH * 0.92f).toInt()
+        targetW = (targetH * 16 / 9)
+    }
+    val targetX = if (!parentFullscreen && parentBounds != null) {
+        parentBounds.x
+    } else {
+        monitor.x + insets.left + (workW - targetW) / 2
+    }
+    val targetY = if (!parentFullscreen && parentBounds != null) {
+        parentBounds.y + (parentBounds.height - targetH) / 2
+    } else {
+        monitor.y + insets.top + (workH - targetH) / 2
+    }
+    val widthDp = with(density) { targetW.toFloat().toDp() }
+    val heightDp = with(density) { targetH.toFloat().toDp() }
+    val xDp = with(density) { targetX.toFloat().toDp() }
+    val yDp = with(density) { targetY.toFloat().toDp() }
+    val state = remember(widthDp, heightDp, xDp, yDp) {
+        WindowState(width = widthDp, height = heightDp, position = WindowPosition(xDp, yDp))
     }
     Window(
         onCloseRequest = onClose,
@@ -183,10 +250,112 @@ fun PlayerWindow(
         state = state,
         undecorated = true,
         transparent = true,
-        resizable = false,
+        resizable = true,
     ) {
-        KinoDesktopTheme(themeMode = AppThemeMode.DARK) {
-            PlayerScreen(args = args, userStateStore = userStateStore, onBack = onClose)
+        // Тот же 10-foot/адаптивный масштаб, что у главного окна: иначе HUD
+        // остаётся 45dp/12sp и теряется на 1440p/4K.
+        val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+        val widthPx = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width
+        val scale = ((widthPx / baseDensity.density) / 1100f).coerceIn(1f, 1.7f)
+        val scaledDensity = androidx.compose.ui.unit.Density(
+            density = baseDensity.density * scale,
+            fontScale = baseDensity.fontScale
+        )
+        val isFloating = state.placement != WindowPlacement.Fullscreen
+        val cornerRadiusDp = if (isFloating) 16.dp else 0.dp
+        val cornerRadiusPx = with(scaledDensity) { cornerRadiusDp.roundToPx() }
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalDensity provides scaledDensity
+        ) {
+            KinoDesktopTheme(themeMode = AppThemeMode.DARK) {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier
+                        .fillMaxSize()
+                        // Crisp window outline: rounded window mode, square fullscreen.
+                        .clip(RoundedCornerShape(cornerRadiusDp))
+                ) {
+                    PlayerScreen(
+                        args = args,
+                        userStateStore = userStateStore,
+                        cornerRadiusPx = cornerRadiusPx,
+                        isFullscreen = !isFloating,
+                        onToggleFullscreen = {
+                            state.placement =
+                                if (state.placement == WindowPlacement.Fullscreen) {
+                                    WindowPlacement.Floating
+                                } else {
+                                    WindowPlacement.Fullscreen
+                                }
+                        },
+                        onBack = onClose
+                    )
+                    if (isFloating) {
+                        var dragStartCursor by remember { mutableStateOf<java.awt.Point?>(null) }
+                        var dragStartWindow by remember { mutableStateOf<java.awt.Rectangle?>(null) }
+                        // Drag zone is kept inside the outer 8 dp resize border,
+                        // otherwise dragging the top edge resized the window.
+                        androidx.compose.foundation.layout.Box(
+                            modifier = androidx.compose.ui.Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 10.dp)
+                                .width(360.dp)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.Black.copy(alpha = 0.12f))
+                                .pointerInput(Unit) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            dragStartCursor =
+                                                java.awt.MouseInfo.getPointerInfo()?.location
+                                            dragStartWindow = Win32
+                                                .findWindowHwnd(PLAYER_WINDOW_TITLE)
+                                                ?.let(Win32::windowRect)
+                                            playerWindowDragging.set(true)
+                                        },
+                                        onDragEnd = { playerWindowDragging.set(false) },
+                                        onDragCancel = { playerWindowDragging.set(false) },
+                                        onDrag = { change, _ ->
+                                            change.consume()
+                                            val cursor = java.awt.MouseInfo
+                                                .getPointerInfo()?.location
+                                                ?: return@detectDragGestures
+                                            val startCursor = dragStartCursor
+                                                ?: return@detectDragGestures
+                                            val startWindow = dragStartWindow
+                                                ?: return@detectDragGestures
+                                            val hwnd = Win32
+                                                .findWindowHwnd(PLAYER_WINDOW_TITLE)
+                                                ?: return@detectDragGestures
+                                            // Move via SetWindowPos, not AWT window.location:
+                                            // no AWT bounds event and no video lag.
+                                            Win32.moveWindowTo(
+                                                hwnd,
+                                                startWindow.x + (cursor.x - startCursor.x),
+                                                startWindow.y + (cursor.y - startCursor.y),
+                                            )
+                                            Win32.syncVideoWindow(
+                                                PLAYER_WINDOW_TITLE,
+                                                VIDEO_WINDOW_TITLE,
+                                                cornerRadiusPx,
+                                            )
+                                        },
+                                    )
+                                }
+                        ) {
+                            androidx.compose.foundation.layout.Box(
+                                modifier = androidx.compose.ui.Modifier
+                                    .align(Alignment.Center)
+                                    .width(52.dp)
+                                    .height(4.dp)
+                                    .background(
+                                        Color.White.copy(alpha = 0.55f),
+                                        RoundedCornerShape(2.dp)
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -195,24 +364,52 @@ fun PlayerWindow(
  * Отдельное AWT-окно под окном плеера, в которое mpv пишет картинку (wid).
  * Каждую секунду переподтверждает z-порядок (видео ниже окна плеера) и геометрию.
  */
+/** Windows встраивает mpv в AWT-окно через HWND; остальные ОС — внешнее окно mpv. */
+private fun usesExternalVideoWindow(): Boolean =
+    System.getProperty("kino.desktop.externalVideo") == "true" ||
+        !System.getProperty("os.name").lowercase().contains("win")
+
 @Composable
 private fun VideoBehindSurface(
-    onPlayer: (MpvPlayer) -> Unit,
+    cornerRadiusPx: Int = 0,
+    onPlayer: (MpvSession) -> Unit,
     onError: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    if (usesExternalVideoWindow()) {
+        DisposableEffect(Unit) {
+            var player: MpvSession? = null
+            val job = scope.launch(Dispatchers.IO) {
+                val created = runCatching { MpvSessions.create(0L) }.getOrNull()
+                if (created == null) {
+                    withContext(Dispatchers.Main) {
+                        onError("Не удалось открыть внешнее окно mpv")
+                    }
+                    return@launch
+                }
+                player = created
+                withContext(Dispatchers.Main) { onPlayer(created) }
+            }
+            onDispose {
+                job.cancel()
+                runCatching { player?.close() }
+            }
+        }
+        return
+    }
     DisposableEffect(Unit) {
-        val screen = Toolkit.getDefaultToolkit().screenSize
         // Диалог без рамки с уникальным заголовком: FindWindow находит его HWND,
         // при этом диалог не появляется в панели задач и не забирает фокус.
         val videoWindow = Dialog(null as Dialog?, VIDEO_WINDOW_TITLE)
         videoWindow.isUndecorated = true
         videoWindow.focusableWindowState = false
         videoWindow.background = java.awt.Color.BLACK
-        videoWindow.bounds = Rectangle(0, 0, screen.width, screen.height)
+        // 1x1 до первого sync: окно плеера теперь windowed, нельзя на миг
+        // закрывать весь монитор чёрным прямоугольником.
+        videoWindow.bounds = Rectangle(0, 0, 1, 1)
         videoWindow.isVisible = true
 
-        var player: MpvPlayer? = null
+        var player: MpvSession? = null
         val attachJob = scope.launch(Dispatchers.IO) {
             var hwnd: Long? = null
             var waited = 0
@@ -229,7 +426,7 @@ private fun VideoBehindSurface(
             }
             println("MPV: video window hwnd=$handle")
             try {
-                val created = MpvPlayer.create(handle)
+                val created = MpvSessions.create(handle)
                 player = created
                 withContext(Dispatchers.Main) { onPlayer(created) }
             } catch (t: Throwable) {
@@ -238,13 +435,12 @@ private fun VideoBehindSurface(
         }
         val syncJob = scope.launch(Dispatchers.IO) {
             while (true) {
-                val playerHwnd = Win32.findWindowHwnd(PLAYER_WINDOW_TITLE)
-                val videoHwnd = Win32.findWindowHwnd(VIDEO_WINDOW_TITLE)
-                if (playerHwnd != null && videoHwnd != null) {
-                    Win32.moveWindow(videoHwnd, 0, 0, screen.width, screen.height)
-                    Win32.setZOrderBelow(videoHwnd, playerHwnd)
-                }
-                delay(1000)
+                Win32.syncVideoWindow(
+                    PLAYER_WINDOW_TITLE,
+                    VIDEO_WINDOW_TITLE,
+                    cornerRadiusPx = cornerRadiusPx
+                )
+                delay(if (playerWindowDragging.get()) 16 else 200)
             }
         }
         onDispose {
@@ -260,9 +456,12 @@ private fun VideoBehindSurface(
 fun PlayerScreen(
     args: PlayerLaunchArgs,
     userStateStore: UserStateStoreBase? = null,
+    cornerRadiusPx: Int = 0,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {},
     onBack: () -> Unit,
 ) {
-    var player by remember { mutableStateOf<MpvPlayer?>(null) }
+    var player by remember { mutableStateOf<MpvSession?>(null) }
     var pending by remember { mutableStateOf<LoadCommand?>(null) }
     var loadedKey by remember { mutableStateOf<String?>(null) }
     var attachError by remember { mutableStateOf<String?>(null) }
@@ -278,11 +477,28 @@ fun PlayerScreen(
     var currentTranslationId by remember { mutableStateOf(args.currentTranslationId) }
     // Качества активного потока (ladder от резолвера); выбор = смена URL + resume.
     var qualities by remember { mutableStateOf(args.qualities) }
+    // Заголовки активного потока: переключение качества должно идти с теми же
+    // Referer/UA, что и текущий поток (у сериалов/PENDING они отличаются от args).
+    var activeHeaders by remember { mutableStateOf(args.headers) }
     var currentQuality by remember { mutableStateOf<String?>(null) }
     var resumeAt by remember { mutableStateOf(0.0) }
     var volume by remember { mutableStateOf(100) }
     var muted by remember { mutableStateOf(false) }
     var speed by remember { mutableStateOf(1f) }
+    // A-B повтор: точки живут в состоянии экрана и дублируются в mpv-свойства.
+    var abLoop by remember { mutableStateOf(PlayerLoopTimer.AbState()) }
+    // Sleep-таймер: выбранный интервал и остаток для подписи; сбрасывается при
+    // пересоздании процесса, но переживает рекомпозицию.
+    var sleepTimerMinutes by remember { mutableStateOf<Int?>(null) }
+    var sleepTimerRemainingSeconds by remember { mutableStateOf(0L) }
+    // Дорожки из mpv track-list: сами списки и выбранные id.
+    var audioTracks by remember { mutableStateOf<List<MpvTrack>>(emptyList()) }
+    var subtitleTracks by remember { mutableStateOf<List<MpvTrack>>(emptyList()) }
+    var currentAudioId by remember { mutableStateOf<Int?>(null) }
+    var currentSubtitleId by remember { mutableStateOf<Int?>(null) }
+    // Главы из mpv chapter-list и текущий индекс (0-based, как свойство `chapter`).
+    var chapters by remember { mutableStateOf<List<MpvChapter>>(emptyList()) }
+    var currentChapterIndex by remember { mutableStateOf<Int?>(null) }
     // mpvEx-контролы: оверлей с автоскрытием, меню, перемотка.
     var controlsVisible by remember { mutableStateOf(true) }
     var lastInteractionMs by remember { mutableStateOf(0L) }
@@ -291,10 +507,21 @@ fun PlayerScreen(
     var volumePopupOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
+    // Клики A-B сериализуем: быстрый double-click не должен дважды поставить A.
+    val abLoopClickLock = remember { Mutex() }
+    // Актуальный player для долгоживущих LaunchedEffect: attach/re-attach не должен
+    // перезапускать sleep-таймер.
+    val currentPlayer by rememberUpdatedState(player)
 
     fun poke() {
         lastInteractionMs = System.currentTimeMillis()
         controlsVisible = true
+    }
+
+    /** Снять A-B и локально, и в mpv (смена файла/ручной clear). */
+    fun resetAbLoop() {
+        abLoop = PlayerLoopTimer.AbState()
+        scope.launch(Dispatchers.IO) { player?.clearAbLoop() }
     }
 
     // Автоскрытие контролов: как в mpvEx — при паузе и открытых меню не прячем.
@@ -303,6 +530,28 @@ fun PlayerScreen(
             delay(CONTROLS_HIDE_DELAY_MS)
             controlsVisible = false
         }
+    }
+
+    // Sleep-таймер: один delay на выбранный интервал. Смена опции меняет ключ
+    // LaunchedEffect и отменяет предыдущий отсчёт; по истечении — пауза и сброс.
+    LaunchedEffect(sleepTimerMinutes) {
+        val minutes = sleepTimerMinutes
+        if (minutes == null) {
+            sleepTimerRemainingSeconds = 0L
+            return@LaunchedEffect
+        }
+        var remaining = minutes * 60L
+        sleepTimerRemainingSeconds = remaining
+        while (remaining > 0L) {
+            delay(1_000)
+            remaining -= 1L
+            sleepTimerRemainingSeconds = remaining
+        }
+        withContext(Dispatchers.IO) { currentPlayer?.setPaused(true) }
+        paused = true
+        sleepTimerRemainingSeconds = 0L
+        sleepTimerMinutes = null
+        poke()
     }
 
     // Фокус окна плеера: клавиатура (пробел/стрелки/M/Esc) приходит в корень контента.
@@ -314,7 +563,17 @@ fun PlayerScreen(
     }
 
     fun scheduleLoad(url: String, headers: Map<String, String>, resume: Boolean) {
-        if (resume && duration > 1.0) resumeAt = position
+        // resume=false — новый файл (серия/другой тайтл): старый resumeAt от смены
+        // озвучки/качества не должен переехать в следующую серию.
+        if (resume && duration > 1.0) resumeAt = position else if (!resume) resumeAt = 0.0
+        activeHeaders = headers
+        // Главы старого файла не должны висеть в меню до прихода нового
+        // chapter-list (mpv присылает его ещё до file-loaded).
+        chapters = emptyList()
+        currentChapterIndex = null
+        // A-B привязан к таймлайну файла: при смене качества/озвучки/серии
+        // точки снимаем сразу, не дожидаясь file-loaded.
+        resetAbLoop()
         pending = LoadCommand(url, headers)
     }
 
@@ -374,6 +633,10 @@ fun PlayerScreen(
     fun savedResumeFor(episodeKey: Int): Double =
         userStateStore?.let { store -> mediaIdFor(episodeKey)?.let { store.getPlaybackPosition(it) } } ?: 0.0
 
+    /** Auto-resume preference: off means every episode starts from the beginning. */
+    fun initialResumeFor(episodeKey: Int): Double =
+        if (args.autoResumePlayback) savedResumeFor(episodeKey) else 0.0
+
     /** Сохранить позицию текущей серии: перед переключением, в периодическом тике и при закрытии. */
     fun flushPlaybackPosition(pos: Double = position, dur: Double = duration) {
         val store = userStateStore ?: return
@@ -419,10 +682,20 @@ fun PlayerScreen(
     fun switchQuality(name: String) {
         val url = qualities[name] ?: return
         currentQuality = name
-        scheduleLoad(url, args.headers, resume = true)
+        scheduleLoad(url, activeHeaders, resume = true)
     }
 
     fun switchTranslation(translation: FlatTranslation) {
+        // The picker already resolved direct sources (Turbo/VideoCDN/Alloha/VideoHub)
+        // into MovieVoiceoverStreamStore. Re-extracting every row as Kodik HLS made
+        // those dropdown entries fail on desktop.
+        val prepared = MovieVoiceoverStreamStore.get(args.kinopoiskId)[translation.translationId]
+        if (prepared != null) {
+            currentTranslationId = translation.translationId
+            recordDubChoice(translation.title)
+            scheduleLoad(prepared.url, prepared.headers, resume = true)
+            return
+        }
         val link = translation.episodes.firstOrNull()?.link ?: return
         scope.launch {
             val resolved = withContext(Dispatchers.IO) {
@@ -447,6 +720,38 @@ fun PlayerScreen(
 
     fun togglePause() {
         scope.launch(Dispatchers.IO) { player?.let { paused = it.togglePause() } }
+    }
+
+    /**
+     * Клик A-B: A → B (только если B позже A) → clear. Позицию читаем из mpv
+     * в момент клика (polled-состояние может отставать), а не из UI-снимка.
+     * Валидацию и переходы делает [PlayerLoopTimer].
+     */
+    fun handleAbLoopClick() {
+        scope.launch {
+            abLoopClickLock.withLock {
+                val seconds = withContext(Dispatchers.IO) { player?.positionSeconds() } ?: position
+                when (val click = PlayerLoopTimer.onAbClick(abLoop, seconds)) {
+                    is PlayerLoopTimer.AbClick.SetA -> {
+                        abLoop = abLoop.copy(a = click.seconds, b = null)
+                        withContext(Dispatchers.IO) { player?.setAbLoopA(click.seconds) }
+                    }
+                    is PlayerLoopTimer.AbClick.SetB -> {
+                        // Небольшой запас вперёд: mpv перестаёт clip'ить loop,
+                        // если B к моменту записи свойства уже позади кадра.
+                        val b = PlayerLoopTimer.bPointForClick(click.seconds)
+                        abLoop = abLoop.copy(b = b)
+                        withContext(Dispatchers.IO) { player?.setAbLoopB(b) }
+                    }
+                    PlayerLoopTimer.AbClick.Clear -> {
+                        abLoop = PlayerLoopTimer.AbState()
+                        withContext(Dispatchers.IO) { player?.clearAbLoop() }
+                    }
+                    // B не позже A: диапазон не отправляем, точка A остаётся.
+                    PlayerLoopTimer.AbClick.RejectedB -> Unit
+                }
+            }
+        }
     }
 
     fun seekBy(delta: Double) {
@@ -481,7 +786,10 @@ fun PlayerScreen(
     // из аргументов.
     LaunchedEffect(args.title, args.kinopoiskId, args.sourceType, resolveRetry) {
         when {
-            args.sourceType == "DEMO" -> pending = LoadCommand(DEMO_URL)
+            args.sourceType == "DEMO" -> {
+                activeHeaders = emptyMap()
+                pending = LoadCommand(DEMO_URL)
+            }
             args.streamUrl.isNotBlank() -> {
                 currentQuality = args.qualities.entries
                     .firstOrNull { it.value == args.streamUrl }?.key
@@ -490,7 +798,8 @@ fun PlayerScreen(
                     currentEpisodeKey = args.seriesContext?.currentEpisode?.playerEpisodeKey
                         ?: args.episodeNumber
                 }
-                resumeAt = savedResumeFor(currentEpisodeKey)
+                resumeAt = initialResumeFor(currentEpisodeKey)
+                activeHeaders = args.headers
                 pending = LoadCommand(args.streamUrl, args.headers)
             }
             args.sourceType == "PENDING" -> withContext(Dispatchers.IO) {
@@ -516,7 +825,8 @@ fun PlayerScreen(
                         translations = payload.translations
                         qualities = payload.stream.qualities
                         currentQuality = payload.stream.quality
-                        resumeAt = savedResumeFor(currentEpisodeKey)
+                        resumeAt = initialResumeFor(currentEpisodeKey)
+                        activeHeaders = payload.stream.headers
                         pending = LoadCommand(payload.stream.url, payload.stream.headers)
                     }
                     is MovieNativeLauncher.NativeLaunchPayload.MovieSeries -> {
@@ -525,7 +835,8 @@ fun PlayerScreen(
                         currentEpisodeKey = episode.playerEpisodeKey
                         qualities = payload.stream.qualities
                         currentQuality = payload.stream.quality
-                        resumeAt = savedResumeFor(episode.playerEpisodeKey)
+                        resumeAt = initialResumeFor(episode.playerEpisodeKey)
+                        activeHeaders = payload.stream.headers
                         pending = LoadCommand(episode.playerUrl, payload.stream.headers)
                     }
                     is MovieNativeLauncher.NativeLaunchPayload.Failed -> {
@@ -547,9 +858,12 @@ fun PlayerScreen(
         if (loadedKey == command.url) return@LaunchedEffect
         loadedKey = command.url
         withContext(Dispatchers.IO) {
-            current.setHeaders(command.headers)
-            val rc = current.load(command.url)
-            println("MPV: loadfile rc=$rc")
+            // HLS с заголовками провайдера уходит через локальный Rust-прокси;
+            // mp4/edl/file и потоки без заголовков остаются direct как раньше.
+            val target = StreamProxy.prepare(command.url, command.headers)
+            current.setHeaders(target.headers)
+            val rc = current.load(target.url)
+            println("MPV: loadfile rc=$rc proxied=${target.proxied}")
             val resume = resumeAt
             resumeAt = 0.0
             if (resume > 1.0) {
@@ -576,6 +890,133 @@ fun PlayerScreen(
                 }
             }
             delay(500)
+        }
+    }
+
+    // События Rust-ядра: event-driven обновление состояния. Polling выше остаётся
+    // fallback'ом для JNA-плеера, где events() == emptyFlow. Ключ LaunchedEffect —
+    // сам player, поэтому рекомпозиция не запускает второй collector.
+    LaunchedEffect(player) {
+        val current = player ?: return@LaunchedEffect
+        // С keep-open=always mpv не выгружает файл на EOF и не шлёт end-file,
+        // поэтому EOF дополнительно распознаём по pause=true у конца файла.
+        // Один терминальный исход (EOF/ошибка) на файл; сбрасывается на file-loaded.
+        var terminalHandled = false
+
+        fun handleEndFile(reason: Int?, errorCode: Int?) {
+            val nextKey = PlayerEventReducer.nextEpisodeKey(
+                currentEpisodeKey,
+                episodeChoices.map { it.key },
+            )
+            val action = PlayerEventReducer.endFileAction(reason, errorCode, nextKey)
+                .let { raw ->
+                    if (!args.autoPlayNextEpisode &&
+                        raw is PlayerEventReducer.EndFileAction.PlayNext
+                    ) {
+                        PlayerEventReducer.EndFileAction.Finished
+                    } else {
+                        raw
+                    }
+                }
+            if (action != PlayerEventReducer.EndFileAction.Ignore) terminalHandled = true
+            when (action) {
+                is PlayerEventReducer.EndFileAction.PlayNext -> {
+                    episodeChoices.firstOrNull { it.key == action.episodeKey }?.let { next ->
+                        println("MPV: EOF → следующая серия ${next.label}")
+                        switchEpisode(next)
+                    } ?: run {
+                        println("MPV: EOF — следующая серия не найдена")
+                        paused = true
+                    }
+                }
+                is PlayerEventReducer.EndFileAction.ShowError -> {
+                    println("MPV: end-file error reason=$reason error=$errorCode")
+                    resolveError = action.message
+                    paused = true
+                }
+                PlayerEventReducer.EndFileAction.Finished -> {
+                    println("MPV: EOF — следующей серии нет, остаёмся в конце")
+                    paused = true
+                    if (duration > 0.0) position = duration
+                    poke()
+                }
+                PlayerEventReducer.EndFileAction.Ignore -> {
+                    println("MPV: event end-file reason=$reason — нормальная остановка")
+                }
+            }
+        }
+
+        current.events().collect { event ->
+            when (event.name) {
+                "property-change" -> when (event.property) {
+                    "time-pos" -> if (PlayerEventReducer.shouldApplyTimePos(isSeeking)) {
+                        PlayerEventReducer.numberOrNull(event.value)?.let { position = it }
+                    }
+                    "duration" -> PlayerEventReducer.numberOrNull(event.value)?.let { duration = it }
+                    "pause" -> PlayerEventReducer.flagOrNull(event.value)?.let { isPaused ->
+                        paused = isPaused
+                        if (isPaused && !terminalHandled && !isSeeking &&
+                            PlayerEventReducer.isEofPosition(position, duration)
+                        ) {
+                            println("MPV: EOF по pause (keep-open) pos=$position dur=$duration")
+                            terminalHandled = true
+                            handleEndFile(PlayerEventReducer.END_FILE_REASON_EOF, null)
+                        }
+                    }
+                    "volume" -> PlayerEventReducer.numberOrNull(event.value)?.let {
+                        volume = it.roundToInt().coerceIn(0, 130)
+                    }
+                    "mute" -> PlayerEventReducer.flagOrNull(event.value)?.let { muted = it }
+                    "track-list" -> {
+                        val parsed = parseMpvTrackList(
+                            PlayerEventReducer.trackListJsonOrNull(event.value)
+                        )
+                        audioTracks = parsed.filter { it.isAudio }
+                        subtitleTracks = parsed.filter { it.isSubtitle }
+                        currentAudioId = audioTracks.firstOrNull { it.selected }?.id
+                        currentSubtitleId = subtitleTracks.firstOrNull { it.selected }?.id
+                    }
+                    "chapter-list" -> {
+                        val parsed = parseMpvChapterList(
+                            PlayerEventReducer.chapterListJsonOrNull(event.value)
+                        )
+                        chapters = parsed
+                        // После смены файла старый индекс может выйти за границы.
+                        currentChapterIndex?.let { if (it !in parsed.indices) currentChapterIndex = null }
+                    }
+                    "chapter" -> currentChapterIndex =
+                        PlayerEventReducer.intOrNull(event.value)?.takeIf { it >= 0 }
+                    // Rust-ядро пока не наблюдает speed; ветка готова к этому событию,
+                    // локальный state остаётся источником правды при выборе скорости.
+                    "speed" -> PlayerEventReducer.numberOrNull(event.value)?.let { speed = it.toFloat() }
+                }
+
+                "file-loaded" -> {
+                    // Новый файл — чистое состояние: старые ошибки и позиция
+                    // предыдущего потока не должны протекать в новый.
+                    println("MPV: event file-loaded")
+                    terminalHandled = false
+                    attachError = null
+                    resolveError = null
+                    position = 0.0
+                    duration = 0.0
+                    paused = false
+                    seekPreviewPosition = 0.0
+                    // A-B привязан к старому файлу: снимаем и состояние, и свойства mpv.
+                    abLoop = PlayerLoopTimer.AbState()
+                    current.clearAbLoop()
+                    // chapter-list приходит ДО file-loaded, поэтому главы здесь
+                    // не сбрасываем — иначе свежий список будет затёрт.
+                }
+
+                "end-file" -> {
+                    if (PlayerEventReducer.isEof(event.reason)) {
+                        // end-file мог прийти после EOF-фолбэка по pause — не дублируем.
+                        if (terminalHandled) return@collect
+                    }
+                    handleEndFile(event.reason, event.error)
+                }
+            }
         }
     }
 
@@ -643,6 +1084,7 @@ fun PlayerScreen(
                 Key.DirectionUp -> { poke(); changeVolume(10); true }
                 Key.DirectionDown -> { poke(); changeVolume(-10); true }
                 Key.M -> { poke(); toggleMute(); true }
+                Key.F -> { poke(); onToggleFullscreen(); true }
                 Key.Escape -> { onBack(); true }
                 else -> false
             }
@@ -675,7 +1117,11 @@ fun PlayerScreen(
     ) {
         // resolveRetry пересоздаёт поверхность видео: «Повторить» после ошибки attach.
         key(resolveRetry) {
-            VideoBehindSurface(onPlayer = { player = it }, onError = { attachError = it })
+            VideoBehindSurface(
+                cornerRadiusPx = cornerRadiusPx,
+                onPlayer = { player = it },
+                onError = { attachError = it }
+            )
         }
 
         val error = attachError ?: resolveError
@@ -756,10 +1202,12 @@ fun PlayerScreen(
                 // Верхняя строка: назад, серии, озвучки, название | скорость.
                 Row(
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .widthIn(max = 900.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Назад", onClick = onBack)
                     if (episodeChoices.isNotEmpty()) {
@@ -782,6 +1230,49 @@ fun PlayerScreen(
                             },
                         )
                     }
+                    if (audioTracks.size > 1) {
+                        PlayerDropdownPill(
+                            prefix = "Аудио",
+                            options = audioTracks.map { DropdownOption(it.id.toString(), trackLabel(it)) },
+                            selectedId = currentAudioId?.toString(),
+                            onOpenChange = { anyMenuOpen = it },
+                            onSelect = { id ->
+                                val trackId = id.toIntOrNull() ?: return@PlayerDropdownPill
+                                scope.launch(Dispatchers.IO) { player?.setAudioTrack(trackId) }
+                            },
+                        )
+                    }
+                    if (subtitleTracks.isNotEmpty()) {
+                        PlayerDropdownPill(
+                            prefix = "Субтитры",
+                            options = buildList {
+                                add(DropdownOption(SUBTITLE_OFF_ID, "Выкл"))
+                                subtitleTracks.forEach {
+                                    add(DropdownOption(it.id.toString(), trackLabel(it)))
+                                }
+                            },
+                            selectedId = currentSubtitleId?.toString() ?: SUBTITLE_OFF_ID,
+                            onOpenChange = { anyMenuOpen = it },
+                            onSelect = { id ->
+                                val trackId = id.toIntOrNull()
+                                scope.launch(Dispatchers.IO) { player?.setSubtitleTrack(trackId) }
+                            },
+                        )
+                    }
+                    if (chapters.size > 1) {
+                        PlayerDropdownPill(
+                            prefix = "Главы",
+                            options = chapters.map { DropdownOption(it.index.toString(), chapterLabel(it)) },
+                            selectedId = currentChapterIndex?.toString(),
+                            onOpenChange = { anyMenuOpen = it },
+                            onSelect = { id ->
+                                val index = id.toIntOrNull() ?: return@PlayerDropdownPill
+                                // Сразу отражаем выбор; событие `chapter` подтвердит индекс.
+                                currentChapterIndex = index
+                                scope.launch(Dispatchers.IO) { player?.setChapter(index) }
+                            },
+                        )
+                    }
                     PlayerTitlePill(title = args.title)
                     Spacer(Modifier.weight(1f))
                     PlayerDropdownPill(
@@ -795,57 +1286,93 @@ fun PlayerScreen(
                             scope.launch(Dispatchers.IO) { player?.setSpeed(next) }
                         },
                     )
+                    PlayerIconButton(
+                        icon = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        contentDescription = if (isFullscreen) "Обычное окно" else "Полный экран",
+                        onClick = onToggleFullscreen,
+                    )
+                    PlayerIconButton(
+                        icon = Icons.Filled.Close,
+                        contentDescription = "Закрыть",
+                        onClick = onBack,
+                    )
                 }
 
-                // Центр: пауза/плей + пред./след. серия (как в mpvEx — только с сериями).
+                // Центр: ±10 c и пауза/плей, как в мобильных контролах.
+                // Пред./след. серия — только когда есть список серий.
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
                         val episodeIdx = episodeChoices.indexOfFirst { it.key == currentEpisodeKey }
                         val episodeNav = episodeChoices.size > 1
                         val canPrev = episodeNav && episodeIdx > 0
                         val canNext = episodeNav && episodeIdx < episodeChoices.lastIndex
+                        if (episodeNav) {
+                            PlayerRoundButton(
+                                icon = Icons.Filled.SkipPrevious,
+                                contentDescription = "Предыдущая серия",
+                                size = 56.dp,
+                                enabled = canPrev,
+                                onClick = { if (canPrev) switchEpisode(episodeChoices[episodeIdx - 1]) },
+                            )
+                        }
                         PlayerRoundButton(
-                            icon = Icons.Filled.SkipPrevious,
-                            contentDescription = "Предыдущая серия",
-                            size = 56.dp,
-                            enabled = canPrev,
-                            onClick = { if (canPrev) switchEpisode(episodeChoices[episodeIdx - 1]) },
+                            icon = Icons.Filled.Replay10,
+                            contentDescription = "Назад на 10 секунд",
+                            size = 64.dp,
+                            enabled = true,
+                            onClick = { seekBy(-SEEK_STEP_SECONDS) },
                         )
                         PlayerRoundButton(
                             icon = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
                             contentDescription = if (paused) "Играть" else "Пауза",
-                            size = 64.dp,
+                            size = 76.dp,
                             enabled = true,
                             onClick = ::togglePause,
                         )
                         PlayerRoundButton(
-                            icon = Icons.Filled.SkipNext,
-                            contentDescription = "Следующая серия",
-                            size = 56.dp,
-                            enabled = canNext,
-                            onClick = { if (canNext) switchEpisode(episodeChoices[episodeIdx + 1]) },
+                            icon = Icons.Filled.Forward10,
+                            contentDescription = "Вперёд на 10 секунд",
+                            size = 64.dp,
+                            enabled = true,
+                            onClick = { seekBy(SEEK_STEP_SECONDS) },
                         )
+                        if (episodeNav) {
+                            PlayerRoundButton(
+                                icon = Icons.Filled.SkipNext,
+                                contentDescription = "Следующая серия",
+                                size = 56.dp,
+                                enabled = canNext,
+                                onClick = { if (canNext) switchEpisode(episodeChoices[episodeIdx + 1]) },
+                            )
+                        }
                     }
                 }
 
                 // Низ: ряд кнопок над полосой прогресса с таймерами (SeekbarWithTimers).
                 Column(
                     modifier = Modifier
+                        .widthIn(max = 900.dp)
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val sleepTimerOptions = buildList {
+                        add(DropdownOption(SLEEP_TIMER_OFF_ID, PlayerLoopTimer.sleepTimerLabel(null)))
+                        PlayerLoopTimer.SLEEP_TIMER_OPTIONS.forEach { minutes ->
+                            val countdown = if (minutes == sleepTimerMinutes && sleepTimerRemainingSeconds > 0L) {
+                                " · ${PlayerLoopTimer.formatCountdown(sleepTimerRemainingSeconds)}"
+                            } else {
+                                ""
+                            }
+                            add(DropdownOption(minutes.toString(), PlayerLoopTimer.sleepTimerLabel(minutes) + countdown))
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        PlayerIconButton(
-                            if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                            if (paused) "Играть" else "Пауза",
-                            onClick = ::togglePause,
-                        )
                         Box {
                             PlayerIconButton(
                                 if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
@@ -888,6 +1415,23 @@ fun PlayerScreen(
                             if (muted) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
                             if (muted) "Включить звук" else "Без звука",
                             onClick = ::toggleMute,
+                        )
+                        PlayerPillButton(
+                            icon = Icons.Filled.Repeat,
+                            label = PlayerLoopTimer.abLabel(abLoop),
+                            contentDescription = "A-B повтор",
+                            active = abLoop.isActive,
+                            onClick = ::handleAbLoopClick,
+                        )
+                        PlayerDropdownPill(
+                            prefix = "Таймер",
+                            options = sleepTimerOptions,
+                            selectedId = sleepTimerMinutes?.toString() ?: SLEEP_TIMER_OFF_ID,
+                            onOpenChange = { anyMenuOpen = it },
+                            onSelect = { id ->
+                                sleepTimerMinutes = id.takeUnless { it == SLEEP_TIMER_OFF_ID }?.toIntOrNull()
+                                poke()
+                            },
                         )
                         Spacer(Modifier.weight(1f))
                         if (qualities.keys.size > 1) {
@@ -947,8 +1491,261 @@ fun PlayerScreen(
 
 private val SPEED_OPTIONS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 3f)
 
+/** Служебный id пункта «Выкл» в меню sleep-таймера. */
+private const val SLEEP_TIMER_OFF_ID = "off"
+
+/** Служебный id пункта «Выкл» в меню субтитров: mpv `sid=no`. */
+private const val SUBTITLE_OFF_ID = "off"
+
+/** Подпись главы: «1. Intro» либо «Глава 1», если названия нет. */
+private fun chapterLabel(chapter: MpvChapter): String {
+    val title = chapter.title?.takeIf { it.isNotBlank() }
+    return if (title != null) "${chapter.index + 1}. $title" else "Глава ${chapter.index + 1}"
+}
+
+/** Подпись дорожки: заголовок, язык, каналы, признак внешнего файла. */
+private fun trackLabel(track: MpvTrack): String {
+    val parts = buildList {
+        track.title?.takeIf { it.isNotBlank() }?.let(::add)
+        track.lang?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
+            ?.let { add(it.uppercase()) }
+        if (track.isAudio) {
+            track.channels?.takeIf { it > 0 }?.let { add(if (it == 1) "моно" else "$it ch") }
+        }
+        if (track.external) add("внешняя")
+    }
+    return parts.joinToString(" · ").ifEmpty {
+        if (track.isAudio) "Аудио ${track.id}" else "Субтитры ${track.id}"
+    }
+}
+
+/**
+ * Чистая логика событий mpv, отделённая от Compose: решения по `end-file`,
+ * выбору следующей серии и применению `time-pos`. UI-слой только выполняет
+ * действия, поэтому это поведение тестируется без окна и плеера.
+ */
+internal object PlayerEventReducer {
+
+    /** mpv_end_file_reason из client.h. */
+    const val END_FILE_REASON_EOF = 0
+    const val END_FILE_REASON_STOP = 2
+    const val END_FILE_REASON_QUIT = 3
+    const val END_FILE_REASON_ERROR = 4
+    const val END_FILE_REASON_REDIRECT = 5
+
+    sealed interface EndFileAction {
+        /** EOF, следующая серия найдена — переключить. */
+        data class PlayNext(val episodeKey: Int) : EndFileAction
+
+        /** Поток оборвался с ошибкой — показать error-card. */
+        data class ShowError(val message: String) : EndFileAction
+
+        /** EOF без следующей серии — остаться в конце, не падать. */
+        data object Finished : EndFileAction
+
+        /** Штатная остановка (loadfile replace/stop/quit/redirect). */
+        data object Ignore : EndFileAction
+    }
+
+    /**
+     * Ключ следующей серии или null, если текущая последняя/не найдена.
+     * Список ключей берётся из episodeChoices в порядке отображения.
+     */
+    fun nextEpisodeKey(currentEpisodeKey: Int, episodeKeys: List<Int>): Int? {
+        val index = episodeKeys.indexOf(currentEpisodeKey)
+        return if (index in 0 until episodeKeys.lastIndex) episodeKeys[index + 1] else null
+    }
+
+    fun isEof(reason: Int?): Boolean = reason == END_FILE_REASON_EOF
+
+    /**
+     * EOF (reason=0) уходит в PlayNext/Finished. Ошибкой считается только
+     * MPV_END_FILE_REASON_ERROR: reason!=0 бывает и у штатной остановки —
+     * loadfile replace приходит как STOP, а quit/redirect ошибкой не являются.
+     */
+    fun endFileAction(reason: Int?, errorCode: Int?, nextEpisodeKey: Int?): EndFileAction = when {
+        reason == END_FILE_REASON_EOF && nextEpisodeKey != null ->
+            EndFileAction.PlayNext(nextEpisodeKey)
+        reason == END_FILE_REASON_EOF -> EndFileAction.Finished
+        reason == END_FILE_REASON_ERROR -> EndFileAction.ShowError(endFileErrorMessage(errorCode))
+        else -> EndFileAction.Ignore
+    }
+
+    /** Понятный текст для error-card; код mpv сохраняем для диагностики. */
+    fun endFileErrorMessage(errorCode: Int?): String = when (errorCode) {
+        -10 -> "Не удалось загрузить поток (mpv: loading failed)"
+        -11 -> "Не удалось инициализировать аудиовыход (mpv: ao init failed)"
+        -12 -> "Не удалось инициализировать видеовыход (mpv: vo init failed)"
+        -13 -> "В потоке нет воспроизводимого содержимого (mpv: nothing to play)"
+        -14 -> "Неизвестный формат потока (mpv: unknown format)"
+        -15 -> "Формат потока не поддерживается (mpv: unsupported)"
+        -16 -> "Операция не поддерживается плеером (mpv: not implemented)"
+        else -> "Воспроизведение прервано (mpv error ${errorCode ?: "unknown"})"
+    }
+
+    /** Допуск у конца файла: pause там означает EOF при keep-open. */
+    const val EOF_POSITION_EPSILON_SECONDS = 0.5
+
+    /**
+     * С keep-open=always mpv не выгружает файл на EOF, поэтому end-file
+     * не приходит. В этот момент mpv сам ставит pause=true у последнего кадра —
+     * такой pause считаем EOF-сигналом, чтобы работали next episode/конец.
+     */
+    fun isEofPosition(position: Double, duration: Double): Boolean =
+        duration > 0.0 && position > 0.0 &&
+            position >= duration - EOF_POSITION_EPSILON_SECONDS
+
+    /** Пока пользователь тянет полосу, time-pos не должен затирать drag. */
+    fun shouldApplyTimePos(isSeeking: Boolean): Boolean = !isSeeking
+
+    /** Значение numeric property-change; null/unavailable и строки игнорируются. */
+    fun numberOrNull(value: JsonElement?): Double? {
+        val primitive = value as? JsonPrimitive ?: return null
+        return if (primitive.isNumber) primitive.asDouble else null
+    }
+
+    /** Значение flag property-change (pause/mute) с запасом под number/string. */
+    fun flagOrNull(value: JsonElement?): Boolean? {
+        val primitive = value as? JsonPrimitive ?: return null
+        return when {
+            primitive.isBoolean -> primitive.asBoolean
+            primitive.isNumber -> primitive.asInt != 0
+            primitive.isString -> when (primitive.asString.lowercase()) {
+                "yes", "true", "1" -> true
+                "no", "false", "0" -> false
+                else -> null
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * JSON track-list из `property-change`. Обычно value — primitive-строка
+     * с JSON-массивом, но при нестандартном наблюдении может прийти готовый
+     * массив; оба варианта приводим к строке для [parseMpvTrackList].
+     */
+    fun trackListJsonOrNull(value: JsonElement?): String? = nodeJsonOrNull(value)
+
+    /**
+     * JSON chapter-list из `property-change` — та же форма, что у track-list:
+     * строка с JSON-массивом либо готовый JSON-массив.
+     */
+    fun chapterListJsonOrNull(value: JsonElement?): String? = nodeJsonOrNull(value)
+
+    private fun nodeJsonOrNull(value: JsonElement?): String? = when {
+        value == null || value.isJsonNull -> null
+        value.isJsonPrimitive -> value.asString
+        else -> value.toString()
+    }
+
+    /** Целочисленное значение свойства (mpv `chapter` приходит int64); строки тоже принимаем. */
+    fun intOrNull(value: JsonElement?): Int? {
+        val primitive = value as? JsonPrimitive ?: return null
+        return when {
+            primitive.isNumber -> runCatching { primitive.asInt }.getOrNull()
+            primitive.isString -> primitive.asString.trim().toIntOrNull()
+            else -> null
+        }
+    }
+}
+
+/**
+ * Чистая логика A-B повтора и sleep-таймера: переходы по клику, валидация
+ * диапазона и подписи. UI только выполняет команды mpv, поэтому поведение
+ * тестируется без Compose и нативного плеера.
+ */
+internal object PlayerLoopTimer {
+
+    /** Точки A-B в секундах; null — точка ещё не поставлена. */
+    data class AbState(val a: Double? = null, val b: Double? = null) {
+        val isActive: Boolean get() = a != null
+    }
+
+    sealed interface AbClick {
+        /** Поставить A в текущую позицию. */
+        data class SetA(val seconds: Double) : AbClick
+
+        /** Поставить B — только если она строго позже A. */
+        data class SetB(val seconds: Double) : AbClick
+
+        /** Обе точки стоят: третий клик снимает повтор. */
+        data object Clear : AbClick
+
+        /** B не позже A: mpv не должен получить вывернутый диапазон. */
+        data object RejectedB : AbClick
+    }
+
+    /**
+     * Запас для B: mpv зацикливает, только пока текущая позиция не прошла B.
+     * Свойство доезжает до mpv на несколько миллисекунд позже клика, поэтому
+     * B без запаса может оказаться уже позади и loop не сработает.
+     */
+    const val AB_LOOP_B_MARGIN_SECONDS = 0.25
+
+    /** Точка B для mpv: клик + небольшой запас на задержку записи свойства. */
+    fun bPointForClick(positionSeconds: Double): Double =
+        positionSeconds + AB_LOOP_B_MARGIN_SECONDS
+
+    /**
+     * Следующий шаг по клику: A → B → clear. Если B не позже A, состояние
+     * не меняется ([AbClick.RejectedB]), чтобы пользователь мог перемотать
+     * и кликнуть снова.
+     */
+    fun onAbClick(state: AbState, positionSeconds: Double): AbClick {
+        val a = state.a
+        val b = state.b
+        return when {
+            a == null -> AbClick.SetA(positionSeconds)
+            b == null -> if (positionSeconds > a) AbClick.SetB(positionSeconds) else AbClick.RejectedB
+            else -> AbClick.Clear
+        }
+    }
+
+    /** Подпись пилюли: `A-B`, `A-B: 00:12–…`, `A-B: 00:12–00:45`. */
+    fun abLabel(state: AbState): String {
+        val a = state.a ?: return "A-B"
+        val b = state.b ?: return "A-B: ${formatTimestamp(a)}–…"
+        return "A-B: ${formatTimestamp(a)}–${formatTimestamp(b)}"
+    }
+
+    /** mm:ss, а с часа — h:mm:ss; некорректные/отрицательные значения — 00:00. */
+    fun formatTimestamp(seconds: Double): String {
+        val total = when {
+            !seconds.isFinite() || seconds <= 0.0 -> 0L
+            else -> seconds.toLong()
+        }
+        return formatClock(total)
+    }
+
+    /** Варианты sleep-таймера в минутах, как в mpvEx. */
+    val SLEEP_TIMER_OPTIONS = listOf(15, 30, 60, 90)
+
+    /** Подпись опции: `Выкл` либо `15 мин`. */
+    fun sleepTimerLabel(minutes: Int?): String =
+        if (minutes == null || minutes <= 0) "Выкл" else "$minutes мин"
+
+    /** Остаток sleep-таймера для подписи: mm:ss, с часа — h:mm:ss. */
+    fun formatCountdown(seconds: Long): String = formatClock(seconds.coerceAtLeast(0L))
+
+    private fun formatClock(totalSeconds: Long): String {
+        val h = totalSeconds / 3600
+        val m = (totalSeconds % 3600) / 60
+        val s = totalSeconds % 60
+        return if (h > 0) {
+            "$h:${m.pad2()}:${s.pad2()}"
+        } else {
+            "${m.pad2()}:${s.pad2()}"
+        }
+    }
+
+    private fun Long.pad2(): String = toString().padStart(2, '0')
+}
+
 /** Целевая позиция во время перетаскивания полосы (отображается вместо текущей). */
 private var seekPreviewPosition by mutableStateOf(0.0)
+
+/** True while the native Windows move loop is active: video follows at ~60 Hz. */
+private val playerWindowDragging = java.util.concurrent.atomic.AtomicBoolean(false)
 
 /** Круглая кнопка контролов mpvEx: Surface CircleShape surfaceContainer 0.55, иконка 20dp. */
 @Composable
@@ -960,7 +1757,7 @@ private fun PlayerIconButton(
 ) {
     Surface(
         modifier = modifier
-            .size(45.dp)
+            .size(52.dp)
             .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -973,7 +1770,57 @@ private fun PlayerIconButton(
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
-        Icon(imageVector = icon, contentDescription = contentDescription, tint = Color.White, modifier = Modifier.padding(12.dp).size(20.dp))
+        Icon(imageVector = icon, contentDescription = contentDescription, tint = Color.White, modifier = Modifier.padding(14.dp).size(24.dp))
+    }
+}
+
+/**
+ * Пилюля-кнопка с иконкой и подписью (A-B повтор): высота как у остальных
+ * контролов, accent-цвет при активном состоянии.
+ */
+@Composable
+private fun PlayerPillButton(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f),
+        contentColor = Color.White,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier
+            .height(50.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = true),
+                onClick = onClick,
+            ),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) accent else Color.White,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = label,
+                color = if (active) accent else Color.White,
+                fontSize = 14.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1120,10 +1967,11 @@ private fun PlayerSeekbar(
     val cs = MaterialTheme.colorScheme
     var dragTarget by remember { mutableStateOf<Float?>(null) }
     var trackWidthPx by remember { mutableStateOf(0f) }
+    val thumbPx = with(androidx.compose.ui.platform.LocalDensity.current) { 18.dp.toPx() }
     val progress = ((dragTarget ?: position) / duration).coerceIn(0f, 1f)
     Box(
         modifier = modifier
-            .height(26.dp)
+            .height(40.dp)
             .onSizeChanged { trackWidthPx = it.width.toFloat() }
             .pointerInput(duration) {
                 detectTapGestures(
@@ -1158,21 +2006,21 @@ private fun PlayerSeekbar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(5.dp)
-                .clip(RoundedCornerShape(3.dp))
+                .height(7.dp)
+                .clip(RoundedCornerShape(4.dp))
                 .background(Color.White.copy(alpha = 0.28f)),
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth(progress)
-                .height(5.dp)
-                .clip(RoundedCornerShape(3.dp))
+                .height(7.dp)
+                .clip(RoundedCornerShape(4.dp))
                 .background(cs.primary),
         )
         Box(
             modifier = Modifier
-                .offset { IntOffset((progress * trackWidthPx).roundToInt() - 7, 0) }
-                .size(13.dp)
+                .offset { IntOffset((progress * trackWidthPx).roundToInt() - (thumbPx / 2f).roundToInt(), 0) }
+                .size(18.dp)
                 .clip(CircleShape)
                 .background(cs.primary),
         )

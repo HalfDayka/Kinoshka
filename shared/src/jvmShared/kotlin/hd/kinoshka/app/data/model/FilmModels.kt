@@ -138,12 +138,16 @@ data class FilmDetails(
     @SerializedName("shortFilm") val shortFilm: Boolean? = null,
     @SerializedName("completed") val completed: Boolean? = null,
     @SerializedName("genres") val genres: List<NameOnly>? = null,
-    @SerializedName("countries") val countries: List<NameOnly>? = null
+    @SerializedName("countries") val countries: List<NameOnly>? = null,
+    /** Темы Shikimori: отдельная строка от жанров, как на сайте. */
+    @SerializedName("themes") val themes: List<NameOnly>? = null
 )
 
 data class NameOnly(
     @SerializedName("genre") val genre: String? = null,
-    @SerializedName("country") val country: String? = null
+    @SerializedName("country") val country: String? = null,
+    /** id жанра/темы Shikimori — по нему открывается каталог, а не текстовый поиск. */
+    @SerializedName("shikimoriGenreId") val shikimoriGenreId: Int? = null
 )
 
 data class FilterItem(

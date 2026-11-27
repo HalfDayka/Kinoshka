@@ -13,6 +13,27 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
+ * Watched-state decision shared by every save path: the current position crossed the user's
+ * watched threshold, the file ran to the end, or it was already flagged as watched.
+ * Pure so the threshold/EOF edge cases are unit-testable.
+ */
+internal fun computeWatchedStatePure(
+  currentPos: Int,
+  duration: Int,
+  lastPosition: Int,
+  previouslyWatched: Boolean,
+  watchedThresholdPercent: Int,
+): Boolean {
+  val durationSeconds = duration.toFloat()
+  val isFinished = durationSeconds > 0 && currentPos >= durationSeconds - 1
+  val progress = if (durationSeconds > 0) currentPos.toFloat() / durationSeconds else 0f
+  val isCurrentlyWatched = progress >= (watchedThresholdPercent / 100f)
+  val oldProgress = if (durationSeconds > 0) lastPosition.toFloat() / durationSeconds else 0f
+  val wasWatchedThisSession = oldProgress >= (watchedThresholdPercent / 100f)
+  return isCurrentlyWatched || isFinished || wasWatchedThisSession || previouslyWatched
+}
+
+/**
  * Storage path constants for Android's various storage locations.
  */
 private object StoragePaths {

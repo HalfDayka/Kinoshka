@@ -6,8 +6,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,6 +67,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,20 +97,26 @@ import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.model.SeasonItem
 import hd.kinoshka.app.data.model.canonicalSeriesEpisodes
 import hd.kinoshka.app.data.model.qualityBadgeLabel
+import hd.kinoshka.app.data.model.qualityRank
 import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.data.playback.SeriesProgressBridge
 import hd.kinoshka.app.data.source.AnimeStreamResolver
+import hd.kinoshka.app.data.source.AllohaApi
 import hd.kinoshka.app.data.source.CustomSource
 import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.WebmasterStreamSources
 import hd.kinoshka.app.data.source.HdrezkaApi
 import hd.kinoshka.app.data.source.MovieStreamResolver
 import hd.kinoshka.app.data.source.PlaybackSources
+import hd.kinoshka.app.data.source.RutubeApi
 import hd.kinoshka.app.ui.platform.rememberKinoPlatformActions
 import hd.kinoshka.app.ui.tv.rememberTvLayout
 import hd.kinoshka.app.util.log.KLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -120,7 +131,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * Рисуется как полноэкранный оверлей внутри DetailsScreen (без Dialog — так же, как
  * страница 18+ источников): back-навигацию отдаёт родитель. Загрузка попрогрессивная:
- * Kodik-каталог и прямые разборы (Turbo/VideoCDN/Collaps/Voidboost/Alloha/Veoveo)
+ * Kodik-каталог и прямые разборы (Turbo/VideoCDN/Collaps/Voidboost/Alloha)
  * резолвятся параллельно. Выключенные в настройках источники не запрашиваются,
  * скрытые — не показываются.
  */
@@ -207,8 +218,12 @@ private data class MovieDubGroup(
     val key: String,
     val title: String,
     val episodeCount: Int,
-    val sourcesCount: Int,
+    /** Человекочитаемые пары «источник + лучшее качество» для строки озвучки. */
+    val sourceLabels: List<String>,
     val qualityBadge: String?,
+    /** Raw height of the best ladder key (1080 for "1080p", 0 for Auto/unknown).
+     *  Keep it separate from the display badge: sorting "FHD" as a number always failed. */
+    val bestQualityRank: Int = 0,
     /** true, когда хоть один источник даба отдаёт настоящую лестницу (не голый Auto):
      *  такие дабы поднимаются выше Auto-only строк (мёртвый Collaps-мастер без бейджа
      *  больше не возглавляет список). */
@@ -217,8 +232,20 @@ private data class MovieDubGroup(
     val favoriteRank: Pair<Long, Int> = 0L to 0
 )
 
+/** Источник и его лучшее качество для конкретной серии. */
+private data class MovieEpisodeSource(
+    val sourceId: String,
+    val quality: String?
+)
+
 private const val MOVIE_SOURCE_TIMEOUT_MS = 25_000L
 private const val HDREZKA_SOURCE_TIMEOUT_MS = 45_000L
+private const val RUTUBE_SOURCE_TIMEOUT_MS = 25_000L
+/** Попытки финального резолва: холодный старт успевает догрузить каталог между ними. */
+private const val RESOLVE_MAX_ATTEMPTS = 3
+private const val RESOLVE_RETRY_DELAY_MS = 700L
+/** Пауза перед повтором сетевого каталога Kodik, если кандидаты ещё не приехали. */
+private const val KODIK_CATALOG_RETRY_MS = 600L
 private const val TAG = "MoviePicker"
 
 private fun normalizeDubKey(title: String): String =
@@ -285,10 +312,6 @@ private fun MovieSortButton(
         }
     }
 }
-
-private fun qualityRankLabel(label: String?): Int =
-    label?.removeSuffix("p")?.substringBefore(' ')?.toIntOrNull() ?: -1
-
 
 private fun steps(index: Int, showEpisodes: Boolean): MovieStep {
     val order = if (showEpisodes) listOf(MovieStep.EPISODE, MovieStep.DUB, MovieStep.SOURCE)
@@ -372,6 +395,10 @@ fun MoviePlaybackSelectionScreen(
     var selectedDub by remember { mutableStateOf<MovieDubGroup?>(null) }
     var isResolvingStream by remember { mutableStateOf(false) }
     var resolveError by remember { mutableStateOf<String?>(null) }
+    var resolveJob by remember { mutableStateOf<Job?>(null) }
+    // Выставляется в onDispose: поздний результат резолва не должен ни открыть плеер,
+    // ни показать тост после закрытия пикера.
+    var pickerDisposed by remember { mutableStateOf(false) }
 
     val sourceStatesFlow = remember(request) {
         MutableStateFlow<Map<String, MovieSourceLoadState>>(emptyMap())
@@ -427,6 +454,19 @@ fun MoviePlaybackSelectionScreen(
         }
     }
 
+    fun applyDirectParsePartial(parse: DdbbStreamResolver.SourceParse) {
+        val sourceId = PlaybackSources.ddbbSourceNameToId(parse.sourceName) ?: parse.sourceName.uppercase()
+        if (sourceId in disabled) return
+        val options = optionsFromParse(parse, isSeries)
+        sourceStatesFlow.update { current ->
+            if (current[sourceId] is MovieSourceLoadState.Ready) current
+            else current + (
+                sourceId to if (options.isEmpty()) MovieSourceLoadState.Empty
+                else MovieSourceLoadState.Ready(options)
+            )
+        }
+    }
+
     fun startBulk() {
         if (bulkStarted) return
         bulkStarted = true
@@ -438,7 +478,8 @@ fun MoviePlaybackSelectionScreen(
                         disabledIds = disabled,
                         imdbId = request.imdbId,
                         customSources = filmCustoms,
-                        isSeries = isSeries
+                        isSeries = isSeries,
+                        onParse = { parse -> applyDirectParsePartial(parse) }
                     )
                 }.await()
             }
@@ -493,6 +534,26 @@ fun MoviePlaybackSelectionScreen(
         }
     }
 
+    /** Rutube needs the title/year from [request]; the public search API has no KP lookup. */
+    fun startRutube() {
+        if (PlaybackSources.RUTUBE !in visibleSources) return
+        if (sourceStatesFlow.value[PlaybackSources.RUTUBE] is MovieSourceLoadState.Loading) return
+        sourceStatesFlow.update { it + (PlaybackSources.RUTUBE to MovieSourceLoadState.Loading) }
+        scope.launch {
+            val parse = withTimeoutOrNull(RUTUBE_SOURCE_TIMEOUT_MS) {
+                scope.async(Dispatchers.IO) { RutubeApi.resolve(request) }.await()
+            }
+            if (parse != null) {
+                applyDirectParses(listOf(parse))
+            } else {
+                sourceStatesFlow.update { current ->
+                    if (current[PlaybackSources.RUTUBE] is MovieSourceLoadState.Ready) current
+                    else current + (PlaybackSources.RUTUBE to MovieSourceLoadState.Empty)
+                }
+            }
+        }
+    }
+
     fun startKodik() {
         if (PlaybackSources.KODIK !in visibleSources) return
         if (sourceStatesFlow.value[PlaybackSources.KODIK] is MovieSourceLoadState.Loading) return
@@ -521,6 +582,7 @@ fun MoviePlaybackSelectionScreen(
             if (state is MovieSourceLoadState.Loading || state is MovieSourceLoadState.Ready) return@forEach
             if (id == PlaybackSources.KODIK) startKodik()
             else if (id == PlaybackSources.HDREZKA) startHdrezka()
+            else if (id == PlaybackSources.RUTUBE) startRutube()
             else {
                 sourceStatesFlow.update { it + (id to MovieSourceLoadState.Loading) }
                 startBulk()
@@ -536,6 +598,17 @@ fun MoviePlaybackSelectionScreen(
         } else if (sourceId == PlaybackSources.HDREZKA) {
             sourceStatesFlow.update { it - sourceId }
             startHdrezka()
+        } else if (sourceId == PlaybackSources.RUTUBE) {
+            sourceStatesFlow.update { it - sourceId }
+            startRutube()
+        } else if (sourceId == PlaybackSources.ALLOHA) {
+            // The catalog caches protected iframes for 10 min; an explicit retry must
+            // re-harvest a fresh signed URL instead of replaying the dead one.
+            AllohaApi.evict(request.kinopoiskId ?: 0)
+            DdbbStreamResolver.evictAllohaHarvestCache()
+            bulkStarted = false
+            sourceStatesFlow.update { it - sourceId }
+            startBulk()
         } else {
             bulkStarted = false
             sourceStatesFlow.update { it + (sourceId to MovieSourceLoadState.Loading) }
@@ -551,13 +624,18 @@ fun MoviePlaybackSelectionScreen(
         sourceStatesFlow.update { current ->
             var next = current
             for (id in visibleSources) {
-                if (id == PlaybackSources.KODIK || id == PlaybackSources.HDREZKA) continue
+                if (id == PlaybackSources.KODIK || id == PlaybackSources.HDREZKA ||
+                    id == PlaybackSources.RUTUBE
+                ) {
+                    continue
+                }
                 if (next[id] == null) next = next + (id to MovieSourceLoadState.Loading)
             }
             next
         }
         startKodik()
         startHdrezka()
+        startRutube()
         val customIds = filmCustoms.map { it.id }
         if (!bulkStarted || bulkCustomsKey != customIds.joinToString()) {
             bulkStarted = false
@@ -582,14 +660,27 @@ fun MoviePlaybackSelectionScreen(
     val dubGroups = remember(allOptions, playbackUsage, dubMediaKey) {
         allOptions.groupBy { normalizeDubKey(it.dubTitle) }.map { (key, variants) ->
             val bestTitle = variants.maxByOrNull { it.episodes.size }?.dubTitle?.trim().orEmpty()
-            val bestQuality = variants.flatMap { it.episodes }.flatMap { it.ladder.keys }
-                .maxByOrNull { q -> q.removeSuffix("p").toIntOrNull() ?: -1 }
+            val qualityKeys = variants.flatMap { it.episodes }.flatMap { it.ladder.keys }
+            val bestQuality = qualityKeys.maxByOrNull { qualityRank(it) }
+            val bestQualityRank = qualityKeys.maxOfOrNull { qualityRank(it) } ?: 0
+            val sourceLabels = variants.groupBy { it.sourceId }
+                .entries
+                .sortedBy { sourceRankForPicker(it.key) }
+                .map { (sourceId, opts) ->
+                    val quality = opts.flatMap { it.episodes }.flatMap { it.ladder.keys }
+                        .maxByOrNull { qualityRank(it) }
+                    listOfNotNull(
+                        PlaybackSources.displayName(sourceId),
+                        qualityBadgeLabel(quality)
+                    ).joinToString(" ")
+                }
             MovieDubGroup(
                 key = key,
                 title = bestTitle.ifBlank { "Озвучка" },
                 episodeCount = variants.maxOf { it.episodes.size },
-                sourcesCount = variants.map { it.sourceId }.distinct().size,
+                sourceLabels = sourceLabels,
                 qualityBadge = qualityBadgeLabel(bestQuality),
+                bestQualityRank = bestQualityRank,
                 hasQuality = variants.any { opt ->
                     opt.episodes.any { ep -> ep.ladder.keys.any { q -> !q.equals("Auto", ignoreCase = true) } }
                 },
@@ -644,6 +735,26 @@ fun MoviePlaybackSelectionScreen(
             .mapValues { (_, list) ->
                 list.flatMap { it.ladder.keys }.maxByOrNull { q -> q.removeSuffix("p").toIntOrNull() ?: -1 }
             }
+    }
+    // Серия → какие источники её отдают и с каким качеством: в плитке серии это честнее,
+    // чем просто «N озвучек».
+    val episodeSources = remember(allOptions, selectedSeason) {
+        val byKey = LinkedHashMap<Pair<Int, Int>, LinkedHashMap<String, MovieEpisodeSource>>()
+        allOptions.forEach { opt ->
+            opt.episodes
+                .filter { if (selectedSeason > 0) it.season == selectedSeason else true }
+                .forEach { ep ->
+                    val key = seasonEpisodeKey(ep.season, ep.number)
+                    val quality = qualityBadgeLabel(
+                        ep.ladder.keys.maxByOrNull { q -> q.removeSuffix("p").toIntOrNull() ?: -1 }
+                    )
+                    byKey.getOrPut(key) { LinkedHashMap() }
+                        .putIfAbsent(opt.sourceId, MovieEpisodeSource(opt.sourceId, quality))
+                }
+        }
+        byKey.mapValues { (_, sources) ->
+            sources.values.sortedBy { sourceRankForPicker(it.sourceId) }
+        }
     }
     val hasSeriesStructure = remember(allOptions) {
         allOptions.flatMap { it.episodes }.map { seasonEpisodeKey(it.season, it.number) }.distinct().size > 1
@@ -706,6 +817,17 @@ fun MoviePlaybackSelectionScreen(
                 normalizeDubKey(opt.dubTitle) == dub.key &&
                     opt.episodes.any { seasonEpisodeKey(it.season, it.number) == selectedEpisodeKey }
             }
+        }
+    }
+
+    // A single voiceover needs no choice page: pick it and jump straight to the source step.
+    // For series this runs after the episode is chosen, so the episode step is never skipped.
+    val autoStep = steps(currentStepIndex, showEpisodes)
+    LaunchedEffect(prefsReady, autoStep, visibleDubs.size, allOptions.size, selectedEpisodeKey) {
+        if (!prefsReady) return@LaunchedEffect
+        if (autoStep == MovieStep.DUB && visibleDubs.size == 1 && allOptions.isNotEmpty()) {
+            selectedDub = visibleDubs.first()
+            currentStepIndex += 1
         }
     }
 
@@ -795,60 +917,180 @@ fun MoviePlaybackSelectionScreen(
         }
     }
 
+    val allSettled = prefsReady && visibleSources.all {
+        val s = sourceStates[it]
+        s is MovieSourceLoadState.Ready || s is MovieSourceLoadState.Empty || s is MovieSourceLoadState.Failed
+    }
+
+    // Быстрый тап «Смотреть → серия → озвучка → источник» случается до того, как
+    // догрузились каталог Kodik и разборы ddbb. Каждая попытка резолва обязана читать
+    // актуальное состояние, а не снимок момента тапа.
+    val latestRequest = rememberUpdatedState(request)
+    val latestAllSettled = rememberUpdatedState(allSettled)
+    val latestKodikCandidates = rememberUpdatedState(kodikCandidates)
+    val latestDirectParses = rememberUpdatedState(directParses)
+    val latestAllOptions = rememberUpdatedState(allOptions)
+
+    // Уход с пикера (назад/крестик/успешный выбор) отменяет резолв: поздний результат
+    // не должен ни открыть плеер, ни показать тост уже после закрытия экрана.
+    DisposableEffect(Unit) {
+        onDispose {
+            pickerDisposed = true
+            resolveJob?.cancel()
+        }
+    }
+
     fun resolveAndPlay(option: MoviePickerOption, season: Int, number: Int) {
+        // Двойной тап по строке источника: первый резолв уже идёт и сам откроет плеер.
+        if (isResolvingStream) return
         resolveError = null
         isResolvingStream = true
-        scope.launch {
+        resolveJob?.cancel()
+        resolveJob = scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
-                    resolveMoviePick(
-                        request = request,
-                        displayTitle = displayTitle,
-                        isSeries = showEpisodes,
-                        option = option,
-                        season = season,
-                        number = number,
-                        kodikCandidates = kodikCandidates,
-                        directParses = directParses,
-                        allOptions = allOptions,
-                        profile = profile
+                var result: MoviePickerResult? = null
+                var attempt = 0
+                while (result == null && attempt < RESOLVE_MAX_ATTEMPTS) {
+                    attempt++
+                    result = withContext(Dispatchers.IO) {
+                        resolveMoviePick(
+                            request = latestRequest.value,
+                            displayTitle = displayTitle,
+                            isSeries = showEpisodes,
+                            option = option,
+                            season = season,
+                            number = number,
+                            kodikCandidates = latestKodikCandidates.value,
+                            directParses = latestDirectParses.value,
+                            allOptions = latestAllOptions.value,
+                            profile = profile,
+                            // A retry after a failed load must not replay the cached
+                            // signed userplay URL: that token is already dead.
+                            forceAllohaRefresh = attempt > 1
+                        )
+                    }
+                    if (result != null) break
+                    // Недогруженные источники успеют доехать между попытками; на
+                    // устаканенных данных даём один шанс транзиентной ошибке провайдера.
+                    val settled = latestAllSettled.value
+                    val retry = attempt < RESOLVE_MAX_ATTEMPTS && (!settled || attempt < 2)
+                    if (!retry) break
+                    KLog.w(
+                        TAG,
+                        "Pick resolve attempt $attempt returned null (settled=$settled, " +
+                            "kodik=${latestKodikCandidates.value.size}, direct=${latestDirectParses.value.size}), " +
+                            "retrying in ${RESOLVE_RETRY_DELAY_MS}ms"
                     )
+                    delay(RESOLVE_RETRY_DELAY_MS)
                 }
-                isResolvingStream = false
-                if (result != null) {
-                    onMovieSelected(result)
+                if (pickerDisposed) return@launch
+                // The chosen row can be a single dead provider (expired Alloha token,
+                // lazy VideoHub link removed upstream). Try the other playable rows of
+                // the same episode before declaring that no stream exists.
+                if (result == null) {
+                    val fallbackOptions = latestAllOptions.value
+                        .asSequence()
+                        .filter { candidate -> candidate !== option }
+                        .filter { candidate ->
+                            if (showEpisodes) {
+                                candidate.episodes.any { it.season == season && it.number == number } ||
+                                    candidate.episodes.isEmpty()
+                            } else {
+                                candidate.movieUrls.isNotEmpty() || candidate.episodes.isNotEmpty()
+                            }
+                        }
+                        .sortedWith(
+                            compareBy(
+                                { it.sourceId == option.sourceId },
+                                { sourceRankForPicker(it.sourceId) }
+                            )
+                        )
+                        .take(4)
+                        .toList()
+                    for (fallback in fallbackOptions) {
+                        if (pickerDisposed) return@launch
+                        KLog.w(
+                            TAG,
+                            "Pick fallback: ${option.sourceId}/${option.dubTitle} failed, " +
+                                "trying ${fallback.sourceId}/${fallback.dubTitle}"
+                        )
+                        result = withContext(Dispatchers.IO) {
+                            resolveMoviePick(
+                                request = latestRequest.value,
+                                displayTitle = displayTitle,
+                                isSeries = showEpisodes,
+                                option = fallback,
+                                season = season,
+                                number = number,
+                                kodikCandidates = latestKodikCandidates.value,
+                                directParses = latestDirectParses.value,
+                                allOptions = latestAllOptions.value,
+                                profile = profile,
+                                forceAllohaRefresh = true
+                            )
+                        }
+                        if (result != null) break
+                    }
+                }
+                val resolved = result
+                if (resolved != null) {
+                    onMovieSelected(resolved)
                     onDismissRequest()
                 } else {
+                    // Ошибку показываем только после последней попытки.
                     resolveError = "Не удалось получить видеопоток"
                     platformActions.showToast("Не удалось получить видеопоток")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (!pickerDisposed) {
+                    resolveError = "Ошибка при запуске плеера: ${e.message}"
+                    KLog.w(TAG, "resolveAndPlay failed", e)
+                    platformActions.showToast("Ошибка при запуске плеера")
+                }
+            } finally {
                 isResolvingStream = false
-                resolveError = "Ошибка при запуске плеера: ${e.message}"
-                KLog.w(TAG, "resolveAndPlay failed", e)
-                platformActions.showToast("Ошибка при запуске плеера")
+                resolveJob = null
             }
         }
     }
 
     fun handleBack() {
         if (currentStepIndex > 0) {
-            currentStepIndex--
-            when (steps(currentStepIndex, showEpisodes)) {
-                MovieStep.EPISODE -> selectedEpisodeKey = null
-                MovieStep.DUB -> selectedDub = null
-                MovieStep.SOURCE -> Unit
+            val previousIndex = currentStepIndex - 1
+            val previousStep = steps(previousIndex, showEpisodes)
+            if (previousStep == MovieStep.DUB && visibleDubs.size == 1) {
+                // The single-dub page was skipped automatically: go to the step before it.
+                selectedDub = visibleDubs.firstOrNull()
+                val beforeDub = previousIndex - 1
+                if (beforeDub < 0) {
+                    onDismissRequest()
+                } else {
+                    currentStepIndex = beforeDub
+                    when (steps(beforeDub, showEpisodes)) {
+                        MovieStep.EPISODE -> selectedEpisodeKey = null
+                        MovieStep.DUB -> selectedDub = null
+                        MovieStep.SOURCE -> Unit
+                    }
+                }
+            } else {
+                currentStepIndex = previousIndex
+                when (previousStep) {
+                    MovieStep.EPISODE -> selectedEpisodeKey = null
+                    MovieStep.DUB -> selectedDub = null
+                    MovieStep.SOURCE -> Unit
+                }
             }
         } else {
             onDismissRequest()
         }
     }
 
-    val allSettled = prefsReady && visibleSources.all {
-        val s = sourceStates[it]
-        s is MovieSourceLoadState.Ready || s is MovieSourceLoadState.Empty || s is MovieSourceLoadState.Failed
-    }
     val isLoadingSources = !allSettled
+    // Once at least one source has rows, the picker is usable: keep the remaining lookups
+    // running in the background but stop showing a global "loading N/M" bar.
+    val hasReadySources = sourceStates.values.any { it is MovieSourceLoadState.Ready }
     val errorMessage = if (allSettled && allOptions.isEmpty()) {
         when {
             visibleSources.isEmpty() -> "Все источники выключены — включите их в настройках."
@@ -900,7 +1142,22 @@ fun MoviePlaybackSelectionScreen(
         modifier = Modifier.fillMaxSize().focusGroup(),
         color = MaterialTheme.colorScheme.background
     ) {
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        // На широких экранах (ПК/TV) не растягиваем телефонный мастер на всю
+        // ширину: центрированная панель ~62% окна читается как мастер выбора,
+        // а не как длинные полоски по краям монитора.
+        AdaptiveContentFrame(
+            modifier = Modifier.fillMaxSize(),
+            widthFraction = 0.68f,
+            maxContentWidth = 1320.dp,
+            wideFrom = 600.dp,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -933,7 +1190,7 @@ fun MoviePlaybackSelectionScreen(
                 }
             }
 
-            AnimatedVisibility(visible = isLoadingSources) {
+            AnimatedVisibility(visible = isLoadingSources && !hasReadySources) {
                 val settled = visibleSources.count {
                     val s = sourceStates[it]
                     s is MovieSourceLoadState.Ready || s is MovieSourceLoadState.Empty || s is MovieSourceLoadState.Failed
@@ -1010,6 +1267,7 @@ fun MoviePlaybackSelectionScreen(
                                     episodes = mergedEpisodes,
                                     dubCounts = episodeDubCounts,
                                     bestQualities = episodeBestQuality,
+                                    sourcesByEpisode = episodeSources,
                                     kinopoiskSeasons = seasons,
                                     profile = profile,
                                     episodeProgress = episodeProgress,
@@ -1125,6 +1383,7 @@ fun MoviePlaybackSelectionScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
         }
+        }
     }
 }
 
@@ -1236,16 +1495,34 @@ private suspend fun resolveMoviePick(
     kodikCandidates: List<KodikMovieCandidate>,
     directParses: List<DdbbStreamResolver.SourceParse>,
     allOptions: List<MoviePickerOption>,
-    profile: UserFilmProfile?
+    profile: UserFilmProfile?,
+    forceAllohaRefresh: Boolean = false
 ): MoviePickerResult? {
     val kpId = request.kinopoiskId ?: 0
+    val kodikResolveCandidates = kodikCandidates.ifEmpty { null }
+
+    // Пустой список кандидатов означает, что resolveEpisode сам пойдёт в сетевой каталог
+    // Kodik и может обогнать загрузку каталога пикером. Одна короткая пауза и второй
+    // заход обычно попадают в прогретый кэш вместо гонки двух параллельных поисков.
+    suspend fun resolveKodikEpisode(ref: MovieEpisodeRef, translationId: String?): MovieStreamResult {
+        val first = MovieStreamResolver.resolveEpisode(request, ref, kodikResolveCandidates, translationId)
+        if (first is MovieStreamResult.Success || kodikResolveCandidates != null) return first
+        val reason = (first as? MovieStreamResult.Unavailable)?.reason
+        KLog.w(
+            TAG,
+            "Kodik resolve without loaded candidates failed (${reason?.name ?: "unknown"}), retrying in ${KODIK_CATALOG_RETRY_MS}ms"
+        )
+        delay(KODIK_CATALOG_RETRY_MS)
+        return MovieStreamResolver.resolveEpisode(request, ref, null, translationId)
+    }
+
     return if (option.sourceId == PlaybackSources.KODIK) {
         if (isSeries) {
             val ref = MovieEpisodeRef(season, number, null, "")
-            val resolved = MovieStreamResolver.resolveEpisode(request, ref, kodikCandidates.ifEmpty { null }, option.translationId)
+            val resolved = resolveKodikEpisode(ref, option.translationId)
             val success = resolved as? MovieStreamResult.Success ?: run {
                 // Мёртвая ссылка даба не роняет запуск: пробуем без привязки к дабу.
-                MovieStreamResolver.resolveEpisode(request, ref, kodikCandidates.ifEmpty { null }) as? MovieStreamResult.Success
+                MovieStreamResolver.resolveEpisode(request, ref, kodikResolveCandidates) as? MovieStreamResult.Success
             } ?: return null
             // Выбранный даб — первым: union-список переуказывает серии на его ссылки,
             // иначе плеер стартовал бы с url алфавитно-первого даба («включилась другая озвучка»).
@@ -1296,41 +1573,73 @@ private suspend fun resolveMoviePick(
             )
         }
     } else {
-        val targetUrl = if (isSeries) {
+        val rawTargetUrl = if (isSeries) {
             option.episodes.firstOrNull { it.season == season && it.number == number }?.url
                 ?: option.episodes.firstOrNull()?.url
         } else {
             option.movieUrls.firstOrNull() ?: option.episodes.firstOrNull()?.url
         } ?: return null
+        // The picker may sit open for minutes; Alloha's protected iframe token expires.
+        // Re-fetch the catalog right before the WebView boot and use the fresh iframe of
+        // the selected dub/episode. The old URL is only a fallback if the API is down.
+        val freshAllohaUrl = if (option.sourceId == PlaybackSources.ALLOHA) {
+            freshAllohaIframe(option, kpId, isSeries, season, number)
+        } else null
+        val targetUrl = freshAllohaUrl ?: rawTargetUrl
         val pickedEp = option.episodes.firstOrNull { it.url == targetUrl }
+        val videoHubStream = if (hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(targetUrl)) {
+            hd.kinoshka.app.data.source.VideoHubApi.resolveLazy(targetUrl)
+        } else null
+        if (hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(targetUrl) && videoHubStream == null) {
+            KLog.w("MoviePicker", "VideoHub resolve failed for $targetUrl")
+            return null
+        }
+        val allohaStream = if (option.sourceId == PlaybackSources.ALLOHA) {
+            DdbbStreamResolver.resolveAllohaIframe(
+                targetUrl,
+                forceRefresh = forceAllohaRefresh || freshAllohaUrl != null
+            )
+        } else null
+        if (option.sourceId == PlaybackSources.ALLOHA && allohaStream == null) {
+            KLog.w("MoviePicker", "Alloha harvest failed for $targetUrl")
+            return null
+        }
         val rawLadder = pickedEp?.ladder?.ifEmpty { null }
             ?: directParses.flatMap { it.ladders.entries }.firstOrNull { it.key == targetUrl }?.value
             ?: mapOf("Auto" to targetUrl)
-        val headers = pickedEp?.headers?.ifEmpty { null }
+        val headers = videoHubStream?.headers?.ifEmpty { null }
+            ?: allohaStream?.headers?.ifEmpty { null }
+            ?: pickedEp?.headers?.ifEmpty { null }
             ?: directParses.firstNotNullOfOrNull { it.headersByUrl[targetUrl] }
             ?: directParses.firstOrNull { it.url == targetUrl }?.headers
             ?: DdbbStreamResolver.directHeaders(kpId, targetUrl).ifEmpty { null }
             ?: DdbbStreamResolver.directHeaders(kpId)
-        val ladder = if (option.sourceId == PlaybackSources.COLLAPS) {
-            WebmasterStreamSources.collapsQualityLadder(
-                targetUrl,
-                pickedEp?.audioTrackIndex ?: 0,
-                headers
-            ) ?: rawLadder
-        } else {
-            rawLadder
-        }
+        val ladder = videoHubStream?.qualities
+            ?: allohaStream?.qualities
+            ?: if (option.sourceId == PlaybackSources.COLLAPS) {
+                WebmasterStreamSources.collapsQualityLadder(
+                    targetUrl,
+                    pickedEp?.audioTrackIndex ?: 0,
+                    headers
+                ) ?: rawLadder
+            } else {
+                rawLadder
+            }
         val bestKey = QUALITY_PREFERENCE_DESC.firstOrNull { ladder.containsKey(it) } ?: ladder.keys.firstOrNull() ?: "Auto"
-        val stream = AnimeMediaStream(
-            // Keep the provider's original URL as the fallback/cast/health target; Auto in the
-            // player resolves the best concrete rung (an EDL for Collaps) from `qualities`.
-            url = targetUrl,
-            qualities = ladder,
-            headers = headers,
-            quality = bestKey,
-            audioTrackIndex = pickedEp?.audioTrackIndex
-        )
+        val stream = videoHubStream?.copy(quality = bestKey)
+            ?: allohaStream?.copy(quality = bestKey)
+            ?: AnimeMediaStream(
+                // Keep the provider's original URL as the fallback/cast/health target; Auto in the
+                // player resolves the best concrete rung (an EDL for Collaps) from `qualities`.
+                url = targetUrl,
+                qualities = ladder,
+                headers = headers,
+                quality = bestKey,
+                audioTrackIndex = pickedEp?.audioTrackIndex
+            )
         if (isSeries) {
+            // null — разборы ещё не доехали (холодный старт): внешний retry повторит
+            // с уже заполненными directParses/allOptions.
             val context = buildDirectSeriesContext(
                 request, displayTitle, directParses, season, number, profile,
                 pickedDubId = option.translationId,
@@ -1362,6 +1671,34 @@ private suspend fun resolveMoviePick(
             )
         }
     }
+}
+
+/**
+ * Fresh protected iframe of the selected Alloha dub/episode. The catalog itself is
+ * stable, but the `token_movie` inside each iframe is short-lived; using a picker row
+ * that was parsed a few minutes ago produced an immediate 403 in the player.
+ */
+private suspend fun freshAllohaIframe(
+    option: MoviePickerOption,
+    kinopoiskId: Int,
+    isSeries: Boolean,
+    season: Int,
+    number: Int,
+): String? {
+    if (kinopoiskId <= 0) return null
+    val parse = runCatching {
+        hd.kinoshka.app.data.source.AllohaApi.evict(kinopoiskId)
+        hd.kinoshka.app.data.source.AllohaApi.fetch(kinopoiskId)
+    }.getOrNull() ?: return null
+    val url = if (isSeries) {
+        val tracks = parse.tracks.filter { it.seasonNumber == season && it.episodeNumber == number }
+        (tracks.firstOrNull { it.dubTitle == option.dubTitle || it.dubId == option.translationId }
+            ?: tracks.firstOrNull())?.playerUrl
+    } else {
+        parse.voiceRows.firstOrNull { it.first == option.dubTitle }?.second
+            ?: parse.voiceRows.firstOrNull()?.second
+    }
+    return url?.takeIf { hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(it) }
 }
 
 /** Строки дропдауна озвучек плеера для фильма + подготовленные потоки (выбранный даб). */
@@ -1502,6 +1839,7 @@ private fun MovieEpisodeStep(
     episodes: List<MoviePickerEpisode>,
     dubCounts: Map<Pair<Int, Int>, Int>,
     bestQualities: Map<Pair<Int, Int>, String?>,
+    sourcesByEpisode: Map<Pair<Int, Int>, List<MovieEpisodeSource>> = emptyMap(),
     kinopoiskSeasons: List<SeasonItem>,
     profile: UserFilmProfile?,
     episodeProgress: Map<Pair<Int, Int>, Float> = emptyMap(),
@@ -1549,8 +1887,11 @@ private fun MovieEpisodeStep(
         }
         if (resumeEpisode != null) {
             item(key = "resume-suggestion") {
+                val interaction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = { onResumeSelected(resumeEpisode) },
+                    interactionSource = interaction,
+                    border = focusRowBorder(interaction),
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                     modifier = Modifier
@@ -1644,8 +1985,11 @@ private fun MovieEpisodeStep(
                     ?.let { it.nameRu?.takeIf { n -> n.isNotBlank() } ?: it.nameEn }
                 val title = kpTitle?.takeIf { it.isNotBlank() }
                     ?: ep.title?.takeIf { hasRealTitle(it, ep.season, ep.number) }
+                val interaction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = { onEpisodeSelected(key) },
+                    interactionSource = interaction,
+                    border = focusRowBorder(interaction),
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
@@ -1662,22 +2006,10 @@ private fun MovieEpisodeStep(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier.size(32.dp).clip(CircleShape)
-                                .background(
-                                    if (watched) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (watched) Icons.Filled.Check else Icons.Filled.PlayArrow,
-                                contentDescription = if (watched) "Просмотрено" else null,
-                                tint = if (watched) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
+                        // Иконка состояния как в beta.2: светлая галочка — просмотрено,
+                        // тёмный Play — ещё нет.
+                        EpisodeStatusBadge(watched = watched, size = 40.dp)
+                        Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -1725,6 +2057,22 @@ private fun MovieEpisodeStep(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            val sourceLabel = sourcesByEpisode[key].orEmpty()
+                                .joinToString(" · ") { source ->
+                                    listOfNotNull(
+                                        PlaybackSources.displayName(source.sourceId),
+                                        source.quality
+                                    ).joinToString(" ")
+                                }
+                            if (sourceLabel.isNotBlank()) {
+                                Text(
+                                    text = sourceLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1782,6 +2130,13 @@ private fun TileBadge(text: String) {
     }
 }
 
+/** Focus ring for picker rows: keyboard/D-pad focus must be visible without a ripple. */
+@Composable
+private fun focusRowBorder(interaction: MutableInteractionSource): BorderStroke? {
+    val focused by interaction.collectIsFocusedAsState()
+    return if (focused) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+}
+
 @Composable
 private fun MovieDubStep(
     dubs: List<MovieDubGroup>,
@@ -1797,13 +2152,16 @@ private fun MovieDubStep(
         when (sortMode) {
             MovieSortMode.DEFAULT -> dubs
             MovieSortMode.QUALITY -> dubs.sortedWith(
-                compareByDescending<MovieDubGroup> { qualityRankLabel(it.qualityBadge) }
-                    .thenByDescending { it.hasQuality }
-                    .thenByDescending { it.episodeCount }
+                Comparator { a, b ->
+                    MoviePickerSort.byQuality.compare(
+                        MoviePickerSort.key(a.bestQualityRank, a.hasQuality, a.episodeCount),
+                        MoviePickerSort.key(b.bestQualityRank, b.hasQuality, b.episodeCount)
+                    )
+                }
             )
             MovieSortMode.EPISODES -> dubs.sortedWith(
                 compareByDescending<MovieDubGroup> { it.episodeCount }
-                    .thenByDescending { qualityRankLabel(it.qualityBadge) }
+                    .thenByDescending { it.bestQualityRank }
             )
         }
     }
@@ -1843,8 +2201,11 @@ private fun MovieDubStep(
             items(sortedDubs.size, key = { index -> sortedDubs[index].key }) { index ->
                 val dub = sortedDubs[index]
                 val downloaded = downloadedCountFor(dub)
+                val interaction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = { onDubSelected(dub) },
+                    interactionSource = interaction,
+                    border = focusRowBorder(interaction),
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
@@ -1880,11 +2241,16 @@ private fun MovieDubStep(
                             Text(
                                 buildString {
                                     append(if (dub.episodeCount > 1) "${dub.episodeCount} серий" else "Фильм")
-                                    append(" • ${PlaybackSources.sourcesCountLabel(dub.sourcesCount)}")
+                                    if (dub.sourceLabels.isNotEmpty()) {
+                                        append(" • ")
+                                        append(dub.sourceLabels.joinToString(" · "))
+                                    }
                                     if (downloaded > 0) append(" • скачано: $downloaded")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (downloaded > 0) {
@@ -1927,9 +2293,14 @@ private fun MovieSourceStep(
     initialFocusRequester: FocusRequester? = null
 ) {
     var sortMode by remember { mutableStateOf(MovieSortMode.DEFAULT) }
-    fun optionQuality(opt: MoviePickerOption): Int =
-        opt.episodes.flatMap { it.ladder.keys }.maxOfOrNull { qualityRankLabel(it) } ?: -1
-    val sortedOptions = remember(options, sortMode) {
+    fun optionQuality(opt: MoviePickerOption): Int {
+        val episodes = selectedEpisodeKey?.let { key ->
+            opt.episodes.filter { seasonEpisodeKey(it.season, it.number) == key }
+                .ifEmpty { opt.episodes }
+        } ?: opt.episodes
+        return episodes.flatMap { it.ladder.keys }.maxOfOrNull(::qualityRank) ?: 0
+    }
+    val sortedOptions = remember(options, sortMode, selectedEpisodeKey) {
         when (sortMode) {
             MovieSortMode.DEFAULT -> options
             MovieSortMode.QUALITY -> options.sortedWith(
@@ -1982,8 +2353,11 @@ private fun MovieSourceStep(
                 val badge = qualityBadgeLabel(
                     ep?.ladder?.keys?.maxByOrNull { q -> q.removeSuffix("p").toIntOrNull() ?: -1 }
                 )
+                val interaction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = { onSourceSelected(opt) },
+                    interactionSource = interaction,
+                    border = focusRowBorder(interaction),
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier

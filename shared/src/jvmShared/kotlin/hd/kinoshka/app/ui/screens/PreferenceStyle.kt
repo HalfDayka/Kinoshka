@@ -1,6 +1,5 @@
 package hd.kinoshka.app.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -27,12 +26,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import hd.kinoshka.app.ui.tv.tvFocusable
 
 /**
  * Разделение настроек по группам в стиле mpvEx: плоские карточки 28dp
@@ -63,7 +70,7 @@ fun KinoSettingsCard(
     }
 }
 
-/** Заголовок секции вне карточек: labelLarge, primary, выравнен по левому краю иконок. */
+/** Заголовок секции вне карточек: labelLarge, тихий onSurfaceVariant, без акцентного шума. */
 @Composable
 fun KinoSettingsSectionHeader(
     title: String,
@@ -72,7 +79,8 @@ fun KinoSettingsSectionHeader(
     Text(
         text = title,
         style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = FontWeight.Medium,
         modifier = modifier,
     )
 }
@@ -103,10 +111,23 @@ fun PinnedHeaderPage(
     estimatedTopPad: Dp = 120.dp,
     content: @Composable BoxScope.(topPad: Dp) -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
     Box(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
+            // TV D-pad: the header back arrow and the first settings card are siblings in a Box,
+            // and Compose's geometric moveFocus(Down) fails to cross from the floating header into
+            // the LazyColumn (TAB Next still works). Sequential traversal is the reliable path on
+            // these secondary pages; default spatial search stays for left/right and everything else.
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Next)
+                    Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Previous)
+                    else -> false
+                }
+            }
     ) {
         var headerHPx by remember { mutableStateOf<Int?>(null) }
         val topPad = headerHPx?.let { with(LocalDensity.current) { it.toDp() } + 10.dp }
@@ -144,7 +165,15 @@ fun KinoSettingsRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            .then(
+                if (onClick != null) {
+                    Modifier.tvFocusable(
+                        onClick = onClick,
+                        shape = RoundedCornerShape(12.dp),
+                        focusedScale = 1.01f,
+                    )
+                } else Modifier
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (iconContent != null) {
@@ -166,7 +195,7 @@ fun KinoSettingsRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(24.dp),
                 )
             }

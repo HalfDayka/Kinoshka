@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -68,10 +70,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
@@ -80,12 +85,13 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import hd.kinoshka.app.data.feed.YouTubeStreamResolver
 import hd.kinoshka.app.data.model.FilmImageItem
 import hd.kinoshka.app.data.model.ShikimoriComment
 import hd.kinoshka.app.data.model.ShikimoriTopic
-import hd.kinoshka.app.data.model.ShikimoriWhoami
 import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -302,17 +308,37 @@ fun AnimeTopicScreen(
  * Развёрнуто — styled-блоки, цитаты с полосой. Тогглится тапом по посту.
  */
 @Composable
-private fun TopicBlocks(
+internal fun TopicBlocks(
     rich: RichTopicText,
     expanded: Boolean,
     textStyle: TextStyle,
     gap: androidx.compose.ui.unit.Dp = 10.dp,
-    collapsedLines: Int = 5
+    collapsedLines: Int = 5,
+    textColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    inlineMediaSize: TextUnit = 18.sp
 ) {
     var overflowed by remember(rich) { mutableStateOf(false) }
     // ElevatedCard по умолчанию красится в surfaceContainerLow.
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val textColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val density = LocalDensity.current
+    val inlineContent = remember(rich.inlineMedia, inlineMediaSize, density) {
+        val sizeDp = with(density) { inlineMediaSize.toDp() }
+        rich.inlineMedia.associate { media ->
+            media.id to InlineTextContent(
+                Placeholder(
+                    width = inlineMediaSize,
+                    height = inlineMediaSize,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) { _ ->
+                KinoshkaAsyncImage(
+                    model = media.url,
+                    contentDescription = media.alt,
+                    modifier = Modifier.size(sizeDp)
+                )
+            }
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -327,14 +353,16 @@ private fun TopicBlocks(
                             Text(
                                 text = block.text,
                                 style = textStyle,
-                                color = textColor
+                                color = textColor,
+                                inlineContent = inlineContent
                             )
                         }
                         is TopicBlock.Description -> {
                             Text(
                                 text = block.text,
                                 style = textStyle,
-                                color = textColor
+                                color = textColor,
+                                inlineContent = inlineContent
                             )
                         }
                         is TopicBlock.Quote -> {
@@ -353,6 +381,7 @@ private fun TopicBlocks(
                                     text = block.text,
                                     style = textStyle,
                                     color = textColor,
+                                    inlineContent = inlineContent,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -368,6 +397,7 @@ private fun TopicBlocks(
                 maxLines = collapsedLines,
                 // Без многоточия: обрез + затемнение, как просили.
                 overflow = TextOverflow.Clip,
+                inlineContent = inlineContent,
                 onTextLayout = { overflowed = it.didOverflowHeight }
             )
         }
@@ -780,11 +810,13 @@ internal fun TopicFeedCard(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        comments!!.forEach { comment ->
-                                            TopicCommentRow(comment = comment, linkStyle = linkStyle)
-                                        }
-                                    }
+                                    else -> ShikimoriCommentThreadList(
+                                        comments = comments!!,
+                                        linkStyle = linkStyle,
+                                        compact = true,
+                                        onOpenImage = onPreviewImage,
+                                        onOpenVideo = { video -> playTopicVideo(video) }
+                                    )
                                 }
                             }
                         }
@@ -796,63 +828,8 @@ internal fun TopicFeedCard(
     }
 }
 
-@Composable
-private fun TopicCommentRow(comment: ShikimoriComment, linkStyle: SpanStyle) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        KinoshkaAsyncImage(
-            model = shikiAvatarUrl(comment.user),
-            contentDescription = comment.user?.nickname,
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = comment.user?.nickname ?: "Shikimori",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                formatDateShort(comment.createdAt ?: "")?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            val body = remember(comment.id, comment.htmlBody, comment.body) {
-                parseTopicRichText(comment.htmlBody, comment.body, linkStyle)
-            }
-            if (body.blocks.isNotEmpty()) {
-                TopicBlocks(
-                    rich = body,
-                    expanded = true,
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    gap = 6.dp
-                )
-            }
-        }
-    }
-}
-
-/**
- * Аватар shikimori-юзера: API возвращает относительный путь
- * (напр. /system/users/...), Coil грузит только абсолютный.
- */
-private fun shikiAvatarUrl(user: ShikimoriWhoami?): String? =
-    user?.avatar?.let { if (it.startsWith("/")) "https://shikimori.io$it" else it }
-        ?: user?.image?.getUrl(hd.kinoshka.app.data.model.ShikimoriImageQuality.ICON)
-
 /** Видео-приложение к посту: превью + переход наружу по тапу. */
-private data class TopicVideo(
+internal data class TopicVideo(
     val url: String,
     val youtubeId: String?,
     val label: String
@@ -865,7 +842,7 @@ private sealed interface PostMedia {
 }
 
 @Composable
-private fun TopicVideoCard(video: TopicVideo, onClick: () -> Unit) {
+internal fun TopicVideoCard(video: TopicVideo, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = Color.Black,
@@ -1066,7 +1043,7 @@ private fun AnnotatedString.trimmed(): AnnotatedString {
 }
 
 /** Блок поста: обычный текст, цитата чужих слов или синопсис-описание. */
-private sealed interface TopicBlock {
+internal sealed interface TopicBlock {
     data class Text(val text: AnnotatedString) : TopicBlock
     /** Цитата с полосой: blockquote (b-quote-v2) или [quote=Автор]. */
     data class Quote(val text: AnnotatedString) : TopicBlock
@@ -1074,9 +1051,16 @@ private sealed interface TopicBlock {
     data class Description(val text: AnnotatedString) : TopicBlock
 }
 
-private data class RichTopicText(
+internal data class RichInlineMedia(
+    val id: String,
+    val url: String,
+    val alt: String
+)
+
+internal data class RichTopicText(
     val blocks: List<TopicBlock>,
-    val hasLinks: Boolean
+    val hasLinks: Boolean,
+    val inlineMedia: List<RichInlineMedia> = emptyList()
 ) {
     /** Плоский текст для мест без поддержки цитат (ссылки футера). */
     val text: AnnotatedString
@@ -1092,6 +1076,18 @@ private data class RichTopicText(
                 append(block)
             }
         }
+
+    /** Только собственный текст автора, без цитат: для превью в карточке. */
+    val ownText: AnnotatedString
+        get() = buildAnnotatedString {
+            blocks.filterIsInstance<TopicBlock.Text>()
+                .map { it.text.trimmed() }
+                .filter { it.text.isNotBlank() }
+                .forEachIndexed { index, block ->
+                    if (index > 0) append("\n")
+                    append(block)
+                }
+        }
 }
 
 /**
@@ -1102,15 +1098,20 @@ private data class RichTopicText(
  * Медиа-теги `[video]`/`[img]` из текста выкидываются — они рисуются отдельными карточками.
  * Ссылки-обёртки картинок (`<a><img></a>`) в текст не дублируются: [galleryUrls] уже на экране.
  */
-private fun parseTopicRichText(
+internal fun parseTopicRichText(
     htmlBody: String?,
     body: String?,
     linkStyle: SpanStyle,
-    galleryUrls: Set<String> = emptySet()
+    galleryUrls: Set<String> = emptySet(),
+    mentionStyle: SpanStyle? = null
 ): RichTopicText {
-    val linkStyles = TextLinkStyles(style = linkStyle)
     var hasLinks = false
-    fun AnnotatedString.Builder.appendLink(url: String?, label: String) {
+    val inlineMedia = mutableListOf<RichInlineMedia>()
+    fun AnnotatedString.Builder.appendLink(
+        url: String?,
+        label: String,
+        style: SpanStyle = linkStyle
+    ) {
         val cleanLabel = label.ifBlank { url.orEmpty() }
         if (url == null) {
             if (cleanLabel.isNotBlank()) append(cleanLabel)
@@ -1118,21 +1119,51 @@ private fun parseTopicRichText(
         }
         hasLinks = true
         val start = length
-        withStyle(linkStyle) { append(cleanLabel) }
-        addLink(LinkAnnotation.Url(url, linkStyles), start, length)
+        withStyle(style) { append(cleanLabel) }
+        addLink(LinkAnnotation.Url(url, TextLinkStyles(style = style)), start, length)
     }
     val htmlLinkRe = Regex(
         """<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
+    val markerTextRe = Regex(
+        """<span[^>]*class=["'][^"']*\bmarker-text\b[^"']*["'][^>]*>.*?</span>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    val smileyImgRe = Regex(
+        """<img\b[^>]*\bclass\s*=\s*["'][^"']*\bsmiley\b[^"']*["'][^>]*>""",
+        RegexOption.IGNORE_CASE
+    )
+    val srcAttrRe = Regex("""\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    val altAttrRe = Regex("""\balt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
     fun parseHtmlFragment(fragment: String): AnnotatedString {
-        // ￾ — наш технический разделитель: внутри фрагмента ему не место
-        // (просачивался из цитат и рисовался битым квадратом). <br> внутри
-        // цитат — в переводы строк (препроцессинг туда не дотягивается).
-        val f = fragment
-            .replace(Regex("(?i)<br\\b[^>]*>"), "\n")
-            .replace("￾", "")
-        return buildAnnotatedString {
+        val segments = mutableListOf<Any>()
+        var segmentStart = 0
+        smileyImgRe.findAll(fragment).forEach { match ->
+            segments += fragment.substring(segmentStart, match.range.first)
+            val tag = match.value
+            val src = srcAttrRe.find(tag)?.groupValues?.getOrNull(1)
+            val alt = altAttrRe.find(tag)?.groupValues?.getOrNull(1).orEmpty()
+            val url = absShikiUrl(src)
+            if (url != null) {
+                val media = RichInlineMedia("smiley_${inlineMedia.size}", url, alt)
+                inlineMedia += media
+                segments += media
+            }
+            segmentStart = match.range.last + 1
+        }
+        segments += fragment.substring(segmentStart)
+
+        fun AnnotatedString.Builder.appendHtmlText(fragmentText: String) {
+            // ￾ — наш технический разделитель: внутри фрагмента ему не место
+            // (просачивался из цитат и рисовался битым квадратом). <br> внутри
+            // цитат — в переводы строк (препроцессинг туда не дотягивается).
+            val f = fragmentText
+                .replace(Regex("(?i)<br\\b[^>]*>"), "\n")
+                .replace("￾", "")
+                // Shikimori подписывает вложения размером "<span class=marker-text>736x735</span>".
+                // Медиа рисуется отдельной карточкой, поэтому размер из текста убираем.
+                .replace(markerTextRe, "")
             var last = 0
             htmlLinkRe.findAll(f).forEach { m ->
                 val inner = m.groupValues[2]
@@ -1142,11 +1173,28 @@ private fun parseTopicRichText(
                 // карточками, голый URL в тексте не нужен.
                 val mediaWrapper = label.isBlank() && inner.contains("<img", ignoreCase = true)
                 if (!mediaWrapper) {
-                    appendLink(absShikiUrl(m.groupValues[1]), label)
+                    val isMention = m.value.contains("b-mention", ignoreCase = true)
+                    appendLink(
+                        absShikiUrl(m.groupValues[1]),
+                        label,
+                        if (isMention) mentionStyle ?: linkStyle else linkStyle
+                    )
                 }
                 last = m.range.last + 1
             }
             append(cleanHtmlInline(f.substring(last)))
+        }
+
+        return buildAnnotatedString {
+            segments.forEach { segment ->
+                when (segment) {
+                    is String -> appendHtmlText(segment)
+                    is RichInlineMedia -> appendInlineContent(
+                        segment.id,
+                        segment.alt.ifBlank { "стикер" }
+                    )
+                }
+            }
         }
     }
     val bbLinkRe = Regex(
@@ -1243,7 +1291,7 @@ private fun parseTopicRichText(
         }
         t.substring(last).split("￾").forEach { blocks.addText(parseBbFragment(it)) }
     }
-    return RichTopicText(blocks, hasLinks)
+    return RichTopicText(blocks, hasLinks, inlineMedia)
 }
 
 /**
@@ -1266,7 +1314,12 @@ internal fun extractTopicImages(htmlBody: String?, body: String?, htmlFooter: St
         .findAll(src).forEach { raw += it.groupValues[1].trim() }
     return raw.mapNotNull { absShikiUrl(it) }
         .map { u ->
-            if ("/user_images_h/preview/" in u) u.replace("/user_images_h/preview/", "/user_images_h/original/") else u
+            // Комментарии и посты Shikimori отдают в <img src> уменьшенный thumbnail.
+            // Для просмотра и карточек берём original: тот же путь, но полный файл.
+            u.replace("/user_images_h/preview/", "/user_images_h/original/")
+                .replace("/user_images_h/thumbnail/", "/user_images_h/original/")
+                .replace("/user_images/preview/", "/user_images/original/")
+                .replace("/user_images/thumbnail/", "/user_images/original/")
         }
         .filter { u ->
             !u.contains("smil", ignoreCase = true) &&
@@ -1289,7 +1342,7 @@ private fun youtubeVideoId(url: String): String? {
  * (`b-video`). Видео/трейлеры живут в html_footer (стена вложений) — он тоже источник.
  * Обычные текстовые ссылки на youtube остаются ссылками в тексте.
  */
-private fun extractTopicVideos(htmlBody: String?, body: String?, htmlFooter: String?): List<TopicVideo> {
+internal fun extractTopicVideos(htmlBody: String?, body: String?, htmlFooter: String?): List<TopicVideo> {
     if (htmlBody.isNullOrBlank() && body.isNullOrBlank() && htmlFooter.isNullOrBlank()) return emptyList()
     val src = listOfNotNull(htmlBody, body, htmlFooter).joinToString("\n")
     val found = linkedMapOf<String, TopicVideo>()

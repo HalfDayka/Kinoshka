@@ -13,6 +13,15 @@ enum class UserFilmStatus {
     DROPPED
 }
 
+/**
+ * Одна точка истории рейтинга аниме (Shikimori community score на момент открытия
+ * карточки). История нужна, чтобы отслеживать, как меняется оценка с выходом серий.
+ */
+data class AnimeRatingPoint(
+    val atMillis: Long,
+    val score: Double
+)
+
 data class UserFilmProfile(
     val kinopoiskId: Int,
     val title: String,

@@ -285,4 +285,39 @@ class DdbbStreamResolverTest {
     fun `collaps embed parse rejects empty qualities`() {
         assertNull(DdbbStreamResolver.collapsEmbedParse("collaps", emptyMap(), emptyMap(), "<html></html>"))
     }
+
+    @Test
+    fun `alloha hls master exposes concrete quality ladder`() {
+        val body = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480
+            480/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080
+            https://cdn.example/1080/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720
+            720/index.m3u8
+        """.trimIndent()
+        val ladder = DdbbStreamResolver.parseHlsVariantLadder(
+            body,
+            "https://cdn.example/path/master.m3u8",
+        )
+        assertEquals(listOf("1080p", "720p", "480p"), ladder.keys.toList())
+        assertEquals("https://cdn.example/1080/index.m3u8", ladder["1080p"])
+        assertEquals("https://cdn.example/path/720/index.m3u8", ladder["720p"])
+    }
+
+    @Test
+    fun `alloha iframe origin is the provider page not the alloha wrapper`() {
+        assertEquals(
+            "https://miyagi-as.stravers.live",
+            DdbbStreamResolver.allohaIframeOrigin(
+                "https://miyagi-as.stravers.live/?token_movie=abc&translation=93&token=def"
+            )
+        )
+        assertEquals(
+            "http://player.example:8080",
+            DdbbStreamResolver.allohaIframeOrigin("http://player.example:8080/embed/1")
+        )
+        assertNull(DdbbStreamResolver.allohaIframeOrigin("not a url"))
+    }
 }

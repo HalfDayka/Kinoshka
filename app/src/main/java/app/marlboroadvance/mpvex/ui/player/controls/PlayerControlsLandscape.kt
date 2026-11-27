@@ -35,13 +35,11 @@ import app.marlboroadvance.mpvex.ui.player.PlayerActivity
 import app.marlboroadvance.mpvex.ui.player.PlayerViewModel
 import app.marlboroadvance.mpvex.ui.player.Sheets
 import app.marlboroadvance.mpvex.ui.player.VideoAspect
-import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeQualityDropdown
-import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeSeriesDropdown
 import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeShaderControl
-import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeTranslationDropdown
 import app.marlboroadvance.mpvex.ui.player.controls.components.CastButton
 import app.marlboroadvance.mpvex.ui.player.controls.components.ControlsButton
 import app.marlboroadvance.mpvex.ui.theme.controlColor
+import app.mpvox.player.ui.PlaybackOptionsRow
 import app.marlboroadvance.mpvex.ui.theme.spacing
 import dev.vivvvek.seeker.Segment
 
@@ -56,15 +54,6 @@ fun TopLeftPlayerControlsLandscape(
   val playlistModeEnabled = viewModel.hasPlaylistSupport()
   val clickEvent = LocalPlayerButtonsClickEvent.current
 
-  val animeEpisodes by viewModel.animeEpisodes.collectAsState()
-  val animeTranslations by viewModel.animeTranslations.collectAsState()
-  val animeQualities by viewModel.animeQualities.collectAsState()
-  val currentEpisode by viewModel.currentAnimeEpisodeNumber.collectAsState()
-  val currentTranslationId by viewModel.currentAnimeTranslationId.collectAsState()
-  val currentQualityId by viewModel.currentAnimeQualityId.collectAsState()
-  val animeSeasons by viewModel.animeSeasons.collectAsState()
-  val currentAnimeSeason by viewModel.currentAnimeSeason.collectAsState()
-
   Row(
     modifier = Modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
@@ -77,30 +66,7 @@ fun TopLeftPlayerControlsLandscape(
       modifier = Modifier.size(45.dp),
     )
 
-    if (animeEpisodes.isNotEmpty()) {
-      AnimeSeriesDropdown(
-        episodes = animeEpisodes,
-        seasons = animeSeasons,
-        currentSeason = currentAnimeSeason,
-        currentEpisode = currentEpisode,
-        hideBackground = hideBackground,
-        viewModel = viewModel,
-        onSeasonSelected = { viewModel.onAnimeSeasonSelected?.invoke(it) },
-        onEpisodeSelected = { viewModel.onAnimeEpisodeSelected?.invoke(it) }
-      )
-    }
-
-    if (animeTranslations.isNotEmpty()) {
-      AnimeTranslationDropdown(
-        translations = animeTranslations,
-        currentTranslationId = currentTranslationId,
-        hideBackground = hideBackground,
-        viewModel = viewModel,
-        onTranslationSelected = { viewModel.onAnimeTranslationSelected?.invoke(it) }
-      )
-    }
-
-    if (animeEpisodes.isEmpty()) {
+    run {
       val titleInteractionSource = remember { MutableInteractionSource() }
 
       Box(
@@ -175,6 +141,8 @@ fun TopLeftPlayerControlsLandscape(
         }
       }
     }
+
+    PlaybackOptionsRow(hideBackground = hideBackground)
   }
 }
 
@@ -245,21 +213,10 @@ fun BottomRightPlayerControlsLandscape(
   viewModel: PlayerViewModel,
   activity: PlayerActivity,
 ) {
-    val animeQualities by viewModel.animeQualities.collectAsState()
-    val currentQualityId by viewModel.currentAnimeQualityId.collectAsState()
-    // Always visible; when the source shipped no concrete rungs (single "Auto") the dropdown
-    // simply stays closed (canChoose=false inside AnimeQualityDropdown).
     Row(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.extraSmall),
   ) {
-    AnimeQualityDropdown(
-      qualities = animeQualities,
-      currentQualityId = currentQualityId,
-      hideBackground = hideBackground,
-      viewModel = viewModel,
-      onQualitySelected = { viewModel.onAnimeQualitySelected?.invoke(it) }
-    )
     buttons.forEach { button ->
       RenderPlayerButton(
         button = button,

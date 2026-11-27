@@ -62,21 +62,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
-import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.core.content.ContextCompat
-import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
-import androidx.webkit.WebViewFeature
-import java.net.InetSocketAddress
-import java.net.Proxy
-import okhttp3.Cookie
 import hd.kinoshka.app.data.source.RutrackerResolver
-import hd.kinoshka.app.data.source.StreamProxyConfig
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
@@ -117,7 +108,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -150,6 +140,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -160,6 +152,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
+import hd.kinoshka.app.ui.components.RutrackerLoginDialog
 import hd.kinoshka.app.BuildConfig
 import hd.kinoshka.app.data.download.DownloadPhase
 import hd.kinoshka.app.data.download.EpisodeDownloadManager
@@ -207,9 +200,15 @@ fun ProfileScreen(
     onOpenDownloads: () -> Unit = {},
     showBack: Boolean = true,
     sectionBottomPadding: Dp = 0.dp,
-    isAmoled: Boolean = false,
     /** Android TV: кнопка Загрузок скрыта (скачивание отключено). */
-    showDownloads: Boolean = true
+    showDownloads: Boolean = true,
+    /** Открыть тайтл из «Продолжить просмотр» или поиска библиотеки. */
+    onOpenTitle: (Int) -> Unit = {},
+    onOpenAbout: () -> Unit = {},
+    /** Ручное обновление библиотеки и серверных списков (Shikimori/Anixart). */
+    onRefreshLibrary: () -> Unit = {},
+    isRefreshing: Boolean = false,
+    appVersion: String = ""
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -278,7 +277,7 @@ fun ProfileScreen(
     }
 
     if (showRutrackerLogin) {
-        ProfileRutrackerLoginDialog(
+        RutrackerLoginDialog(
             onDismiss = { showRutrackerLogin = false },
             onLoggedIn = { username ->
                 showRutrackerLogin = false
@@ -333,515 +332,115 @@ fun ProfileScreen(
             .onFailure { ex -> Toast.makeText(context, "Ошибка импорта: ${ex.message}", Toast.LENGTH_LONG).show() }
     }
 
-    val activity = remember(library) { buildActivityBars(library) }
-    val watchStreak = remember(library) { library.calcWatchStreak() }
-    val watchTime = remember(library) { library.calcWatchTime() }
-
-    // Поиск по профилю и настройкам (как строка поиска на Обзоре):
-    // фильтрует блоки страницы, совпадения в настройках открывают их экран.
-    var profileQuery by remember { mutableStateOf("") }
-    val isSearching = profileQuery.isNotBlank()
-    val showHero = matchesSearchQuery(
-        profileQuery,
-        "Профиль Аватар",
-        "Аватар, имя пользователя, Shikimori",
-        "аватар фото профиль имя пользователь шикимори shikimori"
-    )
-    val showStats = matchesSearchQuery(
-        profileQuery,
-        "Статистика Активность",
-        "Списки аниме и фильмов, активность за 14 дней, время просмотра",
-        "статистика список аниме фильмы статусы активность график серия время просмотр потрачено запланировано смотрю пересматриваю просмотрено отложено брошено без статуса"
-    )
-    val showAccounts = matchesSearchQuery(
-        profileQuery,
-        "Аккаунт Копии",
-        "Shikimori, Anixart, Rutracker, облако, резервная копия, экспорт, импорт",
-        "аккаунт шикимори shikimori аниксарт anixart рутрекер rutracker торренты раздачи трекер синхронизация вход облако яндекс диск webdav копия экспорт импорт файл json библиотека восстановить сохранить"
-    )
-    val settingsMatches = remember(profileQuery) {
-        if (profileQuery.isBlank()) {
-            emptyList()
-        } else {
-            settingsSearchEntries(hasPlayerSettings = true, showDebugSettings = BuildConfig.DEBUG, hasProxySettings = true)
-                .filter { matchesSearchQuery(profileQuery, it.title, it.subtitle, it.keywords) }
-        }
-    }
-
-    // Шапка закреплена в потоке (как SearchRow в Обзоре/Библиотеке): не скроллится,
-    // контент идёт ниже и никогда не просвечивает за пилюлями. Фона-полосы нет,
-    // глубина — только тенями пилюль. Верх списка гаснет в фон как в Обзоре.
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-    ) {
-        ProfileHeader(
-            query = profileQuery,
-            onQueryChange = { profileQuery = it },
-            showBack = showBack,
-            onBack = onBack,
-            onOpenSettings = onOpenSettings,
-            onOpenDownloads = onOpenDownloads,
-            showDownloads = showDownloads,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+    val settingsEntries = remember {
+        settingsSearchEntries(
+            hasPlayerSettings = true,
+            showDebugSettings = BuildConfig.DEBUG,
+            hasProxySettings = true
         )
-        val profileListState = rememberLazyListState()
-        LazyColumn(
-            state = profileListState,
-            modifier = Modifier.fillMaxSize().profileTopFadingEdge(profileListState),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                top = 4.dp,
-                end = 16.dp,
-                bottom = 16.dp + sectionBottomPadding
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-
-        if (isSearching && !showHero && !showStats && !showAccounts && settingsMatches.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Ничего не найдено",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "По запросу «$profileQuery» на этой странице ничего нет",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        // Hero Profile Header Card
-        if (showHero) {
-            item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(28.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            if (isAmoled) {
-                                SolidColor(MaterialTheme.colorScheme.surface)
-                            } else {
-                                androidx.compose.ui.graphics.Brush.linearGradient(
-                                    colors = listOf(
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                        MaterialTheme.colorScheme.surface
-                                    )
-                                )
-                            }
-                        )
-                        .padding(20.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        // Локальная копия: avatarUrl объявлен в другом модуле (shared), smart cast невозможен.
-                        // Офлайн-копия: без интернета грузится файл, а не URL. Запасной источник —
-                        // profileAvatar, куда логин зеркалит шики-аватар (только http; content:// —
-                        // уже пользовательская аватарка, её не подменяем).
-                        val shikiAvatar = shikimoriAuthState.avatarUrl
-                            ?: avatar.takeIf { it.startsWith("http") }
-                        val shikiAvatarModel = rememberShikimoriAvatarModel(shikiAvatar)
-                        Box(contentAlignment = Alignment.BottomEnd) {
-                            AvatarPreview(
-                                avatar = if (shikimoriAuthState.isLoggedIn && shikiAvatarModel is String) shikiAvatarModel else avatar,
-                                onClick = { pickAvatar.launch(arrayOf("image/*")) }
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = if (shikimoriAuthState.isLoggedIn) (shikimoriAuthState.nickname ?: "Пользователь") else "Пользователь Kinoshka",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (shikimoriAuthState.isLoggedIn) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFF4CAF50).copy(alpha = 0.15f),
-                                    modifier = Modifier.padding(top = 2.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFF4CAF50))
-                                        )
-                                        Text(
-                                            text = "Shikimori Синхронизирован",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color(0xFF4CAF50),
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            } else {
-                                Text(
-                                    text = "Нажмите на аватар, чтобы сменить фото",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        }
-
-        // Статистика библиотеки + активность одной карточкой под шапкой профиля
-        if (showStats) {
-            item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .padding(16.dp)
-                        .animateContentSize(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    LibraryStatusStrip(
-                        title = "Список аниме",
-                        icon = Icons.Filled.SmartToy,
-                        items = library.filter { it.kinopoiskId >= ANIME_ID_OFFSET },
-                        onStatusClick = { onOpenLibraryStatus(it, true) }
-                    )
-                    LibraryStatusStrip(
-                        title = "Список фильмов",
-                        icon = Icons.Filled.Movie,
-                        items = library.filter { it.kinopoiskId < ANIME_ID_OFFSET },
-                        onStatusClick = { onOpenLibraryStatus(it, false) }
-                    )
-                    WatchTimeBlock(summary = watchTime)
-                    HorizontalDivider()
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Активность за 14 дней",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            // Серия дней подряд: видна, только когда есть чем гордиться.
-                            if (watchStreak >= 2) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xFFEF8E3C).copy(alpha = 0.15f)
-                                ) {
-                                    Text(
-                                        text = formatStreak(watchStreak),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFFEF8E3C),
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                        }
-                        ActivityBars(activity)
-                    }
-                }
-            }
-        }
-        }
-
-        // Accounts & backups: Shikimori binding, cloud sync and local file backup in one place
-        if (showAccounts) {
-            item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .padding(16.dp)
-                        .animateContentSize(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ProfileSectionHeader(
-                        brandIcon = {
-                            Image(
-                                painter = painterResource(hd.kinoshka.app.R.drawable.ic_src_shikimori),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                            )
-                        },
-                        title = "Аккаунт Shikimori"
-                    )
-                    // Только широкая кнопка: кто подключён — видно в шапке профиля выше.
-                    if (shikimoriAuthState.isLoggedIn) {
-                        OutlinedButton(
-                            onClick = onLogoutShikimori,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("Выйти из Shikimori")
-                        }
-                    } else {
-                        Button(
-                            onClick = { showWebLoginDialog = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("Войти через Shikimori", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    ProfileSectionHeader(
-                        brandIcon = {
-                            Image(
-                                painter = painterResource(hd.kinoshka.app.R.drawable.ic_src_anixart),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                            )
-                        },
-                        title = "Аккаунт Anixart"
-                    )
-                    // Так же только кнопка; списки синхронизируются, серии — нет (v1).
-                    if (anixartAuthState.isLoggedIn) {
-                        OutlinedButton(
-                            onClick = onLogoutAnixart,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("Выйти из Anixart")
-                        }
-                        // Живой прогресс импорта: catch-up после логина идёт минуты,
-                        // пользователь ждёт прямо на этом экране.
-                        if (anixartImportProgress != null) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            hd.kinoshka.app.ui.screens.AnixartImportProgressCard(
-                                progress = anixartImportProgress
-                            )
-                        }
-                    } else {
-                        Button(
-                            onClick = { showAnixartLoginDialog = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("Войти в Anixart", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    ProfileSectionHeader(
-                        brandIcon = {
-                            Image(
-                                painter = painterResource(hd.kinoshka.app.R.drawable.ic_src_rutracker),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                            )
-                        },
-                        title = "Аккаунт Rutracker"
-                    )
-                    // Вход нужен шиту «Торренты»: без сессии раздачи Rutracker не ищутся.
-                    // Пароль не хранится — только кука сессии (как в шите загрузок).
-                    if (rutrackerLoggedIn) {
-                        Text(
-                            text = if (!rutrackerUser.isNullOrBlank()) "Вход выполнен: $rutrackerUser"
-                            else "Вход выполнен",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch(Dispatchers.IO) {
-                                    hd.kinoshka.app.data.source.RutrackerResolver.logout()
-                                }
-                                rutrackerLoggedIn = false
-                                rutrackerUser = null
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("Выйти из Rutracker")
-                        }
-                    } else {
-                        Text(
-                            text = "Раздачи торрентов после входа",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = { showRutrackerLogin = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text("Войти в Rutracker", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    HorizontalDivider()
-
-                    CloudBackupSection(
-                        config = cloudConfig,
-                        status = cloudStatus,
-                        onConnectYandex = {
-                            if (hd.kinoshka.app.data.cloud.CloudBackupManager.yandexConfigured()) {
-                                showYandexLogin = true
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    "Создайте приложение на oauth.yandex.ru (тип «Доступ к API», доступы Яндекс Диска: «информация о Диске» и «папка приложения») и добавьте YANDEX_DISK_CLIENT_ID и YANDEX_DISK_CLIENT_SECRET в local.properties",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        },
-                        onConnectWebDav = { showWebDavDialog = true },
-                        onDisconnect = {
-                            hd.kinoshka.app.data.cloud.CloudBackupManager.disconnect(context)
-                            cloudConfig = hd.kinoshka.app.data.local.CloudSyncStore(context).getConfig()
-                        },
-                        onUpload = { hd.kinoshka.app.data.cloud.CloudBackupManager.uploadBackup(context) },
-                        onRestore = { showRestoreConfirm = true },
-                        onAutoSyncChanged = { enabled ->
-                            hd.kinoshka.app.data.cloud.CloudBackupManager.setAutoSync(context, enabled)
-                            cloudConfig = hd.kinoshka.app.data.local.CloudSyncStore(context).getConfig()
-                        }
-                    )
-
-                    HorizontalDivider()
-
-                    ProfileSectionHeader(
-                        icon = Icons.Filled.Description,
-                        title = "Резервная копия в файл"
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                val fileName = "kinoshka-library-${SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())}.json"
-                                createExportFile.launch(fileName)
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.FileDownload,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Экспорт")
-                        }
-                        OutlinedButton(
-                            onClick = { openImportFile.launch(arrayOf("application/json", "text/plain")) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.FileUpload,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Импорт")
-                        }
-                    }
-                }
-            }
-        }
-        }
-
-        // Совпадения в настройках: тап открывает экран настроек.
-        if (settingsMatches.isNotEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Настройки",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(bottom = 4.dp)
-                        )
-                        settingsMatches.forEach { entry ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(onClick = { onOpenSettingsEntry?.invoke(entry) ?: onOpenSettings() })
-                                    .padding(horizontal = 4.dp, vertical = 8.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = entry.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = entry.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        }
-
     }
+
+    // Офлайн-копия аватара Shikimori: без интернета Coil грузит файл, а не URL.
+    val shikiAvatar = shikimoriAuthState.avatarUrl
+        ?: avatar.takeIf { it.startsWith("http") }
+    val shikiAvatarModel = rememberShikimoriAvatarModel(shikiAvatar)
+    val displayAvatar = if (shikimoriAuthState.isLoggedIn && shikiAvatarModel is String) {
+        shikiAvatarModel
+    } else {
+        avatar
+    }
+
+    fun launchExport() {
+        val fileName = "kinoshka-library-${SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())}.json"
+        createExportFile.launch(fileName)
+    }
+
+    fun launchImport() {
+        openImportFile.launch(arrayOf("application/json", "text/plain"))
+    }
+
+    fun connectYandex() {
+        if (hd.kinoshka.app.data.cloud.CloudBackupManager.yandexConfigured()) {
+            showYandexLogin = true
+        } else {
+            Toast.makeText(
+                context,
+                "Создайте приложение на oauth.yandex.ru (тип «Доступ к API», доступы Яндекс Диска: «информация о Диске» и «папка приложения») и добавьте YANDEX_DISK_CLIENT_ID и YANDEX_DISK_CLIENT_SECRET в local.properties",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    fun connectWebDav() {
+        showWebDavDialog = true
+    }
+
+    fun disconnectCloud() {
+        hd.kinoshka.app.data.cloud.CloudBackupManager.disconnect(context)
+        cloudConfig = hd.kinoshka.app.data.local.CloudSyncStore(context).getConfig()
+    }
+
+    fun uploadCloud() {
+        hd.kinoshka.app.data.cloud.CloudBackupManager.uploadBackup(context)
+    }
+
+    fun restoreCloud() {
+        showRestoreConfirm = true
+    }
+
+    fun autoSyncChanged(enabled: Boolean) {
+        hd.kinoshka.app.data.cloud.CloudBackupManager.setAutoSync(context, enabled)
+        cloudConfig = hd.kinoshka.app.data.local.CloudSyncStore(context).getConfig()
+    }
+
+    fun logoutRutracker() {
+        scope.launch(Dispatchers.IO) {
+            hd.kinoshka.app.data.source.RutrackerResolver.logout()
+        }
+        rutrackerLoggedIn = false
+        rutrackerUser = null
+    }
+
+    ProfileScreenContent(
+        avatar = displayAvatar,
+        library = library,
+        shikimoriAuthState = shikimoriAuthState,
+        anixartAuthState = anixartAuthState,
+        rutrackerLoggedIn = rutrackerLoggedIn,
+        rutrackerUser = rutrackerUser,
+        anixartImportProgress = anixartImportProgress,
+        settingsEntries = settingsEntries,
+        showBack = showBack,
+        onBack = onBack,
+        showDownloads = showDownloads,
+        onOpenDownloads = onOpenDownloads,
+        onOpenSettings = onOpenSettings,
+        onOpenSettingsEntry = onOpenSettingsEntry,
+        onOpenAbout = onOpenAbout,
+        onOpenTitle = onOpenTitle,
+        onAvatarClick = { pickAvatar.launch(arrayOf("image/*")) },
+        onRefresh = onRefreshLibrary,
+        isRefreshing = isRefreshing,
+        onOpenLibraryStatus = onOpenLibraryStatus,
+        onLoginShikimori = { showWebLoginDialog = true },
+        onLoginAnixart = { showAnixartLoginDialog = true },
+        onLoginRutracker = { showRutrackerLogin = true },
+        onLogoutShikimori = onLogoutShikimori,
+        onLogoutAnixart = onLogoutAnixart,
+        onLogoutRutracker = ::logoutRutracker,
+        cloudConfig = cloudConfig,
+        cloudStatus = cloudStatus,
+        onConnectYandex = ::connectYandex,
+        onConnectWebDav = ::connectWebDav,
+        onDisconnectCloud = ::disconnectCloud,
+        onUploadCloud = ::uploadCloud,
+        onRestoreCloud = ::restoreCloud,
+        onAutoSyncChanged = ::autoSyncChanged,
+        onExportFile = ::launchExport,
+        onImportFile = ::launchImport,
+        appVersion = appVersion,
+        sectionBottomPadding = sectionBottomPadding
+    )
 
     cropSourceBitmap?.let { source ->
         AvatarCropDialog(
@@ -918,7 +517,7 @@ fun ProfileScreen(
 
 
 @Composable
-private fun Modifier.profileTopFadingEdge(
+internal fun Modifier.profileTopFadingEdge(
     state: LazyListState,
     fadeHeight: Dp = 96.dp
 ): Modifier {
@@ -947,153 +546,6 @@ private fun Modifier.profileTopFadingEdge(
     }
 }
 
-@Composable
-private fun ProfileHeader(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    showBack: Boolean,
-    onBack: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    showDownloads: Boolean = true,
-    modifier: Modifier = Modifier.fillMaxWidth()
-) {
-    // Активные загрузки: кнопка крутится, пока что-то качается.
-    val downloadTasks by EpisodeDownloadManager.tasks.collectAsState()
-    val isDownloading = downloadTasks.values.any {
-        it.phase == DownloadPhase.QUEUED ||
-            it.phase == DownloadPhase.RESOLVING ||
-            it.phase == DownloadPhase.DOWNLOADING
-    }
-    // Без фона-карточки — как шапки Библиотеки и Обзора: поле + круглые кнопки.
-    // Фона-полосы нет и в закрепе: глубина — только тенями самих пилюль.
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (showBack) {
-                Surface(
-                    modifier = Modifier.size(48.dp).clickable(onClick = onBack),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shadowElevation = 6.dp
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Назад",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-            }
-            // Строка поиска по профилю и настройкам — как поле поиска на Обзоре.
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 6.dp
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = "Поиск",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = "Поиск",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = onQueryChange,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (query.isNotEmpty()) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Очистить",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clickable { onQueryChange("") }
-                        )
-                    }
-                }
-                }
-            }
-            // Загрузки — круглая кнопка в стиле фильтров; крутится при активной загрузке.
-            // На Android TV скрыта (скачивание отключено).
-            if (showDownloads) Surface(
-                modifier = Modifier.size(48.dp).clickable(onClick = onOpenDownloads),
-                shape = CircleShape,
-                color = if (isDownloading) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                shadowElevation = 6.dp
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    if (isDownloading) {
-                        DownloadingArrowIcon(
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Загрузки",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-            }
-            // Настройки — круглая кнопка в стиле переключателя Кино/Аниме.
-            Surface(
-                modifier = Modifier.size(48.dp).clickable(onClick = onOpenSettings),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shadowElevation = 6.dp
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = "Настройки",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-        }
-}
 
 /**
  * Анимация скачивания кнопки загрузок в шапке профиля — той же иконкой
@@ -1102,7 +554,7 @@ private fun ProfileHeader(
  * целиком — сломанно. Это компромисс: родной глиф + классическое движение вниз.
  */
 @Composable
-private fun DownloadingArrowIcon(
+internal fun DownloadingArrowIcon(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
@@ -1121,252 +573,9 @@ private fun DownloadingArrowIcon(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LibraryStatusStrip(
-    title: String,
-    icon: ImageVector,
-    items: List<LibraryUiItem>,
-    onStatusClick: ((UserFilmStatus) -> Unit)? = null
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val total = items.size
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            // Итог всегда виден: масштаб списков считывается без подсчёта сегментов.
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh
-            ) {
-                Text(
-                    text = if (total == 0) "пусто" else "всего $total",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-        }
-        if (total == 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(14.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            )
-            Text(
-                text = "Пока ничего нет",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            return@Column
-        }
-        val segments = remember(items) { items.statusSegments() }
-        // Полоса — только доли, без цифр внутри: узкие сегменты больше ничего не режут.
-        // Все числа живут в легенде ниже, где для них всегда есть место.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(14.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-        ) {
-            segments.forEach { segment ->
-                val fraction = segment.count.toFloat() / total
-                Box(
-                    modifier = Modifier
-                        .weight(fraction)
-                        .fillMaxHeight()
-                        .background(Color(segment.colorArgb))
-                )
-            }
-        }
-        // Легенда с цветными точками: цвет точки = цвет сегмента полосы.
-        // Тап открывает Библиотеку на этом статусе (Кино/Аниме подставляется сама);
-        // «Без статуса» никуда не ведёт — такой вкладки в Библиотеке нет.
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            segments.forEach { segment ->
-                val status = segment.status
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .then(
-                            if (onStatusClick != null && status != null) {
-                                Modifier.clickable { onStatusClick(status) }
-                            } else Modifier
-                        )
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(Color(segment.colorArgb))
-                    )
-                    Text(
-                        text = segment.label,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "${segment.count}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-        }
-    }
-}
 
-/**
- * Примерное время за просмотрами: эпизоды по средним длительностям,
- * полные метры — поштучно. Точных хронометражей тайтлов нет,
- * поэтому подпись честно говорит «примерно».
- */
-@Composable
-private fun WatchTimeBlock(summary: WatchTimeSummary) {
-    if (summary.totalMinutes <= 0) return
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = "Потрачено на просмотр",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f)
-        )
-        Text(
-            text = "≈ ${formatWatchTime(summary.totalMinutes)}",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
-    }
-}
 
-@Composable
-private fun ProfileSectionHeader(
-    icon: ImageVector? = null,
-    // Фирменная иконка раздела (логотип Shikimori и т.п.) вместо material-иконки.
-    brandIcon: (@Composable () -> Unit)? = null,
-    iconTint: Color? = null,
-    title: String,
-    action: (@Composable () -> Unit)? = null
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            if (brandIcon != null) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(20.dp)
-                ) {
-                    brandIcon()
-                }
-            } else if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint ?: MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            // Длинный заголовок («Резервная копия в облаке») переносится, а не
-            // выдавливает кнопку действия за край экрана.
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        action?.invoke()
-    }
-}
 
-@Composable
-private fun AvatarPreview(
-    avatar: String,
-    onClick: () -> Unit
-) {
-    val hasCustomAvatar = avatar.isCustomAvatarUri()
-
-    // Badge lives outside the circular Surface: inside it the circle clip cuts the "+" in half.
-    Box(contentAlignment = Alignment.BottomEnd) {
-        Surface(
-            modifier = Modifier.size(92.dp).clickable(onClick = onClick),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer
-        ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                if (hasCustomAvatar) {
-                    KinoshkaAsyncImage(
-                        model = avatar,
-                        contentDescription = "Аватар",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(CircleShape)
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Person,
-                        contentDescription = "Выбрать аватар",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(46.dp)
-                    )
-                }
-            }
-        }
-
-        if (!hasCustomAvatar) {
-            Surface(
-                modifier = Modifier.size(28.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = "Добавить",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-    }
-}
 @Composable
 private fun AvatarCropDialog(
     sourceBitmap: Bitmap,
@@ -1490,7 +699,11 @@ private fun AvatarCropDialog(
 }
 
 @Composable
-private fun ActivityBars(values: List<Pair<String, Int>>) {
+internal fun ActivityBars(
+    values: List<Pair<String, Int>>,
+    chartHeight: Dp = 110.dp,
+    labelEvery: Int = 1
+) {
     if (values.isEmpty()) return
 
     var selectedIndex by remember(values) { mutableIntStateOf(values.lastIndex) }
@@ -1546,7 +759,11 @@ private fun ActivityBars(values: List<Pair<String, Int>>) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(110.dp)
+                .height(chartHeight)
+                .semantics {
+                    contentDescription = "Активность за ${values.size} дней. " +
+                        "${values[selectedIndex].first}: $selectedValue просмотров"
+                }
                 .pointerInput(values) {
                     detectTapGestures { offset -> pickIndex(offset.x, size.width) }
                 }
@@ -1593,16 +810,19 @@ private fun ActivityBars(values: List<Pair<String, Int>>) {
 
         // Под столбцами только число дня без месяца: «дд.мм» в слот не влезает
         // и режется эллипсисом. Число короткое — помещаются все 14, месяц виден в хедере.
+        // Для длинных диапазонов (30 дней) подписи идут через шаг, чтобы не слипались.
+        val labelStep = labelEvery.coerceAtLeast(1)
         Row(modifier = Modifier.fillMaxWidth()) {
             values.forEachIndexed { index, (label, _) ->
                 val isSelected = index == selectedIndex
+                val showLabel = index % labelStep == 0 || isSelected
                 Text(
-                    text = label.substringBefore('.'),
+                    text = if (showLabel) label.substringBefore('.') else "",
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                    fontSize = 10.sp,
+                    fontSize = if (values.size > 21) 9.sp else 10.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                     color = if (isSelected) barColor else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -1611,40 +831,7 @@ private fun ActivityBars(values: List<Pair<String, Int>>) {
         }
     }
 }
-private fun buildActivityBars(library: List<LibraryUiItem>): List<Pair<String, Int>> {
-    val calendar = Calendar.getInstance()
-    calendar.set(Calendar.HOUR_OF_DAY, 0)
-    calendar.set(Calendar.MINUTE, 0)
-    calendar.set(Calendar.SECOND, 0)
-    calendar.set(Calendar.MILLISECOND, 0)
 
-    val days = (13 downTo 0).map { offset ->
-        val c = calendar.clone() as Calendar
-        c.add(Calendar.DAY_OF_YEAR, -offset)
-        c.timeInMillis
-    }
-
-    val counts = mutableMapOf<Long, Int>()
-    library.mapNotNull { it.viewedAtMillis }.forEach { ts ->
-        val c = Calendar.getInstance().apply { timeInMillis = ts }
-        c.set(Calendar.HOUR_OF_DAY, 0)
-        c.set(Calendar.MINUTE, 0)
-        c.set(Calendar.SECOND, 0)
-        c.set(Calendar.MILLISECOND, 0)
-        val key = c.timeInMillis
-        counts[key] = (counts[key] ?: 0) + 1
-    }
-
-    val labelFormat = SimpleDateFormat("dd.MM", Locale.forLanguageTag("ru"))
-    return days.map { day ->
-        labelFormat.format(Date(day)) to (counts[day] ?: 0)
-    }
-}
-
-private fun String.isCustomAvatarUri(): Boolean {
-    // file: без //.toURI() — File.toURI() на Android даёт «file:/…» с одним слешем.
-    return startsWith("content://") || startsWith("file:") || startsWith("http")
-}
 
 /** file://-модель для Coil: всегда с //, в отличие от File.toURI() («file:/…»). */
 private fun avatarFileModel(file: File): String = "file://" + file.absolutePath
@@ -1976,159 +1163,6 @@ internal fun buildYandexAuthorizeUrl(): String {
         "&client_id=${hd.kinoshka.app.BuildConfig.YANDEX_DISK_CLIENT_ID}"
 }
 
-@Composable
-private fun CloudBackupSection(
-    config: hd.kinoshka.app.data.local.CloudSyncConfig,
-    status: hd.kinoshka.app.data.cloud.CloudBackupManager.SyncStatus,
-    onConnectYandex: () -> Unit,
-    onConnectWebDav: () -> Unit,
-    onDisconnect: () -> Unit,
-    onUpload: () -> Unit,
-    onRestore: () -> Unit,
-    onAutoSyncChanged: (Boolean) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        ProfileSectionHeader(
-            // Логотип Яндекс Диска вместо облака, когда подключён именно он.
-            brandIcon = if (config.type == hd.kinoshka.app.data.local.CloudSyncType.YANDEX) {
-                {
-                    Image(
-                        painter = painterResource(hd.kinoshka.app.R.drawable.ic_src_yadisk),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                    )
-                }
-            } else null,
-            icon = Icons.Filled.Cloud,
-            title = "Резервная копия в облаке"
-        )
-
-        when {
-            config.type == hd.kinoshka.app.data.local.CloudSyncType.YANDEX -> {
-                Text(
-                    text = "Яндекс Диск • папка Kinoshka",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                OutlinedButton(
-                    onClick = onDisconnect,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("Отключить")
-                }
-            }
-            config.type == hd.kinoshka.app.data.local.CloudSyncType.WEBDAV -> {
-                Text(
-                    text = "WebDAV • ${config.webDavUrl.orEmpty()}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                OutlinedButton(
-                    onClick = onDisconnect,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("Отключить")
-                }
-            }
-            else -> {
-                // Same one-tap UX as the Shikimori login: the button is always visible,
-                // the OAuth webview does the rest (login, permissions, code capture).
-                Button(
-                    onClick = onConnectYandex,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Image(
-                        painter = painterResource(hd.kinoshka.app.R.drawable.ic_src_yadisk),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Подключить Яндекс Диск", fontWeight = FontWeight.SemiBold)
-                }
-                OutlinedButton(
-                    onClick = onConnectWebDav,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("Подключить WebDAV")
-                }
-            }
-        }
-
-        if (config.isConnected) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onUpload,
-                    enabled = !status.busy,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("Выгрузить")
-                }
-                OutlinedButton(
-                    onClick = onRestore,
-                    enabled = !status.busy,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("Восстановить")
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Автосохранение после просмотра",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Switch(checked = config.autoSync, onCheckedChange = onAutoSyncChanged)
-            }
-        }
-
-        if (status.busy) {
-            androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-
-        val lastDate = if (status.lastSyncAt > 0) {
-            java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault())
-                .format(java.util.Date(status.lastSyncAt))
-        } else null
-        val statusLine = buildString {
-            lastDate?.let { append("Последняя синхронизация: $it") }
-            status.lastResult?.takeIf { it.isNotBlank() }?.let {
-                if (isNotEmpty()) append(" • ")
-                append(it)
-            }
-        }
-        if (statusLine.isNotBlank()) {
-            Text(
-                text = statusLine,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (!status.message.isNullOrBlank()) {
-            Text(
-                text = status.message.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = if (status.message.orEmpty().startsWith("Ошибка")) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
 
 @Composable
 internal fun WebDavConfigDialog(
@@ -2682,270 +1716,4 @@ internal fun OAuthWebLoginDialog(
             }
         }
     }
-}
-
-/**
- * Вход в Rutracker для страницы Профиля: тот же WebView-флоу, что в шите
- * «Торренты» (капча решается на странице, пароль не хранится — только сессия).
- */
-@Composable
-private fun ProfileRutrackerLoginDialog(
-    onDismiss: () -> Unit,
-    onLoggedIn: (String) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var proxyNote by remember { mutableStateOf<String?>(null) }
-    val setLoginError: (String?) -> Unit = { error = it }
-    var autoChecked by remember { mutableStateOf(false) }
-
-    fun checkLogin() {
-        if (busy) return
-        busy = true
-        error = null
-        scope.launch {
-            val cookies = collectProfileRutrackerCookies()
-            if (cookies.none { it.name == "bb_session" }) {
-                busy = false
-                error = "Сессия не найдена — войдите на странице выше (включая капчу) и нажмите ещё раз"
-                return@launch
-            }
-            RutrackerResolver.putWebCookies(cookies)
-            val result = withContext(Dispatchers.IO) { RutrackerResolver.confirmWebSession() }
-            busy = false
-            if (result.ok) onLoggedIn(RutrackerResolver.savedUsername() ?: "") else error = result.message
-        }
-    }
-
-    // WebView игнорирует OkHttp-прокси резолвера: при настроенном прокси заворачиваем
-    // трекерные хосты через ProxyController (process-wide — снимаем при закрытии диалога).
-    LaunchedEffect(Unit) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        val executor = ContextCompat.getMainExecutor(context)
-        val raw = StreamProxyConfig.proxyUrl?.trim().takeUnless { it.isNullOrEmpty() }
-        if (raw == null) {
-            wv.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
-            return@LaunchedEffect
-        }
-        val parsed = StreamProxyConfig.parseProxy(raw)
-        val addr = parsed?.address() as? InetSocketAddress
-        if (parsed?.type() != Proxy.Type.HTTP || addr == null) {
-            proxyNote = "SOCKS-прокси WebView не поддерживает — страница может не открыться. " +
-                "Задайте HTTP-прокси или включите VPN"
-            wv.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
-            return@LaunchedEffect
-        }
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            proxyNote = "Этот WebView не поддерживает прокси — включите системный VPN"
-            wv.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
-            return@LaunchedEffect
-        }
-        val authNote = if ('@' in raw) " (логин/пароль прокси WebView не использует)" else ""
-        proxyNote = "Вход идёт через прокси ${addr.hostString}:${addr.port}$authNote"
-        val config = ProxyConfig.Builder()
-            .addProxyRule("http://${addr.hostString}:${addr.port}")
-            .setReverseBypassEnabled(true)
-            .apply { PROFILE_RUTRACKER_PROXY_HOSTS.forEach { addBypassRule(it) } }
-            .build()
-        runCatching {
-            ProxyController.getInstance().setProxyOverride(config, executor) {
-                webViewRef?.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
-            }
-        }.onFailure {
-            wv.loadUrl(hd.kinoshka.app.data.source.RutrackerResolver.loginBaseUrl() + "/forum/login.php")
-        }
-    }
-    DisposableEffect(context) {
-        onDispose {
-            runCatching {
-                ProxyController.getInstance()
-                    .clearProxyOverride(ContextCompat.getMainExecutor(context)) {}
-            }
-        }
-    }
-
-    Dialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.9f).padding(16.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Вход в Rutracker",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(onClick = { if (!busy) onDismiss() }) {
-                        Icon(Icons.Default.Close, contentDescription = "Закрыть")
-                    }
-                }
-                Text(
-                    text = "Войдите как обычно — капча решается здесь же. Пароль не хранится, сохраняется лишь сессия.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                proxyNote?.let {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier.fillMaxWidth().weight(1f)
-                        .background(
-                            MaterialTheme.colorScheme.surfaceContainerLow,
-                            RoundedCornerShape(12.dp)
-                        )
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
-                            WebView(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.loadWithOverviewMode = true
-                                settings.useWideViewPort = true
-                                settings.builtInZoomControls = true
-                                settings.displayZoomControls = false
-                                settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-                                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-                                cm.setAcceptThirdPartyCookies(this, true)
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(
-                                        view: WebView?,
-                                        url: String?,
-                                        favicon: Bitmap?
-                                    ) {
-                                        isLoading = true
-                                        if (error != null) error = null
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        isLoading = false
-                                        if (autoChecked || busy || view == null) return
-                                        view.evaluateJavascript(
-                                            "(function(){return document.querySelector(" +
-                                                "'[name=login_username]')?'login':'maybe-in';})();"
-                                        ) { r ->
-                                            if (r?.contains("maybe-in") == true && !autoChecked && !busy) {
-                                                autoChecked = true
-                                                checkLogin()
-                                            }
-                                        }
-                                    }
-
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): Boolean = false
-
-                                    override fun onReceivedError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        error: WebResourceError?
-                                    ) {
-                                        if (request?.isForMainFrame != true) return
-                                        isLoading = false
-                                        setLoginError(
-                                            "Страница не загрузилась " +
-                                                "(${error?.description ?: "ошибка сети"}). " +
-                                                "Если трекер блокирует провайдер — " +
-                                                "задайте прокси в Настройки → Сеть"
-                                        )
-                                    }
-                                }
-                                webViewRef = this
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                        onRelease = { wv ->
-                            if (webViewRef === wv) webViewRef = null
-                            wv.stopLoading()
-                            wv.destroy()
-                        }
-                    )
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.align(Alignment.Center).size(28.dp)
-                        )
-                    }
-                }
-                error?.let {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = { webViewRef?.reload() }, enabled = !busy) { Text("Обновить") }
-                    Spacer(modifier = Modifier.weight(1f))
-                    TextButton(onClick = { if (!busy) onDismiss() }, enabled = !busy) { Text("Отмена") }
-                    Button(onClick = ::checkLogin, enabled = !busy) {
-                        Text(if (busy) "Проверяем…" else "Я вошёл")
-                    }
-                }
-            }
-        }
-    }
-}
-
-
-/** Хосты, которые WebView-вход гонит через прокси (reverse-bypass: только они). */
-private val PROFILE_RUTRACKER_PROXY_HOSTS = listOf(
-    "rutracker.org", "*.rutracker.org",
-    "rutracker.net", "*.rutracker.net",
-    "rutracker.nl", "*.rutracker.nl"
-)
-
-/** Куки WebView → OkHttp: CookieManager срок жизни не отдаёт, ставим +365 дней. */
-private fun collectProfileRutrackerCookies(): List<Cookie> {
-    val cm = CookieManager.getInstance()
-    val expiry = System.currentTimeMillis() + 365L * 24 * 60 * 60 * 1000
-    val out = mutableListOf<Cookie>()
-    RutrackerResolver.MIRRORS.forEach { mirror ->
-        val host = runCatching { Uri.parse(mirror).host }.getOrNull() ?: return@forEach
-        val raw = runCatching { cm.getCookie("$mirror/forum/") ?: cm.getCookie(mirror) }.getOrNull()
-            ?: return@forEach
-        raw.split(";").forEach { part ->
-            val p = part.trim()
-            val eq = p.indexOf('=')
-            if (eq <= 0) return@forEach
-            val name = p.substring(0, eq).trim()
-            val value = p.substring(eq + 1).trim()
-            if (name.isEmpty() || value.isEmpty() || value == "\"\"") return@forEach
-            if (name.startsWith("$")) return@forEach
-            runCatching {
-                Cookie.Builder().name(name).value(value).domain(host).path("/").expiresAt(expiry).build()
-            }.getOrNull()?.let { out.add(it) }
-        }
-    }
-    return out
 }

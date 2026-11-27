@@ -1,6 +1,9 @@
 package hd.kinoshka.app.data.feed
 
 import hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+import hd.kinoshka.app.data.model.AnimeEpisode
+import hd.kinoshka.app.data.model.AnimeSourceType
+import hd.kinoshka.app.data.model.FlatTranslation
 
 /**
  * Верхние чипсы фида. Хентай скрыт за гейтом 18+ до подтверждения возраста.
@@ -110,7 +113,19 @@ data class FeedItemExtras(
 data class FeedInlineStream(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
-    val title: String = ""
+    val title: String = "",
+    val qualities: Map<String, String> = emptyMap(),
+    /** Все серии/озвучки, которые уже удалось получить: MPVEX показывает их в своём UI. */
+    val episodes: List<AnimeEpisode> = emptyList(),
+    val translations: List<FlatTranslation> = emptyList(),
+    /** Per-translation HTTP headers (Referer/CDN tokens differ between providers). */
+    val translationHeaders: Map<String, Map<String, String>> = emptyMap(),
+    /** Per-translation quality ladders: each voiceover/dub has its own CDN variants. */
+    val translationQualities: Map<String, Map<String, String>> = emptyMap(),
+    val sourceType: AnimeSourceType = AnimeSourceType.DDBB,
+    val episodeNumber: Int = 1,
+    val episodeTitle: String = "Фильм",
+    val translationId: String? = null
 )
 
 /** Готовый к запуску плеера результат быстрого воспроизведения фильма из фида. */

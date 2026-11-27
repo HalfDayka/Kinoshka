@@ -33,20 +33,31 @@ import hd.kinoshka.app.data.feed.RutubeClipSource
 import hd.kinoshka.app.data.local.UserStateStore
 import hd.kinoshka.app.data.repo.AnimeRepository
 import hd.kinoshka.app.data.repo.FilmsRepository
+import hd.kinoshka.app.data.source.AllohaApi
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.HentaiStreamResolver
+import hd.kinoshka.app.data.source.toAnimeSourceType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 data class LibraryStudyState(
     val running: Boolean = false,
@@ -103,7 +114,9 @@ data class FeedUiState(
     /** TikTok-режим: вместо обложки сразу играет сам тайтл с начала. */
     val inlineMode: Boolean = false,
     val inlineStreams: Map<Int, FeedInlineStream> = emptyMap(),
-    val inlineLoading: Set<Int> = emptySet()
+    val inlineLoading: Set<Int> = emptySet(),
+    /** Полные озвучки/качества ещё резолвятся для горизонтального плеера. */
+    val inlineEnriching: Set<Int> = emptySet()
 )
 
 /**
@@ -203,10 +216,16 @@ class FeedViewModel(
         if (uiState.items.isNotEmpty()) persistFeedCache(uiState.selectedChip)
         loadJob?.cancel()
         prefetchJob?.cancel()
+        inlinePrefetchJob?.cancel()
+        inlineWarmCall?.cancel()
         // libraryJob НЕ отменяем: изучение библиотеки — фоновый процесс, который
         // должен пережить уход на страницу тайтла и вернуться с готовым прогрессом.
-        screenJobs.forEach { it.cancel() }
+        // snapshot under the set's lock: cancel() completes jobs whose
+        // invokeOnCompletion removes them from the same set. Iterating it directly
+        // threw ConcurrentModificationException on rotation/screen close.
+        val jobs = synchronized(screenJobs) { screenJobs.toList() }
         screenJobs.clear()
+        jobs.forEach { it.cancel() }
         inFlightExtras.clear()
         inFlightClips.clear()
         pendingBatch = null
@@ -225,6 +244,39 @@ class FeedViewModel(
     private val inFlightExtras: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** Соседи, чьи детали уже прогреты — повторный свайп не бьёт по сети. */
     private val warmedIds = mutableSetOf<Int>()
+
+    /**
+     * TikTok-режим: текущая карточка резолвится сразу, следующие — отложенно, по одной.
+     * Задача перезапускается на каждом свайпе; резолв текущей карточки она не отменяет.
+     */
+    private var inlinePrefetchJob: Job? = null
+    /**
+     * The theater warms up to six next titles; without a cap every resolver starts
+     * at once and the currently playing video loses bandwidth. Two slots keep the
+     * current + next stream fast while the rest queue behind them.
+     */
+    private val inlineResolveSlots = kotlinx.coroutines.sync.Semaphore(permits = 2)
+    /** Карточка, вокруг которой построен текущий прогрев (повторный показ той же — no-op). */
+    private var inlinePrefetchAnchorId: Int? = null
+    /** Соседи, для которых уже идёт фоновый резолв (в inlineLoading их не кладём). */
+    private val inlinePrefetching: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Полностью прогретые соседи: не резолвим и не качаем их повторно. */
+    private val warmedInlineIds: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val inlineEnriching: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val fullPlaybackWarmed: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Текущий блокирующий запрос прогрева — отменяем при свайпе/уходе с экрана. */
+    @Volatile private var inlineWarmCall: Call? = null
+
+    /** Лёгкий клиент только для прогрева первых байт: connect 8 с, read 12 с, весь вызов ≤ 10 с. */
+    private val inlineWarmClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
     private var loadJob: kotlinx.coroutines.Job? = null
     private var libraryJob: kotlinx.coroutines.Job? = null
     private var libraryForceQueued = false
@@ -1086,7 +1138,9 @@ class FeedViewModel(
         }
         ensureExtras(item)
         ensureClip(item)
+        // Сначала текущий поток, только потом — отложенный прогрев следующих карточек.
         ensureInlineStream(item)
+        scheduleInlinePrefetch(items, index)
         prefetchNeighbors(items, index)
     }
 
@@ -1193,6 +1247,16 @@ class FeedViewModel(
     /** TikTok-режим: обложка уступает место реальному видео тайтла с начала. */
     fun toggleInlineMode() {
         val enabled = !uiState.inlineMode
+        if (!enabled) {
+            // Выключили режим — гасим прогрев и не держим чужие потоки в памяти.
+            inlinePrefetchJob?.cancel()
+            inlinePrefetchJob = null
+            inlinePrefetchAnchorId = null
+            inlineWarmCall?.cancel()
+            inlineWarmCall = null
+            inlinePrefetching.clear()
+            warmedInlineIds.clear()
+        }
         uiState = uiState.copy(
             inlineMode = enabled,
             soundOn = enabled,
@@ -1200,7 +1264,314 @@ class FeedViewModel(
             inlineLoading = if (enabled) uiState.inlineLoading else emptySet()
         )
         if (enabled) {
-            uiState.items.getOrNull(uiState.currentPageIndex)?.let(::ensureInlineStream)
+            val items = uiState.items
+            val index = uiState.currentPageIndex
+            items.getOrNull(index)?.let(::ensureInlineStream)
+            scheduleInlinePrefetch(items, index)
+        }
+    }
+
+    /**
+     * Догружает полный список серий/озвучек для горизонтального плеера. Стартовый
+     * поток уже играет; когда источники ответят, чипы «Серии»/«Озвучки» появятся
+     * без перезапуска текущего видео.
+     */
+    fun prepareFullFeedPlayback(item: FeedItem) {
+        val id = item.kinopoiskId
+        val current = uiState.inlineStreams[id] ?: return
+        if (!inlineEnriching.add(id)) return
+        if (!fullPlaybackWarmed.add(id)) {
+            inlineEnriching.remove(id)
+            return
+        }
+        uiState = uiState.copy(inlineEnriching = uiState.inlineEnriching + id)
+        launchScreen {
+            try {
+                when {
+                    item.isAdultContent -> enrichHentaiFull(item, current)
+                    item.isAnime -> enrichAnimeFull(item, current)
+                    else -> enrichMovieFull(item, current)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("FeedViewModel", "full playback enrichment failed for ${item.title}", t)
+            } finally {
+                inlineEnriching.remove(id)
+                mutateState { st -> st.copy(inlineEnriching = st.inlineEnriching - id) }
+            }
+        }
+    }
+
+    /** All HentaiProvider dubs for the theater's «Озвучки и источники» sheet. */
+    private suspend fun enrichHentaiFull(item: FeedItem, old: FeedInlineStream) {
+        val id = item.kinopoiskId
+        val results = withContext(Dispatchers.IO) {
+            kotlinx.coroutines.coroutineScope {
+                hd.kinoshka.app.data.source.HentaiProvider.entries.map { provider ->
+                    async {
+                        runCatching {
+                            withTimeoutOrNull(12_000L) {
+                                HentaiStreamResolver.resolveFor(
+                                    provider,
+                                    item.originalTitle ?: item.title,
+                                    item.title
+                                )
+                            }
+                        }.getOrNull()?.let { provider to it }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+        }
+        if (results.isEmpty()) return
+        val translations = results.map { (provider, stream) ->
+            val episodes = if (stream.episodes.isNotEmpty()) {
+                stream.episodes.mapIndexed { index, episode ->
+                    hd.kinoshka.app.data.model.AnimeEpisode(
+                        number = index + 1,
+                        title = episode.label,
+                        link = episode.url,
+                        maxQuality = episode.maxQuality
+                    )
+                }
+            } else {
+                listOf(
+                    hd.kinoshka.app.data.model.AnimeEpisode(
+                        number = 1,
+                        title = stream.title.ifBlank { "Фильм" },
+                        link = stream.url,
+                        maxQuality = stream.quality
+                    )
+                )
+            }
+            val translationId = "hentai:${provider.name}"
+            hd.kinoshka.app.data.model.FlatTranslation(
+                source = provider.toAnimeSourceType(),
+                translationId = translationId,
+                title = provider.displayName,
+                type = "voice",
+                episodes = episodes,
+                sourceLabel = provider.displayName
+            ) to stream.headers
+        }
+        val tracks = orderFavoriteTranslations(item, translations.map { it.first }, old.url)
+        val trackIds = tracks.map { it.translationId }.toSet()
+        attachPlaybackCatalog(
+            item = item,
+            old = old,
+            translations = tracks,
+            qualityMap = results.filter { (provider, _) ->
+                "hentai:${provider.name}" in trackIds
+            }.associate { (provider, stream) ->
+                "hentai:${provider.name}" to stream.qualities
+            },
+            headerMap = translations.filter { it.first.translationId in trackIds }
+                .associate { it.first.translationId to it.second },
+            defaultQualities = old.qualities
+        )
+    }
+
+    /**
+     * Movies/series: VideoHub already knows every dub and its own quality ladder;
+     * DDBB is the fallback when the quick source is unavailable.
+     */
+    private suspend fun enrichMovieFull(item: FeedItem, old: FeedInlineStream) {
+        val id = item.kinopoiskId
+        val parse = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(18_000L) {
+                runCatching {
+                    hd.kinoshka.app.data.source.VideoHubApi.fetch(id, isSeries = item.isSeriesLike)
+                }.getOrNull()
+            }
+        }
+        if (parse != null && parse.voiceRows.isNotEmpty()) {
+            val tracksByDub = parse.tracks.groupBy { it.dubTitle }
+            val translations = parse.voiceRows.mapIndexed { index, (name, url) ->
+                val episodes = tracksByDub[name]
+                    ?.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+                    ?.map { track ->
+                        hd.kinoshka.app.data.model.AnimeEpisode(
+                            number = track.episodeNumber,
+                            title = track.title ?: "S${track.seasonNumber}E${track.episodeNumber}",
+                            link = track.playerUrl
+                        )
+                    }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: listOf(hd.kinoshka.app.data.model.AnimeEpisode(number = 1, title = name, link = url))
+                hd.kinoshka.app.data.model.FlatTranslation(
+                    source = hd.kinoshka.app.data.model.AnimeSourceType.VIDEOHUB,
+                    translationId = "videohub:$index",
+                    title = name,
+                    type = "voice",
+                    episodes = episodes,
+                    sourceLabel = "VideoHub"
+                )
+            }
+            val plays = orderFavoriteTranslations(item, translations, old.url)
+            attachPlaybackCatalog(
+                item = item,
+                old = old,
+                translations = plays,
+                qualityMap = plays.associate { tr ->
+                    val firstUrl = tr.episodes.firstOrNull()?.link
+                    tr.translationId to (firstUrl?.let { parse.ladders[it] } ?: emptyMap())
+                },
+                headerMap = plays.associate { tr ->
+                    val firstUrl = tr.episodes.firstOrNull()?.link
+                    tr.translationId to (firstUrl?.let { parse.headersByUrl[it] } ?: parse.headers)
+                },
+                defaultQualities = parse.qualities
+            )
+            return
+        }
+
+        val merged = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(18_000L) {
+                runCatching { DdbbStreamResolver.resolveMovieStream(id) }.getOrNull()
+            }
+        } ?: return
+        val voiceRows = merged.translations.ifEmpty { listOf(merged.sourceName to merged.url) }
+        val tracksByDub = merged.episodeTracks.groupBy { it.dubTitle }
+        val translations = voiceRows.mapIndexed { index, (name, url) ->
+            val episodes = tracksByDub[name]
+                ?.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+                ?.map { track ->
+                    hd.kinoshka.app.data.model.AnimeEpisode(
+                        number = track.episodeNumber,
+                        title = track.title ?: "S${track.seasonNumber}E${track.episodeNumber}",
+                        link = track.playerUrl
+                    )
+                }
+                ?.takeIf { it.isNotEmpty() }
+                ?: listOf(hd.kinoshka.app.data.model.AnimeEpisode(number = 1, title = name, link = url))
+            hd.kinoshka.app.data.model.FlatTranslation(
+                source = hd.kinoshka.app.data.model.AnimeSourceType.DDBB,
+                translationId = "ddbb:$index",
+                title = name,
+                type = "voice",
+                episodes = episodes,
+                sourceLabel = merged.translationSources[name] ?: merged.sourceName
+            )
+        }
+        val plays = orderFavoriteTranslations(item, translations, old.url)
+        attachPlaybackCatalog(
+            item = item,
+            old = old,
+            translations = plays,
+            qualityMap = plays.associate { tr ->
+                val firstUrl = tr.episodes.firstOrNull()?.link
+                val ladder = firstUrl?.let {
+                    runCatching { DdbbStreamResolver.directQualities(id, it) }.getOrNull()
+                }
+                tr.translationId to (ladder ?: if (tr.episodes.any { it.link == merged.url }) {
+                    merged.qualities
+                } else emptyMap())
+            },
+            headerMap = plays.associate { it.translationId to merged.headers },
+            defaultQualities = merged.qualities
+        )
+    }
+
+    /** Anime: quality ladders differ per dub, so resolve each visible translation once. */
+    private suspend fun enrichAnimeFull(item: FeedItem, old: FeedInlineStream) {
+        val shikimoriId = item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+        if (shikimoriId <= 0 || old.translations.isEmpty()) return
+        val targets = orderFavoriteTranslations(item, old.translations, old.url).take(6)
+        val resolved = withContext(Dispatchers.IO) {
+            kotlinx.coroutines.coroutineScope {
+                targets.map { translation ->
+                    async {
+                        val episode = translation.episodes.firstOrNull {
+                            it.number > 0 && !it.link.isNullOrBlank()
+                        } ?: return@async null
+                        val stream = runCatching {
+                            withTimeoutOrNull(12_000L) {
+                                AnimeStreamResolver.resolveStream(
+                                    shikimoriId = shikimoriId,
+                                    animeTitle = item.title,
+                                    sourceType = translation.source,
+                                    translationId = translation.translationId,
+                                    episodeNumber = episode.number
+                                )
+                            }
+                        }.getOrNull() ?: return@async null
+                        translation.translationId to stream.qualities
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
+        }
+        if (resolved.isEmpty()) return
+        mutateState { st ->
+            val current = st.inlineStreams[item.kinopoiskId] ?: return@mutateState st
+            val ladder = resolved[current.translationId]
+            st.copy(
+                inlineStreams = st.inlineStreams + (
+                    item.kinopoiskId to current.copy(
+                        qualities = current.qualities.ifEmpty { ladder.orEmpty() },
+                        translationQualities = current.translationQualities + resolved
+                    )
+                    )
+            )
+        }
+    }
+
+    /**
+     * Feed theater should show the user's OWN dubs, like the quick episode launch,
+     * instead of every provider that happened to answer. Per-title favorite wins,
+     * then globally used dubs (most recent / most used); with no history we keep a
+     * short list instead of loading a dozen random rows. The currently playing dub
+     * is always kept, otherwise its row would vanish from the sheet.
+     */
+    private fun orderFavoriteTranslations(
+        item: FeedItem,
+        translations: List<hd.kinoshka.app.data.model.FlatTranslation>,
+        currentUrl: String? = null
+    ): List<hd.kinoshka.app.data.model.FlatTranslation> {
+        if (translations.size <= 1) return translations
+        val usage = runCatching { userState.getPlaybackUsage() }.getOrDefault(
+            hd.kinoshka.app.data.local.PlaybackUsageStats()
+        )
+        return hd.kinoshka.app.data.feed.FeedDubOrder.order(
+            item = item,
+            translations = translations,
+            currentUrl = currentUrl,
+            usage = usage
+        )
+    }
+
+    /** Merge a freshly resolved voiceover/quality catalog without touching the playing URL. */
+    private suspend fun attachPlaybackCatalog(
+        item: FeedItem,
+        old: FeedInlineStream,
+        translations: List<hd.kinoshka.app.data.model.FlatTranslation>,
+        qualityMap: Map<String, Map<String, String>>,
+        headerMap: Map<String, Map<String, String>>,
+        defaultQualities: Map<String, String>
+    ) {
+        if (translations.isEmpty()) return
+        mutateState { st ->
+            val current = st.inlineStreams[item.kinopoiskId] ?: return@mutateState st
+            if (current.translations.size > 1) return@mutateState st
+            val currentTrack = translations.firstOrNull { tr ->
+                tr.episodes.any { it.link == current.url }
+            } ?: translations.firstOrNull { tr ->
+                tr.episodes.any { it.link == old.url }
+            } ?: translations.firstOrNull()
+            val ladder = currentTrack?.let { qualityMap[it.translationId] }.orEmpty()
+            st.copy(
+                inlineStreams = st.inlineStreams + (
+                    item.kinopoiskId to current.copy(
+                        qualities = current.qualities.ifEmpty {
+                            ladder.ifEmpty { defaultQualities }
+                        },
+                        episodes = currentTrack?.episodes ?: current.episodes,
+                        translations = translations,
+                        translationHeaders = headerMap,
+                        translationQualities = qualityMap,
+                        translationId = currentTrack?.translationId ?: current.translationId
+                    )
+                    )
+            )
         }
     }
 
@@ -1211,7 +1582,9 @@ class FeedViewModel(
         uiState = uiState.copy(inlineLoading = uiState.inlineLoading + item.kinopoiskId)
         launchScreen {
             try {
-                val stream = resolveInlineStream(item)
+                val stream = inlineResolveSlots.withPermit {
+                    withTimeoutOrNull(25_000L) { resolveInlineStream(item) }
+                }
                 mutateState { st ->
                     st.copy(
                         inlineLoading = st.inlineLoading - item.kinopoiskId,
@@ -1228,6 +1601,310 @@ class FeedViewModel(
         }
     }
 
+    /**
+     * Resolve one concrete episode/voiceover for the horizontal theater.
+     *
+     * Anime provider episode "links" are catalogue pages, not media URLs: playing
+     * them directly (as the first theater version did) is why dub/episode switching
+     * failed. Here we go through the same resolvers as the full player, while movie
+     * dub rows are already direct URLs and only need their per-dub headers/ladder.
+     */
+    suspend fun resolveFeedEpisode(
+        item: FeedItem,
+        translation: hd.kinoshka.app.data.model.FlatTranslation?,
+        episode: hd.kinoshka.app.data.model.AnimeEpisode
+    ): FeedInlineStream? = withContext(Dispatchers.IO) {
+        val fallback = uiState.inlineStreams[item.kinopoiskId]
+        // Same dub memory as the full player: the theater's sheet is built from
+        // these favorites, so every successful switch must feed the stats.
+        translation?.let { tr ->
+            runCatching {
+                val mediaKey = if (item.isAnime) {
+                    "sh:${item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET}"
+                } else {
+                    "kp:${item.kinopoiskId}"
+                }
+                userState.recordDubUsage(tr.title)
+                userState.recordTitleDubUsage(mediaKey, tr.title.trim().lowercase())
+            }
+        }
+        if (item.isAdultContent) {
+            val provider = hd.kinoshka.app.data.source.HentaiProvider.entries.firstOrNull {
+                "hentai:${it.name}" == translation?.translationId
+            } ?: return@withContext null
+            val stream = runCatching {
+                withTimeoutOrNull(20_000L) {
+                    HentaiStreamResolver.resolveFor(
+                        provider,
+                        item.originalTitle ?: item.title,
+                        item.title
+                    )
+                }
+            }.getOrNull() ?: return@withContext null
+            val target = stream.episodes.getOrNull(episode.number - 1)
+                ?: stream.episodes.firstOrNull { it.label == episode.title }
+            return@withContext FeedInlineStream(
+                url = target?.url ?: stream.url,
+                headers = stream.headers,
+                title = item.title,
+                qualities = stream.qualities,
+                episodeNumber = episode.number,
+                episodeTitle = target?.label ?: episode.title ?: "Серия ${episode.number}"
+            )
+        }
+        if (item.isAnime) {
+            val shikimoriId = item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+            if (shikimoriId <= 0 || translation == null) return@withContext null
+            val stream = runCatching {
+                withTimeoutOrNull(25_000L) {
+                    AnimeStreamResolver.resolveStream(
+                        shikimoriId = shikimoriId,
+                        animeTitle = item.title,
+                        sourceType = translation.source,
+                        translationId = translation.translationId,
+                        episodeNumber = episode.number
+                    )
+                }
+            }.getOrNull() ?: return@withContext null
+            return@withContext FeedInlineStream(
+                url = stream.url,
+                headers = stream.headers,
+                title = item.title,
+                qualities = stream.qualities,
+                episodeNumber = episode.number,
+                episodeTitle = episode.title ?: "Серия ${episode.number}"
+            )
+        }
+        val url = episode.link?.takeIf { it.isNotBlank() } ?: return@withContext null
+        val translationId = translation?.translationId
+        FeedInlineStream(
+            url = url,
+            headers = translationId?.let { fallback?.translationHeaders?.get(it) }
+                ?: fallback?.headers ?: emptyMap(),
+            title = item.title,
+            qualities = translationId?.let { fallback?.translationQualities?.get(it) }
+                ?: fallback?.qualities ?: emptyMap(),
+            episodeNumber = episode.number,
+            episodeTitle = episode.title ?: "Серия ${episode.number}"
+        )
+    }
+
+    /**
+     * Умный префетч TikTok-режима: текущая карточка уже резолвится через
+     * [ensureInlineStream], а две следующие — только после паузы и строго по одной.
+     * Так свайп стартует с готового потока, но прогрев не отбирает сеть у текущего
+     * кадра. На каждом свайпе предыдущая задача отменяется (текущий резолв — нет).
+     */
+    private fun scheduleInlinePrefetch(items: List<FeedItem>, index: Int) {
+        if (!uiState.inlineMode) return
+        val anchorId = items.getOrNull(index)?.kinopoiskId ?: return
+        // Тот же показ (например, приехал новый батч) — не рвём уже идущий прогрев.
+        if (inlinePrefetchJob?.isActive == true && inlinePrefetchAnchorId == anchorId) return
+        inlinePrefetchJob?.cancel()
+        inlineWarmCall?.cancel()
+        inlinePrefetchAnchorId = anchorId
+        inlinePrefetchJob = launchScreen {
+            // Даём текущей карточке время на резолв и первый кадр.
+            delay(INLINE_PREFETCH_DELAY_MS)
+            for (offset in 1..INLINE_PREFETCH_AHEAD) {
+                if (!isActive || !uiState.inlineMode) return@launchScreen
+                val st = uiState
+                // Пользователь уже на другой карточке — этот прогрев больше не нужен.
+                if (st.items.getOrNull(st.currentPageIndex)?.kinopoiskId != anchorId) {
+                    return@launchScreen
+                }
+                val neighbor = st.items.getOrNull(st.currentPageIndex + offset)
+                    ?: return@launchScreen
+                val id = neighbor.kinopoiskId
+                // 18+ тоже прогреваем: Hentflix отвечает быстро, а без этого
+                // следующая 18+ карточка всегда стартовала с нуля.
+                // Уже готово или прямо сейчас грузится текущей карточкой.
+                if (id in st.inlineStreams || id in st.inlineLoading) continue
+                if (id in warmedInlineIds || !inlinePrefetching.add(id)) continue
+                try {
+                    val stream = try {
+                        inlineResolveSlots.withPermit {
+                            withTimeoutOrNull(INLINE_RESOLVE_TIMEOUT_MS) {
+                                resolveInlineStream(neighbor)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    // Резолверы умеют глотать отмену внутри runCatching — проверяем явно.
+                    if (!isActive) return@launchScreen
+                    if (stream == null) {
+                        // Повторно не долбим: когда карточка станет текущей,
+                        // ensureInlineStream даст потоку ещё один шанс.
+                        warmedInlineIds.add(id)
+                        continue
+                    }
+                    mutateState { current ->
+                        if (current.inlineMode) {
+                            current.copy(
+                                inlineStreams = current.inlineStreams + (id to stream),
+                                inlineLoading = current.inlineLoading - id
+                            )
+                        } else current
+                    }
+                    if (!isActive || !uiState.inlineMode) return@launchScreen
+                    if (uiState.items.getOrNull(uiState.currentPageIndex)?.kinopoiskId != anchorId) {
+                        return@launchScreen
+                    }
+                    warmInlineStream(stream)
+                    warmedInlineIds.add(id)
+                } finally {
+                    inlinePrefetching.remove(id)
+                }
+            }
+        }
+    }
+
+    /**
+     * Тёплый старт следующей карточки: Range-GET первых ~1 МБ прогревает DNS/TLS/CDN
+     * и первый сегмент, чтобы ExoPlayer не показывал чёрный кадр на свайпе.
+     * Прогрев — только оптимизация: любые ошибки и таймауты молча игнорируем.
+     */
+    private suspend fun warmInlineStream(stream: FeedInlineStream) {
+        val url = stream.url
+        if (url.isBlank()) return
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return
+        if (lower.contains("token_movie=")) return
+        if (runCatching { AllohaApi.isAllohaIframe(url) }.getOrDefault(false)) return
+        if (lower.contains(".m3u8") || lower.contains("/hls/")) {
+            warmHls(url, stream.headers)
+        } else {
+            inlineWarmBytes(url, stream.headers, INLINE_WARM_MAX_BYTES)
+        }
+    }
+
+    /**
+     * HLS-прогрев: тянем мастер-плейлист, затем выбранный вариант, init-сегмент
+     * (#EXT-X-MAP) и первый медиасегмент. Так CDN/DNS уже разогреты, и соседняя
+     * карточка стартует с готового первого кадра.
+     */
+    private suspend fun warmHls(url: String, headers: Map<String, String>) {
+        val master = inlineWarmText(url, headers) ?: return
+        var playlistUrl = url
+        var playlist = master
+        val isMaster = master.contains("#EXT-X-STREAM-INF")
+        if (isMaster) {
+            val variant = master.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                ?: return
+            val variantUrl = resolveInlineUrl(url, variant) ?: return
+            val variantPlaylist = inlineWarmText(variantUrl, headers) ?: return
+            playlistUrl = variantUrl
+            playlist = variantPlaylist
+        }
+        Regex("""#EXT-X-MAP:URI="([^"]+)"""")
+            .find(playlist)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.let { resolveInlineUrl(playlistUrl, it) }
+            ?.let { inlineWarmBytes(it, headers, INLINE_WARM_MAX_BYTES) }
+        playlist.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+            ?.let { resolveInlineUrl(playlistUrl, it) }
+            ?.let { inlineWarmBytes(it, headers, INLINE_WARM_MAX_BYTES) }
+    }
+
+    private fun inlineWarmRequest(
+        url: String,
+        headers: Map<String, String>,
+        range: String?
+    ): Request? = runCatching {
+        val builder = Request.Builder()
+            .url(url)
+            .header("Accept-Encoding", "identity")
+        range?.let { builder.header("Range", it) }
+        // Заголовки источника нужны CDN (Referer/Origin/Cookie), но Range и
+        // Accept-Encoding задаём сами — иначе сервер отдаст не тот диапазон.
+        headers.forEach { (name, value) ->
+            if (!name.equals("Range", true) &&
+                !name.equals("Accept-Encoding", true) &&
+                !name.equals("User-Agent", true)
+            ) {
+                runCatching { builder.header(name, value) }
+            }
+        }
+        val userAgent = headers.entries
+            .firstOrNull { it.key.equals("User-Agent", true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: INLINE_WARM_USER_AGENT
+        builder.header("User-Agent", userAgent)
+        builder.get().build()
+    }.getOrNull()
+
+    private suspend fun inlineWarmText(url: String, headers: Map<String, String>): String? {
+        val request = inlineWarmRequest(url, headers, range = null) ?: return null
+        val call = inlineWarmClient.newCall(request)
+        inlineWarmCall = call
+        return try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                response.body.byteStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0
+                    val max = INLINE_WARM_PLAYLIST_BYTES.toInt()
+                    while (total < max) {
+                        val want = minOf(buffer.size, max - total)
+                        val read = input.read(buffer, 0, want)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        total += read
+                    }
+                    out.toByteArray().toString(Charsets.UTF_8)
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (inlineWarmCall === call) inlineWarmCall = null
+        }
+    }
+
+    private suspend fun inlineWarmBytes(url: String, headers: Map<String, String>, maxBytes: Long) {
+        val request = inlineWarmRequest(url, headers, range = "bytes=0-${maxBytes - 1}") ?: return
+        val call = inlineWarmClient.newCall(request)
+        inlineWarmCall = call
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) return@use
+                response.body.byteStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (total < maxBytes && currentCoroutineContext().isActive) {
+                        val want = minOf(buffer.size.toLong(), maxBytes - total).toInt()
+                        val read = input.read(buffer, 0, want)
+                        if (read <= 0) break
+                        total += read
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // См. KDoc: сбой прогрева не влияет на показ карточки.
+        } finally {
+            if (inlineWarmCall === call) inlineWarmCall = null
+        }
+    }
+
+    private fun resolveInlineUrl(base: String, relative: String): String? = runCatching {
+        val trimmed = relative.trim()
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            java.net.URI(base).resolve(trimmed).toString()
+        }
+    }.getOrNull()
+
     private suspend fun resolveInlineStream(item: FeedItem): FeedInlineStream? = withContext(Dispatchers.IO) {
         if (item.isAdultContent) {
             val stream = runCatching {
@@ -1243,11 +1920,39 @@ class FeedViewModel(
             }
             val episode = stream.episodes.firstOrNull()
             val url = episode?.url ?: stream.url
+            val episodes = stream.episodes.mapIndexed { index, sourceEpisode ->
+                hd.kinoshka.app.data.model.AnimeEpisode(
+                    number = index + 1,
+                    title = sourceEpisode.label,
+                    link = sourceEpisode.url,
+                    maxQuality = sourceEpisode.maxQuality
+                )
+            }
+            val hentaiTranslationId = "hentai:feed"
+            val translations = if (episodes.isNotEmpty()) {
+                listOf(
+                    hd.kinoshka.app.data.model.FlatTranslation(
+                        source = hd.kinoshka.app.data.model.AnimeSourceType.CUSTOM,
+                        translationId = hentaiTranslationId,
+                        title = "Источник",
+                        type = "voice",
+                        episodes = episodes,
+                        sourceLabel = "Лента"
+                    )
+                )
+            } else emptyList()
             Log.i("FeedViewModel", "inline hentai: ${item.title} -> ${url.take(160)}")
             return@withContext FeedInlineStream(
                 url = url,
                 headers = stream.headers,
-                title = item.title
+                title = item.title,
+                qualities = stream.qualities,
+                episodes = episodes,
+                translations = translations,
+                sourceType = hd.kinoshka.app.data.model.AnimeSourceType.CUSTOM,
+                episodeNumber = 1,
+                episodeTitle = episode?.label ?: "Фильм",
+                translationId = hentaiTranslationId.takeIf { episodes.isNotEmpty() }
             )
         }
         if (item.isAnime) {
@@ -1271,19 +1976,102 @@ class FeedViewModel(
                     episodeNumber = episode.number
                 )
             }.getOrNull() ?: return@withContext null
-            FeedInlineStream(stream.url, stream.headers, item.title)
-        } else {
-            val stream = runCatching { DdbbStreamResolver.resolveMovieStream(item.kinopoiskId) }.getOrNull()
-                ?: return@withContext null
-            val episode = stream.episodeTracks
-                .filter { it.playerUrl.isNotBlank() }
-                .minWithOrNull(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+            val favoriteTranslations = orderFavoriteTranslations(item, translations, stream.url)
+                .let { list ->
+                    if (list.any { it.translationId == translation.translationId }) {
+                        list
+                    } else {
+                        listOf(translation) + list
+                    }
+                }
             FeedInlineStream(
-                url = episode?.playerUrl ?: stream.url,
+                url = stream.url,
                 headers = stream.headers,
-                title = item.title
+                title = item.title,
+                qualities = stream.qualities,
+                episodes = favoriteTranslations.flatMap { it.episodes }.distinctBy { it.number },
+                translations = favoriteTranslations,
+                sourceType = translation.source,
+                episodeNumber = episode.number,
+                episodeTitle = episode.title ?: "Серия ${episode.number}",
+                translationId = translation.translationId
             )
+        } else {
+            resolveMovieInline(item)
         }
+    }
+
+    /**
+     * Прямой поток фильма/сериала для ленты. [DdbbStreamResolver.resolveMovieStream]
+     * возвращает уже проверенный прямой URL; `episodeTracks` — это сырые player-страницы
+     * провайдеров (Alloha iframe, Kodik web), которые ExoPlayer не проигрывает. Старый код
+     * предпочитал именно их, поэтому «Смотреть в ленте» оставался чёрным.
+     */
+    private suspend fun resolveMovieInline(item: FeedItem): FeedInlineStream? {
+        // Fast paths first: VideoHub answers in one API call, Alloha needs a WebView but
+        // still beats the ddbb aggregator (whose players API often burns its full timeout).
+        val videoHub = runCatching {
+            hd.kinoshka.app.data.source.VideoHubApi.fetch(item.kinopoiskId)
+        }.getOrNull()
+        val videoHubUrl = videoHub?.url?.takeIf { it.isNotBlank() }
+        if (videoHubUrl != null) {
+            val resolved = if (hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(videoHubUrl)) {
+                runCatching {
+                    hd.kinoshka.app.data.source.VideoHubApi.resolveLazy(videoHubUrl)
+                }.getOrNull()
+            } else null
+            val url = resolved?.url
+                ?: videoHubUrl.takeIf { !hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(it) }
+            if (url != null) {
+                return FeedInlineStream(
+                    url = url,
+                    headers = resolved?.headers ?: videoHub.headers,
+                    title = item.title,
+                    qualities = mapOf("Auto" to url),
+                    sourceType = hd.kinoshka.app.data.model.AnimeSourceType.VIDEOHUB
+                )
+            }
+        }
+
+        // Alloha намеренно пропускается merge-резолвером: ему нужен WebView. Для тайтлов,
+        // где Alloha — единственный источник, запускаем защищённый iframe здесь.
+        val alloha = runCatching {
+            hd.kinoshka.app.data.source.AllohaApi.fetch(item.kinopoiskId)
+        }.getOrNull()
+        val allohaUrl = alloha?.url?.takeIf {
+            hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(it)
+        }
+        if (allohaUrl != null) {
+            runCatching { DdbbStreamResolver.resolveAllohaIframe(allohaUrl) }.getOrNull()?.let { stream ->
+                return FeedInlineStream(
+                    url = stream.url,
+                    headers = stream.headers,
+                    title = item.title,
+                    qualities = mapOf("Auto" to stream.url),
+                    sourceType = hd.kinoshka.app.data.model.AnimeSourceType.ALLOHA
+                )
+            }
+        }
+
+        // Slow merged catalog last. Its verified winner is a direct URL; `episodeTracks`
+        // are raw provider pages and must not be played by ExoPlayer.
+        val merged = withTimeoutOrNull(12_000L) {
+            runCatching { DdbbStreamResolver.resolveMovieStream(item.kinopoiskId) }.getOrNull()
+        }
+        merged?.url?.takeIf { it.startsWith("http") }?.let { url ->
+            if (!hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(url) &&
+                !hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(url)
+            ) {
+                return FeedInlineStream(
+                    url = url,
+                    headers = merged.headers,
+                    title = item.title,
+                    qualities = mapOf("Auto" to url),
+                    sourceType = hd.kinoshka.app.data.model.AnimeSourceType.DDBB
+                )
+            }
+        }
+        return null
     }
 
     /**
@@ -1727,6 +2515,19 @@ class FeedViewModel(
 
         /** Сколько карточек ленты раздела держится в дисковом кэше для мгновенного показа. */
         private const val CACHE_MAX_ITEMS = 60
+
+        /** TikTok-режим: пауза перед прогревом соседей — приоритет у текущего кадра. */
+        private const val INLINE_PREFETCH_DELAY_MS = 350L
+        /** Сколько карточек вперёд прогреваем (строго последовательно). */
+        private const val INLINE_PREFETCH_AHEAD = 2
+        /** Потолок резолва потока соседа. */
+        private const val INLINE_RESOLVE_TIMEOUT_MS = 20_000L
+        /** Первый мегабайт потока: этого хватает на старт сегмента/CDN. */
+        private const val INLINE_WARM_MAX_BYTES = 1L * 1024L * 1024L
+        /** Мастер/медиа-плейлист HLS обычно < 64 КБ; лимит защищает от бесконечного тела. */
+        private const val INLINE_WARM_PLAYLIST_BYTES = 256L * 1024L
+        private const val INLINE_WARM_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
 
         /** Порядок первичного опроса вкусов по разделам. */
         private val ONBOARDING_ORDER = listOf(FeedChip.FILMS, FeedChip.SERIES, FeedChip.ANIME)

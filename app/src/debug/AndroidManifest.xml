@@ -2,5 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Только debug: wired networkSecurityConfig (в main он не подключён),
         чтобы инструментальные тесты могли ходить по http на localhost/LAN. -->
-    <application android:networkSecurityConfig="@xml/network_security_config" />
+    <application android:networkSecurityConfig="@xml/network_security_config">
+        <!-- Debug-only spike: Rust libmpv -> настоящий SurfaceView (не PlayerActivity). -->
+        <activity
+            android:name="hd.kinoshka.app.RustMpvDebugActivity"
+            android:exported="true"
+            android:label="Rust MPV Debug"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
+    </application>
 </manifest>

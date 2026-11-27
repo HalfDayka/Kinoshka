@@ -29,6 +29,7 @@ import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import coil.size.Size
+import hd.kinoshka.app.ui.common.AnimePosterHealth
 import hd.kinoshka.app.ui.common.buildImageUrlFallbacks
 
 @Composable
@@ -42,6 +43,7 @@ actual fun KinoshkaAsyncImage(
     fadeDurationMs: Int,
     fallbackModel: Any?,
     transparentWhileLoading: Boolean,
+    onLoaded: (() -> Unit)?,
     onSuccess: ((width: Int, height: Int) -> Unit)?
 ) {
     val context = LocalContext.current
@@ -92,6 +94,7 @@ actual fun KinoshkaAsyncImage(
             var visible by remember(currentUrl) { mutableStateOf(false) }
             LaunchedEffect(currentUrl) {
                 visible = true
+                onLoaded?.invoke()
             }
             val fadeProgress by animateFloatAsState(
                 targetValue = if (visible) 1f else 0f,
@@ -106,6 +109,9 @@ actual fun KinoshkaAsyncImage(
             )
         },
         error = {
+            if (currentUrl?.toString()?.contains("smarthard.net") == true) {
+                AnimePosterHealth.markSmarthardFailed()
+            }
             if (attemptIndex < fallbackUrls.size - 1) {
                 LaunchedEffect(attemptIndex) {
                     attemptIndex++

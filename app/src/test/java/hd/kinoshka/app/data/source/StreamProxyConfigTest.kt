@@ -48,7 +48,7 @@ class StreamProxyConfigTest {
     fun `needsProxy covers torrent trackers`() {
         assertTrue(StreamProxyConfig.needsProxy("https://rutracker.org/forum/tracker.php"))
         assertTrue(StreamProxyConfig.needsProxy("https://rutracker.net/forum/login.php"))
-        assertTrue(StreamProxyConfig.needsProxy("https://rutracker.nl/forum/"))
+        assertFalse(StreamProxyConfig.needsProxy("https://rutracker.nl/forum/"))
         assertTrue(StreamProxyConfig.needsProxy("https://rutor.info/search/x"))
         assertTrue(StreamProxyConfig.needsProxy("https://rutor.is/browse/0/1/0/2"))
         assertFalse(StreamProxyConfig.needsProxy("https://fakertracker.org/"))

@@ -50,8 +50,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -64,6 +66,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.graphics.PathEffect
@@ -194,6 +197,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -215,6 +219,7 @@ import hd.kinoshka.app.data.model.MovieVoiceoverStreamStore
 import hd.kinoshka.app.data.model.FilmDetails
 import hd.kinoshka.app.data.model.FilmImageItem
 import hd.kinoshka.app.data.model.FilmLinkItem
+import hd.kinoshka.app.data.model.NameOnly
 import hd.kinoshka.app.data.model.SeasonItem
 import hd.kinoshka.app.data.model.MovieContentKind
 import hd.kinoshka.app.data.model.MoviePlaybackRequest
@@ -230,6 +235,7 @@ import hd.kinoshka.app.data.source.playbackSourceId
 import hd.kinoshka.app.data.source.MovieStreamResolver
 import kotlinx.coroutines.async
 import hd.kinoshka.app.data.source.KodikMovieParser
+import hd.kinoshka.app.ui.components.AdaptiveSheet
 import hd.kinoshka.app.ui.components.KinoLoadingIndicator
 import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
 import hd.kinoshka.app.ui.components.ProfileEditorCoverBackdrop
@@ -240,6 +246,13 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import hd.kinoshka.app.data.local.UserStateStoreBase
 import hd.kinoshka.app.util.log.KLog
 import hd.kinoshka.app.ui.platform.KinoBackHandler
@@ -270,9 +283,11 @@ fun DetailsScreen(
         totalEpisodes: Int?
     ) -> Unit,
     onOpenUrl: (String) -> Unit,
+    // Внешний браузер/приложение: ссылки AniStream не должны открываться в WebView.
+    onOpenExternalUrl: ((String) -> Unit)? = null,
     onOpenFilm: (Int) -> Unit,
     onBack: () -> Unit,
-    onOpenGenre: ((genreName: String, isAnime: Boolean) -> Unit)? = null,
+    onOpenGenre: ((genreName: String, isAnime: Boolean, shikimoriGenreId: Int?) -> Unit)? = null,
     // Подписка на уведомления о новых сериях (экран аниме). null — кнопка скрыта.
     releaseNotificationsEnabled: Boolean = false,
     onToggleReleaseNotifications: (() -> Unit)? = null,
@@ -300,6 +315,8 @@ fun DetailsScreen(
         kinopoiskId: Int,
         animeTitle: String,
         imdbId: String?,
+        isMovie: Boolean,
+        expectedEpisodes: Int?,
         onDismissRequest: () -> Unit,
         onStreamSelected: (
             stream: hd.kinoshka.app.data.model.AnimeMediaStream,
@@ -317,6 +334,9 @@ fun DetailsScreen(
     // onOpenCastPicker открывает страницу выбора серии/озвучки/источника как у «Смотреть»,
     // но результат уходит в onOpenCastPlayer/onCastMovieSelected (трансляция на ТВ).
     castButton: (@Composable (item: FilmDetails, isAnime: Boolean, onOpenCastPicker: () -> Unit) -> Unit)? = null,
+    // Целевой chooser каста: сначала ТВ/ПК, затем уже серия/озвучка/источник.
+    // null — обычный локальный просмотр (desktop).
+    onRequestCast: ((onTargetReady: () -> Unit) -> Unit)? = null,
     // Аниме-каст из пикера: та же сигнатура, что у onOpenNativePlayer (seriesContext всегда null).
     onOpenCastPlayer: ((
         streamUrl: String,
@@ -373,9 +393,45 @@ fun DetailsScreen(
 ) {
     val platformActions = rememberKinoPlatformActions()
     val lifecycleOwner = LocalLifecycleOwner.current
-    var previewPosterUrl by remember(filmId) { mutableStateOf<String?>(null) }
-    var previewPosterOffset by remember(filmId) { mutableStateOf<Offset?>(null) }
+    // Комментарии страницы аниме: топик Shikimori и его обсуждение.
+    val commentsShikimoriId = state.item?.kinopoiskId?.let { id ->
+        if (id >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET) {
+            id - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+        } else {
+            0
+        }
+    } ?: 0
+    val commentsState = rememberAnimeCommentsState(commentsShikimoriId)
+    var showComments by remember(filmId) { mutableStateOf(false) }
     var imageViewerStartIndex by remember(filmId) { mutableIntStateOf(-1) }
+    // Единая галерея тайтла: постер/обложка/бэкдроп первыми, затем кадры. Постер
+    // и кадры открываются одним и тем же полноэкранным просмотрщиком.
+    val galleryImages = remember(
+        state.item?.kinopoiskId,
+        state.item?.posterUrl,
+        state.item?.coverUrl,
+        state.item?.posterUrlPreview,
+        state.images
+    ) {
+        buildGalleryImages(state.item, state.images)
+    }
+    val openGalleryImage: (Int) -> Unit = { index ->
+        if (galleryImages.isNotEmpty()) {
+            imageViewerStartIndex = index.coerceIn(0, galleryImages.lastIndex)
+        }
+    }
+    val openScreenshot: (Int) -> Unit = { index ->
+        val image = state.images.getOrNull(index)
+        val url = (image?.imageUrl ?: image?.previewUrl)?.trim()
+        val galleryIndex = if (url.isNullOrEmpty()) {
+            -1
+        } else {
+            galleryImages.indexOfFirst {
+                (it.imageUrl ?: it.previewUrl)?.trim() == url
+            }
+        }
+        openGalleryImage(if (galleryIndex >= 0) galleryIndex else 0)
+    }
     var showProfileEditor by remember(filmId) { mutableStateOf(false) }
     // Состояние шита поднято к состоянию видимости: блюр фона и бэкдроп гаснут
     // по targetValue (старт hide), а не по onDismiss (конец анимации) —
@@ -444,6 +500,7 @@ fun DetailsScreen(
 
     KinoBackHandler {
         when {
+            showComments -> showComments = false
             activeHentaiSelection -> {
                 hentaiJobs.values.forEach { it.cancel() }
                 hentaiJobs.clear()
@@ -456,10 +513,6 @@ fun DetailsScreen(
             activeCastAnimeSelection -> activeCastAnimeSelection = false
             activeCastMovieSelection -> activeCastMovieSelection = false
             selectedCharacterId != null -> selectedCharacterId = null
-            previewPosterUrl != null -> {
-                previewPosterUrl = null
-                previewPosterOffset = null
-            }
             imageViewerStartIndex >= 0 -> imageViewerStartIndex = -1
             else -> {
                 isInteractive = false
@@ -583,6 +636,7 @@ fun DetailsScreen(
                 val item = state.item
                 val isAnime = item.kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET || item.type == "ANIME" || item.genres.containsAnimeGenre()
                 val scope = rememberCoroutineScope()
+                val openExternalUrl: (String) -> Unit = onOpenExternalUrl ?: onOpenUrl
                 val scrollState = rememberLazyListState()
                 // Трейлер играет только mpvEx. Прямой поток (hanime mp4) уже в nativeUrl;
                 // YouTube-трейлер из блока Кинопоиска/Shikimori извлекаем в момент нажатия
@@ -778,22 +832,21 @@ fun DetailsScreen(
                             profile = state.userProfile,
                             seasons = state.seasons,
                             animeTotalEpisodes = state.animeDetails?.episodes,
+                            animeEpisodesAired = state.animeDetails?.episodesAired,
                             onWatch = if (isAnime) {
                                 { animeWatchAction(item) }
                             } else {
                                 movieWatchAction
                             },
+                            onOpenExternalUrl = openExternalUrl,
                             onOpenEditor = { showProfileEditor = true },
                             onOpenFilm = { filmId ->
                                 isInteractive = false
                                 onOpenFilm(filmId)
                             },
                             onPlayTrailer = playTrailer,
-                            onPreviewImage = { index -> imageViewerStartIndex = index },
-                            onPosterClick = { url, offset ->
-                                previewPosterOffset = offset
-                                previewPosterUrl = url
-                            },
+                            onPreviewImage = openScreenshot,
+                            onPosterClick = { openGalleryImage(0) },
                             onOpenGenre = onOpenGenre,
                             onBack = onBack,
                         )
@@ -805,20 +858,18 @@ fun DetailsScreen(
                             chronologyStatuses = chronologyStatuses,
                             onWatch = animeWatchAction,
                             onOpenUrl = onOpenUrl,
+                            onOpenExternalUrl = onOpenExternalUrl,
                             onOpenEditor = { showProfileEditor = true },
                             onOpenFilm = { filmId ->
                                 isInteractive = false
                                 onOpenFilm(filmId)
                             },
-                            onPreviewImage = { index ->
-                                imageViewerStartIndex = index
-                            },
-                            onPosterClick = { offset ->
-                                previewPosterOffset = offset
-                                previewPosterUrl = item.posterUrl ?: item.coverUrl ?: item.posterUrlPreview
-                            },
+                            onPreviewImage = openScreenshot,
+                            onPosterClick = { openGalleryImage(0) },
                             onOpenCharacter = { charId -> selectedCharacterId = charId },
                             onOpenGenre = onOpenGenre,
+                            commentsState = commentsState,
+                            onOpenComments = { showComments = true },
                             // Трейлер: прямой поток (Rutube HLS / hanime mp4) играет нативный
                             // плеер, веб-площадки (YouTube, Sibnet) открываются встроенным браузером.
                             onPlayTrailer = playTrailer
@@ -841,6 +892,8 @@ fun DetailsScreen(
                                 item.kinopoiskId,
                                 item.nameRu ?: item.nameOriginal ?: "Аниме",
                                 item.imdbId,
+                                state.animeDetails?.kind?.equals("movie", ignoreCase = true) == true,
+                                state.animeDetails?.episodes,
                                 { activePlaybackSelection = false }
                             ) { stream, epNum, epTitle, source, translationTitle, episodes, translations, trId ->
                                 var normalizedUrl = stream.url
@@ -886,6 +939,8 @@ fun DetailsScreen(
                                 item.kinopoiskId,
                                 item.nameRu ?: item.nameOriginal ?: "Аниме",
                                 item.imdbId,
+                                state.animeDetails?.kind?.equals("movie", ignoreCase = true) == true,
+                                state.animeDetails?.episodes,
                                 { activeCastAnimeSelection = false }
                             ) { stream, epNum, epTitle, source, translationTitle, episodes, translations, trId ->
                                 var normalizedUrl = stream.url
@@ -1322,10 +1377,7 @@ fun DetailsScreen(
                         item {
                             HeroHeader(
                                 item = item,
-                                onPosterClick = { offset ->
-                                    previewPosterOffset = offset
-                                    previewPosterUrl = item.posterUrl ?: item.posterUrlPreview
-                                }
+                                onPosterClick = { openGalleryImage(0) }
                             )
                         }
                         item {
@@ -1356,10 +1408,9 @@ fun DetailsScreen(
                                 images = state.images,
                                 trailer = state.trailer,
                                 onPlayTrailer = playTrailer,
-                                onPreview = { index ->
-                                    imageViewerStartIndex = index
-                                },
-                                fallbackPosterUrl = item.posterUrl ?: item.coverUrl ?: item.posterUrlPreview
+                                onPreview = openScreenshot,
+                                fallbackPosterUrl = item.posterUrl ?: item.coverUrl ?: item.posterUrlPreview,
+                                imagesLoaded = state.imagesLoaded
                             )
                         }
 
@@ -1376,9 +1427,9 @@ fun DetailsScreen(
                                                 shape = RoundedCornerShape(12.dp),
                                                 color = MaterialTheme.colorScheme.secondaryContainer,
                                                 modifier = Modifier
-                                                    .height(36.dp)
+                                                    .heightIn(min = 48.dp)
                                                     .clip(RoundedCornerShape(12.dp))
-                                                    .clickable { onOpenGenre?.invoke(genreName, false) }
+                                                    .clickable { onOpenGenre?.invoke(genreName, false, g.shikimoriGenreId) }
                                             ) {
                                                 Box(
                                                     contentAlignment = Alignment.Center,
@@ -1404,6 +1455,16 @@ fun DetailsScreen(
                                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                                     SeasonsCard(state.seasons)
                                 }
+                            }
+                        }
+
+                        state.anistreamTitle?.let { watchers ->
+                            item(key = "anistream_watchers") {
+                                AniStreamWatchersBlock(
+                                    title = watchers,
+                                    onOpenUrl = openExternalUrl,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
                             }
                         }
 
@@ -1500,6 +1561,14 @@ fun DetailsScreen(
                         onBack = onBack,
                         downloadSheet = downloadSheet,
                         castButton = castButton,
+                        onCastClick = onRequestCast?.let { request ->
+                            {
+                                request {
+                                    if (isAnime) activeCastAnimeSelection = true
+                                    else activeCastMovieSelection = true
+                                }
+                            }
+                        },
                         releaseNotificationsEnabled = releaseNotificationsEnabled,
                         onToggleReleaseNotifications = onToggleReleaseNotifications,
                         onOpenCastPicker = {
@@ -1512,22 +1581,20 @@ fun DetailsScreen(
         }
     }
 
-        previewPosterUrl?.let { imageUrl ->
-            PosterPreviewDialog(
-                imageUrl = imageUrl,
-                title = state.item?.nameRu ?: state.item?.nameOriginal ?: "Обложка",
-                clickOffset = previewPosterOffset,
-                onDismiss = {
-                    previewPosterUrl = null
-                    previewPosterOffset = null
-                }
-            )
-        }
-        if (state.images.isNotEmpty() && imageViewerStartIndex >= 0) {
+        if (galleryImages.isNotEmpty() && imageViewerStartIndex >= 0) {
             ImagesViewerDialog(
-                images = state.images,
+                images = galleryImages,
                 startIndex = imageViewerStartIndex,
                 onDismiss = { imageViewerStartIndex = -1 }
+            )
+        }
+
+        if (showComments) {
+            AnimeCommentsScreen(
+                state = commentsState,
+                shikimoriId = commentsShikimoriId,
+                onOpenUrl = onOpenUrl,
+                onDismiss = { showComments = false }
             )
         }
 
@@ -1616,15 +1683,28 @@ fun DetailsScreen(
     }
 }
 
+/** Visible keyboard/D-pad focus ring for phone-layout cards (TV uses [tvFocusable]). */
+@Composable
+private fun focusBorder(
+    interaction: MutableInteractionSource,
+    shape: Shape,
+    color: Color = Color.Unspecified,
+): Modifier {
+    val focused by interaction.collectIsFocusedAsState()
+    val tint = if (color == Color.Unspecified) MaterialTheme.colorScheme.primary else color
+    return if (focused) Modifier.border(2.dp, tint, shape) else Modifier
+}
+
 @Composable
 private fun HeroHeader(
     item: FilmDetails,
-    onPosterClick: (Offset) -> Unit
+    onPosterClick: () -> Unit
 ) {
     val cover = item.coverUrl ?: item.posterUrl
     var posterAspectRatio by remember(item.kinopoiskId) { mutableStateOf(2f / 3f) }
     var isLoaded by remember(item.kinopoiskId) { mutableStateOf(false) }
-    var posterBounds by remember { mutableStateOf<Rect?>(null) }
+    val posterInteraction = remember { MutableInteractionSource() }
+    val posterShape = RoundedCornerShape(16.dp)
 
     LaunchedEffect(item.kinopoiskId) {
         isLoaded = true
@@ -1689,14 +1769,16 @@ private fun HeroHeader(
                 modifier = Modifier
                     .width(114.dp)
                     .aspectRatio(posterAspectRatio.coerceIn(0.52f, 0.95f))
-                    .onGloballyPositioned { coords ->
-                        posterBounds = coords.boundsInWindow()
-                    }
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable {
-                        onPosterClick(posterBounds?.center ?: Offset.Zero)
+                    .clip(posterShape)
+                    .then(focusBorder(posterInteraction, posterShape))
+                    .clickable(
+                        interactionSource = posterInteraction,
+                        indication = null,
+                        onClickLabel = "Открыть постер"
+                    ) {
+                        onPosterClick()
                     },
-                shape = RoundedCornerShape(16.dp),
+                shape = posterShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.56f)
             ) {
                 KinoshkaAsyncImage(
@@ -1809,111 +1891,44 @@ private fun HeroHeader(
     }
 }
 
-@Composable
-private fun PosterPreviewDialog(
-    imageUrl: String,
-    title: String,
-    clickOffset: Offset? = null,
-    onDismiss: () -> Unit
-) {
-    KinoHideSystemBarsEffect()
-    var isVisible by remember { mutableStateOf(false) }
-
-    // Размер окна в пикселях: LocalConfiguration — android-only, а координаты клика и так
-    // в пикселях composition — они в одном пространстве с containerSize.
-    val windowInfo = LocalWindowInfo.current
-    val screenWidthPx = windowInfo.containerSize.width.toFloat()
-    val screenHeightPx = windowInfo.containerSize.height.toFloat()
-
-    val dynamicOrigin = remember(clickOffset, screenWidthPx, screenHeightPx) {
-        if (clickOffset != null && screenWidthPx > 0f && screenHeightPx > 0f) {
-            TransformOrigin(
-                pivotFractionX = (clickOffset.x / screenWidthPx).coerceIn(0.05f, 0.95f),
-                pivotFractionY = (clickOffset.y / screenHeightPx).coerceIn(0.05f, 0.95f)
-            )
-        } else {
-            TransformOrigin(0.18f, 0.78f)
+/**
+ * Галерея тайтла для полноэкранного просмотрщика: сначала постер, затем широкая
+ * обложка/бэкдроп, затем кадры. Пустые и повторяющиеся URL выкидываются.
+ */
+private fun buildGalleryImages(
+    item: FilmDetails?,
+    images: List<FilmImageItem>
+): List<FilmImageItem> {
+    val seen = HashSet<String>()
+    val result = mutableListOf<FilmImageItem>()
+    fun add(url: String?) {
+        val clean = url?.trim()?.takeIf { it.isNotBlank() } ?: return
+        if (seen.add(clean)) {
+            result += FilmImageItem(imageUrl = clean, previewUrl = clean)
         }
     }
-
-    LaunchedEffect(Unit) {
-        isVisible = true
+    if (item != null) {
+        add(item.posterUrl ?: item.posterUrlPreview)
+        add(item.coverUrl)
+        add(item.posterUrlPreview)
     }
-
-    val scope = rememberCoroutineScope()
-    val handleDismiss = {
-        if (isVisible) {
-            isVisible = false
-            scope.launch {
-                delay(280)
-                onDismiss()
-            }
-        }
+    images.forEach { image ->
+        val url = (image.imageUrl ?: image.previewUrl)?.trim()?.takeIf { it.isNotBlank() }
+        if (url != null && seen.add(url)) result += image
     }
-
-    KinoBackHandler(enabled = true, onBack = { handleDismiss() })
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(onClick = { handleDismiss() })
-    ) {
-        // 1. Full-screen background blur & dark overlay: fades in/out on full screen separately
-        AnimatedVisibility(
-            visible = isVisible,
-            enter = fadeIn(animationSpec = tween(300)),
-            exit = fadeOut(animationSpec = tween(260)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                KinoshkaAsyncImage(
-                    model = imageUrl,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.High,
-                    useOriginalSize = true,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(28.dp)
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.55f))
-                )
-            }
-        }
-
-        // 2. Main Cover Image: physically expands and moves directly from the touch position!
-        AnimatedVisibility(
-            visible = isVisible,
-            enter = fadeIn(tween(200)) + scaleIn(
-                initialScale = 0.32f,
-                transformOrigin = dynamicOrigin,
-                animationSpec = tween(340, easing = FastOutSlowInEasing)
-            ),
-            exit = fadeOut(tween(220)) + scaleOut(
-                targetScale = 0.32f,
-                transformOrigin = dynamicOrigin,
-                animationSpec = tween(280, easing = FastOutSlowInEasing)
-            ),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                KinoshkaAsyncImage(
-                    model = imageUrl,
-                    contentDescription = title,
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.High,
-                    useOriginalSize = true,
-                    modifier = Modifier
-                        .fillMaxWidth(0.84f)
-                        .clip(RoundedCornerShape(24.dp))
-                )
-            }
-        }
-    }
+    return result
 }
+
+/** Denominator for the watch counter: never below the number of aired episodes. */
+fun resolveProgressTotal(
+    profileTotal: Int?,
+    animeTotalEpisodes: Int?,
+    episodesAired: Int?,
+): Int? = listOfNotNull(
+    profileTotal?.takeIf { it > 0 },
+    animeTotalEpisodes?.takeIf { it > 0 },
+    episodesAired?.takeIf { it > 0 }
+).maxOrNull()
 
 private fun formatProgressText(
     watchedSeasons: Int?,
@@ -1956,10 +1971,15 @@ private fun formatProgressText(
         }
     }
     return if (cumulativeWatched > 0) {
-        val totalStr = if (cumulativeTotal > 0) "/$cumulativeTotal" else (totalEpisodes?.let { "/$it" } ?: "")
+        // total <= 0 — число серий неизвестно (онгоинг): никаких «N/0».
+        val totalStr = if (cumulativeTotal > 0) {
+            "/$cumulativeTotal"
+        } else {
+            totalEpisodes?.takeIf { it > 0 }?.let { "/$it" } ?: ""
+        }
         " $cumulativeWatched$totalStr"
     } else {
-        val totalStr = totalEpisodes?.let { "/$it" } ?: ""
+        val totalStr = totalEpisodes?.takeIf { it > 0 }?.let { "/$it" } ?: ""
         " $watchedEp$totalStr"
     }
 }
@@ -1973,6 +1993,9 @@ private fun ActionPanel(
     // без краткого объекта своего totalEpisodes нет, и «Смотрю» показывало
     // голое N вместо N/N. Для кино/сериалов не используется (там считают сезоны).
     animeTotalEpisodes: Int? = null,
+    // Сколько серий уже вышло у онгоинга. Профиль мог сохранить старый total
+    // (например 7), пока вышло уже 8 — знаменатель не должен быть меньше эфира.
+    episodesAired: Int? = null,
     isAnime: Boolean = false,
     onWatch: () -> Unit,
     onOpenEditor: () -> Unit
@@ -1981,7 +2004,13 @@ private fun ActionPanel(
     val userRating = profile?.userRating?.takeIf { it > 0 }
     val watchedSeasons = profile?.watchedSeasons
     val watchedEp = profile?.watchedEpisodes
-    val totalEp = profile?.totalEpisodes ?: animeTotalEpisodes?.takeIf { it > 0 }
+    // Знаменатель — максимум из сохранённого профиля, тотала Shikimori и
+    // числа вышедших серий. У онгоинга профиль часто отстаёт: «7/7» при 8 эп.
+    val totalEp = resolveProgressTotal(
+        profile?.totalEpisodes,
+        animeTotalEpisodes,
+        episodesAired
+    )
     val progressText = remember(watchedSeasons, watchedEp, totalEp, seasons, isAnime) {
         formatProgressText(watchedSeasons, watchedEp, totalEp, seasons, isAnime)
     }
@@ -2008,6 +2037,9 @@ private fun ActionPanel(
         UserFilmStatus.DROPPED -> Icons.Default.Close
         null -> Icons.Default.Add
     }
+    val addInteraction = remember { MutableInteractionSource() }
+    val watchInteraction = remember { MutableInteractionSource() }
+    val actionShape = RoundedCornerShape(14.dp)
 
     Column(
         modifier = Modifier
@@ -2024,10 +2056,15 @@ private fun ActionPanel(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = enabled, onClick = onOpenEditor),
-                shape = RoundedCornerShape(14.dp),
+                    .heightIn(min = 48.dp)
+                    .clip(actionShape)
+                    .then(focusBorder(addInteraction, actionShape))
+                    .clickable(
+                        interactionSource = addInteraction,
+                        enabled = enabled,
+                        onClick = onOpenEditor
+                    ),
+                shape = actionShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Box(
@@ -2075,10 +2112,21 @@ private fun ActionPanel(
             // Watch Button
             Surface(
                 modifier = Modifier
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = enabled, onClick = onWatch),
-                shape = RoundedCornerShape(14.dp),
+                    .heightIn(min = 48.dp)
+                    .clip(actionShape)
+                    .then(
+                        focusBorder(
+                            watchInteraction,
+                            actionShape,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    )
+                    .clickable(
+                        interactionSource = watchInteraction,
+                        enabled = enabled,
+                        onClick = onWatch
+                    ),
+                shape = actionShape,
                 color = MaterialTheme.colorScheme.primary
             ) {
                 Row(
@@ -2179,6 +2227,8 @@ fun UserProfileEditorSheet(
     var episodesCount by remember(item.kinopoiskId, profile?.updatedAt) {
         mutableIntStateOf(profile?.watchedEpisodes ?: 0)
     }
+    val isAnimeItem = item.kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET ||
+        item.type == "ANIME" || item.genres.containsAnimeGenre()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2249,8 +2299,8 @@ fun UserProfileEditorSheet(
                                     status,
                                     ratingValue.takeIf { it > 0 },
                                     noteInput,
-                                    if (item.type == "TV_SERIES") seasonsCount else null,
-                                    if (item.type == "TV_SERIES") episodesCount else null
+                                    if (isAnimeItem || item.type == "TV_SERIES") seasonsCount else null,
+                                    if (isAnimeItem || item.type == "TV_SERIES") episodesCount else null
                                 )
                             },
                         shape = CircleShape,
@@ -2269,12 +2319,13 @@ fun UserProfileEditorSheet(
             }
 
             // Season and Episodes Counter Section with Max Boundaries & Season Reset
-            val isAnimeItem = item.kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET || item.type == "ANIME" || item.genres.containsAnimeGenre()
-            val maxAnimeEpisodes = maxOf(
-                animeDetails?.episodes ?: 0,
-                profile?.totalEpisodes ?: 0,
-                profile?.watchedEpisodes ?: 0
-            ).takeIf { it > 0 } ?: Int.MAX_VALUE
+            // При неизвестном тотале (онгоинг, быстрый редактор с animeDetails=null)
+            // счётчик не ограничен; текущий прогресс не становится капом.
+            val knownTotalEpisodes = (animeDetails?.episodes?.takeIf { it > 0 }
+                ?: profile?.totalEpisodes?.takeIf { it > 0 })
+            val maxAnimeEpisodes = knownTotalEpisodes
+                ?.let { total -> maxOf(total, profile?.watchedEpisodes ?: 0) }
+                ?: Int.MAX_VALUE
             val maxSeasons = seasons.size.takeIf { it > 0 } ?: Int.MAX_VALUE
             val currentSeasonObj = seasons.firstOrNull { it.number == seasonsCount } ?: seasons.firstOrNull()
             val maxEpisodesInSeason = currentSeasonObj?.episodes?.size?.takeIf { it > 0 } ?: Int.MAX_VALUE
@@ -2378,12 +2429,25 @@ fun UserProfileEditorSheet(
                         fontWeight = FontWeight.Bold,
                         color = if (isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                     )
-                    Text(
-                        text = if (!isCompleted) "Только для «Просмотрено»" else if (ratingValue > 0) "$ratingValue ★" else "Без оценки",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isCompleted) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (!isCompleted) "Только для «Просмотрено»" else if (ratingValue > 0) "$ratingValue" else "Без оценки",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isCompleted) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                        if (isCompleted && ratingValue > 0) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
                 }
                 Slider(
                     value = ratingValue.toFloat(),
@@ -2452,11 +2516,14 @@ fun UserProfileEditorTvDialog(
     }
 
     val isAnimeItem = item.kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET || item.type == "ANIME" || item.genres.containsAnimeGenre()
-    val maxAnimeEpisodes = maxOf(
-        animeDetails?.episodes ?: 0,
-        profile?.totalEpisodes ?: 0,
-        profile?.watchedEpisodes ?: 0
-    ).takeIf { it > 0 } ?: Int.MAX_VALUE
+    // Верхняя граница — реальный тотал. При неизвестном тотале (онгоинг, быстрый
+    // редактор с animeDetails=null) счётчик не ограничен; текущий прогресс не должен
+    // становиться капом, иначе серию нельзя было увеличить.
+    val knownTotalEpisodes = (animeDetails?.episodes?.takeIf { it > 0 }
+        ?: profile?.totalEpisodes?.takeIf { it > 0 })
+    val maxAnimeEpisodes = knownTotalEpisodes
+        ?.let { total -> maxOf(total, profile?.watchedEpisodes ?: 0) }
+        ?: Int.MAX_VALUE
     val maxSeasons = seasons.size.takeIf { it > 0 } ?: Int.MAX_VALUE
     val currentSeasonObj = seasons.firstOrNull { it.number == seasonsCount } ?: seasons.firstOrNull()
     val maxEpisodesInSeason = currentSeasonObj?.episodes?.size?.takeIf { it > 0 } ?: Int.MAX_VALUE
@@ -2564,12 +2631,25 @@ fun UserProfileEditorTvDialog(
                             fontWeight = FontWeight.Bold,
                             color = if (isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         )
-                        Text(
-                            text = if (!isCompleted) "Только для «Просмотрено»" else if (ratingValue > 0) "$ratingValue ★" else "Без оценки",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isCompleted) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = if (!isCompleted) "Только для «Просмотрено»" else if (ratingValue > 0) "$ratingValue" else "Без оценки",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isCompleted) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            )
+                            if (isCompleted && ratingValue > 0) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Star,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
                     }
                     TvCounterField(
                         label = "Оценка",
@@ -2617,8 +2697,8 @@ fun UserProfileEditorTvDialog(
                             status,
                             ratingValue.takeIf { it > 0 },
                             noteInput,
-                            if (item.type == "TV_SERIES") seasonsCount else null,
-                            if (item.type == "TV_SERIES") episodesCount else null
+                            if (isAnimeItem || item.type == "TV_SERIES") seasonsCount else null,
+                            if (isAnimeItem || item.type == "TV_SERIES") episodesCount else null
                         )
                     },
                     enabled = !saving,
@@ -2746,28 +2826,55 @@ private fun CompactCounterField(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .clickable { onValueChange((value - 1).coerceAtLeast(0)) },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface
+                        .clickable(onClickLabel = "Уменьшить $label") {
+                            onValueChange((value - 1).coerceAtLeast(0))
+                        }
+                        .semantics { contentDescription = "Уменьшить $label" }
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Text("−", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    Surface(
+                        modifier = Modifier.size(32.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        // Глиф декоративный: подпись кнопки задаёт внешний Box.
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clearAndSetSemantics {}
+                        ) {
+                            Text("−", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                        }
                     }
                 }
-                Surface(
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .clickable { onValueChange(value + 1) },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer
+                        .clickable(onClickLabel = "Увеличить $label") {
+                            onValueChange(value + 1)
+                        }
+                        .semantics { contentDescription = "Увеличить $label" }
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Text("+", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Surface(
+                        modifier = Modifier.size(32.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clearAndSetSemantics {}
+                        ) {
+                            Text("+", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        }
                     }
                 }
             }
@@ -2819,10 +2926,14 @@ private fun MovieExpandableDescription(
             .fillMaxWidth()
             .then(if (needsCollapse) Modifier.animateContentSize() else Modifier)
             // Без ripple/выделения при нажатии: текст просто разворачивается.
-            .then(if (needsCollapse) Modifier.clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { expanded = !expanded } else Modifier)
+            .then(if (needsCollapse) Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClickLabel = if (expanded) "Свернуть" else "Показать полностью"
+                ) { expanded = !expanded }
+                .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свернуто" }
+            else Modifier)
     ) {
         Text(
             text = description,
@@ -2856,7 +2967,7 @@ private fun MovieFullDetailsCard(item: FilmDetails) {
         buildList {
             item.slogan?.takeIf { it.isNotBlank() }?.let { add(DetailEntry("Слоган", "\"$it\"")) }
             item.countries.orEmpty().mapNotNull { it.country }.takeIf { it.isNotEmpty() }?.joinToString(", ")?.let { add(DetailEntry("Страны", it)) }
-            item.ratingKinopoisk?.let { r -> add(DetailEntry("Рейтинг Кинопоиск", "%.1f ★ (%d голосов)".format(Locale.US, r, item.ratingKinopoiskVoteCount ?: 0))) }
+            item.ratingKinopoisk?.let { r -> add(DetailEntry("Рейтинг Кинопоиск", "%.1f (%d голосов)".format(Locale.US, r, item.ratingKinopoiskVoteCount ?: 0))) }
             item.ratingImdb?.let { r -> add(DetailEntry("Рейтинг IMDb", "%.1f (%d голосов)".format(Locale.US, r, item.ratingImdbVoteCount ?: 0))) }
             item.ratingFilmCritics?.let { r -> add(DetailEntry("Рейтинг критиков", "%.1f (%d)".format(Locale.US, r, item.ratingFilmCriticsVoteCount ?: 0))) }
             item.ratingGoodReview?.let { r -> add(DetailEntry("Положительные отзывы", "%.0f%%".format(Locale.US, r))) }
@@ -3056,6 +3167,8 @@ private fun HorizontalFilmsCard(
             ) { linked ->
                 var isFailed by remember(linked.id) { mutableStateOf(false) }
                 if (!isFailed) {
+                    val cardInteraction = remember(linked.id) { MutableInteractionSource() }
+                    val cardShape = RoundedCornerShape(14.dp)
                     // На ТВ — кольцо фокуса пульта вместо тач-риппла.
                     ElevatedCard(
                         modifier = Modifier
@@ -3064,15 +3177,22 @@ private fun HorizontalFilmsCard(
                                 if (tvLayout) {
                                     Modifier.tvFocusable(
                                         onClick = { onOpenFilm(linked.id) },
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = cardShape,
                                         focusedScale = 1.03f,
                                         bringIntoViewOnFocus = true,
                                     )
                                 } else {
-                                    Modifier.clickable { onOpenFilm(linked.id) }
+                                    Modifier
+                                        .clip(cardShape)
+                                        .then(focusBorder(cardInteraction, cardShape))
+                                        // Без квадратной заливки внутри скруглённой карточки.
+                                        .clickable(
+                                            interactionSource = cardInteraction,
+                                            indication = null
+                                        ) { onOpenFilm(linked.id) }
                                 }
                             ),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = cardShape
                     ) {
                         Column(modifier = Modifier.padding(8.dp)) {
                             KinoshkaAsyncImage(
@@ -3108,8 +3228,10 @@ private fun ImagesCard(
     onPlayTrailer: (hd.kinoshka.app.data.model.FilmTrailer) -> Unit = {},
     onPreview: (Int) -> Unit,
     /** Постер тайтла — фолбэк, если обложка трейлера не загрузилась (напр. YouTube без VPN). */
-    fallbackPosterUrl: String? = null
+    fallbackPosterUrl: String? = null,
+    imagesLoaded: Boolean = true
 ) {
+    if (!shouldShowImagesCard(images.size, trailer != null, imagesLoaded)) return
     val listState = rememberLazyListState()
     val snapFling = rememberSnapFlingBehavior(lazyListState = listState)
     // На ТВ кадрам нужно кольцо фокуса пульта вместо тач-риппла.
@@ -3184,22 +3306,24 @@ private fun ImagesCard(
                     key = { index, img -> "$index:${img.previewUrl ?: img.imageUrl.orEmpty()}" }
                 ) { previewIndex, image ->
                     // На ТВ — кольцо фокуса пульта вместо тач-риппла.
+                    val cardInteraction = remember { MutableInteractionSource() }
+                    val cardShape = RoundedCornerShape(14.dp)
                     if (tvLayout) {
                         Box(
                             modifier = Modifier
                                 .width(220.dp)
                                 .tvFocusable(
                                     onClick = { onPreview(previewIndex) },
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = cardShape,
                                     focusedScale = 1.03f,
                                     bringIntoViewOnFocus = true,
                                 )
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(cardShape)
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                         ) {
                             KinoshkaAsyncImage(
-                                model = image.previewUrl ?: image.imageUrl,
-                                contentDescription = "Кадр",
+                                model = image.imageUrl ?: image.previewUrl,
+                                contentDescription = "Кадр ${previewIndex + 1} из ${images.size}",
                                 contentScale = ContentScale.Crop,
                                 fadeDurationMs = 1200,
                                 modifier = Modifier
@@ -3211,12 +3335,17 @@ private fun ImagesCard(
                         ElevatedCard(
                             modifier = Modifier
                                 .width(220.dp)
-                                .clickable { onPreview(previewIndex) },
-                            shape = RoundedCornerShape(14.dp)
+                                .clip(cardShape)
+                                .then(focusBorder(cardInteraction, cardShape))
+                                .clickable(
+                                    interactionSource = cardInteraction,
+                                    indication = null
+                                ) { onPreview(previewIndex) },
+                            shape = cardShape
                         ) {
                             KinoshkaAsyncImage(
-                                model = image.previewUrl ?: image.imageUrl,
-                                contentDescription = "Кадр",
+                                model = image.imageUrl ?: image.previewUrl,
+                                contentDescription = "Кадр ${previewIndex + 1} из ${images.size}",
                                 contentScale = ContentScale.Crop,
                                 fadeDurationMs = 1200,
                                 modifier = Modifier
@@ -3243,6 +3372,8 @@ private fun TrailerCard(
 ) {
     // На ТВ — кольцо фокуса пульта вместо тач-риппла.
     val tvLayout = rememberTvLayout()
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = Modifier
             .width(220.dp)
@@ -3251,15 +3382,16 @@ private fun TrailerCard(
                     Modifier
                         .tvFocusable(
                             onClick = onPlay,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = shape,
                             focusedScale = 1.03f,
                             bringIntoViewOnFocus = true,
                         )
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(shape)
                 } else {
                     Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onPlay() }
+                        .clip(shape)
+                        .then(focusBorder(interaction, shape))
+                        .clickable(interactionSource = interaction) { onPlay() }
                 }
             )
     ) {
@@ -3592,7 +3724,7 @@ internal fun ImagesViewerDialog(
                     // may legitimately have no URL — pass null and let the error slot render.
                     KinoshkaAsyncImage(
                         model = fullUrls.getOrNull(page)?.takeIf { it.isNotBlank() },
-                        contentDescription = "Кадр ${page + 1}",
+                        contentDescription = "Кадр ${page + 1} из ${fullUrls.size}",
                         contentScale = ContentScale.Fit,
                         useOriginalSize = true,
                         fadeDurationMs = 350,
@@ -3714,12 +3846,15 @@ private fun AnimeDetailsLayout(
     chronologyStatuses: Map<Int, UserFilmStatus> = emptyMap(),
     onWatch: (FilmDetails) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenExternalUrl: ((String) -> Unit)? = null,
     onOpenEditor: () -> Unit,
     onOpenFilm: (Int) -> Unit,
     onPreviewImage: (Int) -> Unit,
-    onPosterClick: (Offset) -> Unit,
+    onPosterClick: () -> Unit,
     onOpenCharacter: (Int) -> Unit,
-    onOpenGenre: ((genreName: String, isAnime: Boolean) -> Unit)? = null,
+    onOpenGenre: ((genreName: String, isAnime: Boolean, shikimoriGenreId: Int?) -> Unit)? = null,
+    commentsState: AnimeCommentsState? = null,
+    onOpenComments: () -> Unit = {},
     onPlayTrailer: (hd.kinoshka.app.data.model.FilmTrailer) -> Unit = {}
 ) {
     val item = state.item ?: return
@@ -3783,14 +3918,21 @@ private fun AnimeDetailsLayout(
                     .fillMaxWidth()
                     .height(520.dp)
                     .pointerInput(Unit) {
-                        detectTapGestures { offset ->
-                            onPosterClick(offset)
+                        detectTapGestures {
+                            onPosterClick()
+                        }
+                    }
+                    .semantics {
+                        contentDescription = item.nameRu ?: item.nameOriginal ?: "Постер"
+                        onClick(label = "Открыть постер") {
+                            onPosterClick()
+                            true
                         }
                     }
             ) {
                 KinoshkaAsyncImage(
                     model = item.posterUrl ?: item.coverUrl ?: item.posterUrlPreview,
-                    contentDescription = item.nameRu,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -3879,6 +4021,7 @@ private fun AnimeDetailsLayout(
                     profile = state.userProfile,
                     seasons = state.seasons,
                     animeTotalEpisodes = anime?.episodes,
+                    episodesAired = anime?.episodesAired,
                     isAnime = true,
                     onWatch = {
                         onWatch(item)
@@ -3922,42 +4065,22 @@ private fun AnimeDetailsLayout(
                 trailer = state.trailer,
                 onPlayTrailer = onPlayTrailer,
                 onPreview = onPreviewImage,
-                fallbackPosterUrl = item.posterUrl ?: item.coverUrl ?: item.posterUrlPreview
+                fallbackPosterUrl = item.posterUrl ?: item.coverUrl ?: item.posterUrlPreview,
+                imagesLoaded = state.imagesLoaded
             )
         }
 
-        // Genres horizontally separated buttons
-        if (!item.genres.isNullOrEmpty()) {
+        // Genres and themes in one chip row, without section headings.
+        val detailTags = (item.genres.orEmpty() + item.themes.orEmpty())
+            .filter { !it.genre.isNullOrBlank() }
+            .distinctBy { it.genre?.trim()?.lowercase() }
+        if (detailTags.isNotEmpty()) {
             item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(item.genres) { g ->
-                        g.genre?.let { genreName ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onOpenGenre?.invoke(genreName, true) }
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = genreName.replaceFirstChar { if (it.isLowerCase()) it.titlecase(androidx.compose.ui.text.intl.Locale.current.platformLocale) else it.toString() },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                DetailsTagsRow(
+                    tags = detailTags,
+                    isAnime = true,
+                    onOpenGenre = onOpenGenre
+                )
             }
         }
 
@@ -3968,6 +4091,29 @@ private fun AnimeDetailsLayout(
                     roles = state.animeCharacters,
                     onOpenFullCharacters = { showCharactersSheet = true },
                     onOpenCharacter = onOpenCharacter
+                )
+            }
+        }
+
+        // Комментарии Shikimori: превью под «Персонажами», тап открывает полный список.
+        val commentsPreviewState = commentsState
+        if (commentsPreviewState != null && commentsPreviewState.shouldShowPreview) {
+            item(key = "comments_preview") {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    AnimeCommentsPreviewCard(
+                        state = commentsPreviewState,
+                        onOpen = onOpenComments
+                    )
+                }
+            }
+        }
+
+        state.anistreamTitle?.let { watchers ->
+            item(key = "anistream_watchers") {
+                AniStreamWatchersBlock(
+                    title = watchers,
+                    onOpenUrl = onOpenExternalUrl ?: onOpenUrl,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
                 )
             }
         }
@@ -3984,12 +4130,13 @@ private fun AnimeDetailsLayout(
             }
         }
 
-        // Separate Chronology Section
-        if (state.fullChronology.isNotEmpty() || state.relations.isNotEmpty()) {
+        // Separate Chronology Section. Similar titles (state.relations) are not a franchise:
+        // Golden Time has an empty Shikimori franchise and used to show ~90 unrelated anime here.
+        if (state.fullChronology.isNotEmpty()) {
             item {
                 Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                     AnimeChronologyCard(
-                        chronology = if (state.fullChronology.isNotEmpty()) state.fullChronology else state.relations,
+                        chronology = state.fullChronology,
                         onOpenChronology = { showChronologySheet = true }
                     )
                 }
@@ -4015,7 +4162,7 @@ private fun AnimeDetailsLayout(
     if (showChronologySheet) {
         AnimeChronologySheet(
             currentItem = item,
-            chronology = if (state.fullChronology.isNotEmpty()) state.fullChronology else state.relations,
+            chronology = state.fullChronology,
             franchiseResponse = state.franchiseResponse,
             animeDetails = state.animeDetails,
             statuses = chronologyStatuses,
@@ -4047,10 +4194,14 @@ private fun AnimeExpandableDescription(
             .fillMaxWidth()
             .then(if (needsCollapse) Modifier.animateContentSize() else Modifier)
             // Без ripple/выделения при нажатии: текст просто разворачивается.
-            .then(if (needsCollapse) Modifier.clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { expanded = !expanded } else Modifier)
+            .then(if (needsCollapse) Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClickLabel = if (expanded) "Свернуть" else "Показать полностью"
+                ) { expanded = !expanded }
+                .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свернуто" }
+            else Modifier)
     ) {
         // Миграция на Text+LinkAnnotation требует переписывания parseShikimoriBbCode
         // (кастомные string-аннотации character_id/anime_id/url) — отдельная задача.
@@ -4106,6 +4257,8 @@ private fun AnimeCharactersCard(
     onOpenFullCharacters: () -> Unit,
     onOpenCharacter: (Int) -> Unit
 ) {
+    val headerInteraction = remember { MutableInteractionSource() }
+    val headerShape = RoundedCornerShape(12.dp)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -4114,7 +4267,13 @@ private fun AnimeCharactersCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .clickable { onOpenFullCharacters() },
+                .clip(headerShape)
+                .then(focusBorder(headerInteraction, headerShape))
+                // Без квадратного ripple: карточка скруглённая, заливка вылезала за углы.
+                .clickable(
+                    interactionSource = headerInteraction,
+                    indication = null
+                ) { onOpenFullCharacters() },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -4134,11 +4293,18 @@ private fun AnimeCharactersCard(
         ) {
             items(roles.take(15)) { role ->
                 val char = role.character ?: return@items
+                val tileInteraction = remember(char.id) { MutableInteractionSource() }
+                val tileShape = RoundedCornerShape(12.dp)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .width(76.dp)
-                        .clickable { onOpenCharacter(char.id) }
+                        .clip(tileShape)
+                        .then(focusBorder(tileInteraction, tileShape))
+                        .clickable(
+                            interactionSource = tileInteraction,
+                            indication = null
+                        ) { onOpenCharacter(char.id) }
                 ) {
                     Surface(
                         modifier = Modifier
@@ -4199,10 +4365,17 @@ private fun AnimeCharactersSheet(
             ) {
                 items(roles) { role ->
                     val char = role.character ?: return@items
+                    val rowInteraction = remember(char.id) { MutableInteractionSource() }
+                    val rowShape = RoundedCornerShape(12.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .clip(rowShape)
+                            .then(focusBorder(rowInteraction, rowShape))
+                            .clickable(
+                                interactionSource = rowInteraction,
+                                indication = null
+                            ) {
                                 onDismiss()
                                 onOpenCharacter(char.id)
                             },
@@ -4249,11 +4422,16 @@ private fun AnimeChronologyCard(
     chronology: List<FilmLinkItem>,
     onOpenChronology: () -> Unit
 ) {
+    val cardInteraction = remember { MutableInteractionSource() }
+    val cardShape = RoundedCornerShape(18.dp)
     ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onOpenChronology() },
-        shape = RoundedCornerShape(18.dp)
+            .clip(cardShape)
+            .then(focusBorder(cardInteraction, cardShape))
+            // Без квадратного ripple: заливка рисовалась прямоугольником поверх скруглений.
+            .clickable(interactionSource = cardInteraction, indication = null) { onOpenChronology() },
+        shape = cardShape
     ) {
         Row(
             modifier = Modifier
@@ -4376,14 +4554,21 @@ private fun AnimeChronologySheet(
                         val isCurrent = item.id == currentItem?.kinopoiskId
                         val status = statuses[item.id]
                         val isWatched = status == UserFilmStatus.COMPLETED
+                        val rowInteraction = remember(item.id) { MutableInteractionSource() }
+                        val rowShape = RoundedCornerShape(14.dp)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
+                                .clip(rowShape)
+                                .then(focusBorder(rowInteraction, rowShape))
+                                .clickable(
+                                    interactionSource = rowInteraction,
+                                    indication = null
+                                ) {
                                     onDismiss()
                                     if (!isCurrent) onOpenFilm(item.id)
                                 },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = rowShape,
                             color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             Row(
@@ -4667,6 +4852,13 @@ private fun AnimeFullDetailsCard(
 ) {
     val detailsList = remember(anime, item) {
         buildList {
+            val allTags = (item.genres.orEmpty() + item.themes.orEmpty())
+                .mapNotNull { it.genre?.trim()?.takeIf { name -> name.isNotBlank() } }
+                .distinctBy { it.lowercase() }
+            if (allTags.isNotEmpty()) {
+                add(DetailEntry("Жанры", allTags.joinToString(", ")))
+            }
+
             val studiosStr = anime?.studios?.mapNotNull { it.name }?.joinToString(", ")?.takeIf { it.isNotBlank() }
             studiosStr?.let { add(DetailEntry("Студия", it)) }
 
@@ -4759,6 +4951,52 @@ private fun DetailRow(label: String, value: String, copyable: Boolean = false) {
 }
 
 @Composable
+private fun DetailsTagsRow(
+    tags: List<NameOnly>,
+    isAnime: Boolean,
+    onOpenGenre: ((genreName: String, isAnime: Boolean, shikimoriGenreId: Int?) -> Unit)?
+) {
+    if (tags.isEmpty()) return
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(tags) { tag ->
+            tag.genre?.let { genreName ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            onOpenGenre?.invoke(genreName, isAnime, tag.shikimoriGenreId)
+                        }
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = genreName.replaceFirstChar {
+                                if (it.isLowerCase()) {
+                                    it.titlecase(LocalLocale.current.platformLocale)
+                                } else {
+                                    it.toString()
+                                }
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun RowScope.CopyableDetailValue(value: String) {
     val platformActions = rememberKinoPlatformActions()
     val scope = rememberCoroutineScope()
@@ -4781,7 +5019,7 @@ private fun RowScope.CopyableDetailValue(value: String) {
                 scaleY = pressScale
             }
             .clip(RoundedCornerShape(6.dp))
-            .clickable {
+            .clickable(onClickLabel = "Скопировать") {
                 platformActions.copyText(value)
                 resetJob?.cancel()
                 justCopied = true
@@ -4789,6 +5027,11 @@ private fun RowScope.CopyableDetailValue(value: String) {
                     delay(1200)
                     justCopied = false
                 }
+            }
+            // После копирования TalkBack получает live-region изменение состояния.
+            .semantics {
+                liveRegion = LiveRegionMode.Polite
+                if (justCopied) stateDescription = "Скопировано"
             },
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.Top
@@ -4815,7 +5058,7 @@ private fun RowScope.CopyableDetailValue(value: String) {
                 Icon(
                     imageVector = Icons.Filled.ContentCopy,
                     contentDescription = "Скопировать",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -5046,7 +5289,7 @@ internal fun CharacterDetailsSheet(
         isLoading = false
     }
 
-    ModalBottomSheet(
+    AdaptiveSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberKinoSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface
@@ -5212,6 +5455,7 @@ private fun DetailsTopBar(
     onBack: () -> Unit,
     downloadSheet: (@Composable (item: FilmDetails, isAnime: Boolean, onDismiss: () -> Unit) -> Unit)? = null,
     castButton: (@Composable (item: FilmDetails, isAnime: Boolean, onOpenCastPicker: () -> Unit) -> Unit)? = null,
+    onCastClick: (() -> Unit)? = null,
     releaseNotificationsEnabled: Boolean = false,
     onToggleReleaseNotifications: (() -> Unit)? = null,
     onOpenCastPicker: () -> Unit = {}
@@ -5328,15 +5572,15 @@ private fun DetailsTopBar(
                                 }
                             )
                         }
-                        if (castButton != null) {
+                        if (onCastClick != null || castButton != null) {
                             DropdownMenuItem(
-                                text = { Text("Транслировать на ТВ") },
+                                text = { Text("Транслировать на ТВ / ПК") },
                                 leadingIcon = {
                                     Icon(Icons.Default.Cast, contentDescription = null)
                                 },
                                 onClick = {
                                     showActionsMenu = false
-                                    onOpenCastPicker()
+                                    if (onCastClick != null) onCastClick() else onOpenCastPicker()
                                 }
                             )
                         }
@@ -5663,7 +5907,10 @@ private fun HentaiSourceScreen(
                                 )
                             }
                         }
-                        itemsIndexed(stream.episodes) { index, episode ->
+                        itemsIndexed(
+                            stream.episodes,
+                            key = { index, episode -> "canonical_ep_${provider.name}_${index}_${episode.label}" }
+                        ) { index, episode ->
                             HentaiEpisodeRow(
                                 label = "Серия ${index + 1}",
                                 subtitle = "Единый список · ${provider.displayName}",
@@ -5678,9 +5925,11 @@ private fun HentaiSourceScreen(
 
                     // Только включённые провайдеры: выключенные в «Настройки → Источники»
                     // (раздел 18+) не запрашиваются и даже заголовком не показываются.
+                    // Языковые группы: RU отдельно, все зарубежные (JA/EN/…) — одной
+                    // группой, иначе «Зарубежные» повторялись для каждого языка.
                     val grouped = hd.kinoshka.app.data.source.HentaiProvider.entries
                         .filter { it in states }
-                        .groupBy { it.language }
+                        .groupBy { if (it.language == "RU") "RU" else "FOREIGN" }
                     if (showAllDisabledHint) {
                         item(key = "hentai_all_disabled") {
                             Box(
@@ -5720,7 +5969,7 @@ private fun HentaiSourceScreen(
                             )
                         }
                         providers.forEach { provider ->
-                            item(key = provider.name) {
+                            item(key = "provider_${provider.name}") {
                                 val state = states[provider]
                             // Section header — same pattern as source groups in the anime sheet.
                             Row(
@@ -6171,13 +6420,15 @@ private fun DetailsTvLayout(
     profile: UserFilmProfile?,
     seasons: List<SeasonItem> = emptyList(),
     animeTotalEpisodes: Int? = null,
+    animeEpisodesAired: Int? = null,
     onWatch: () -> Unit,
+    onOpenExternalUrl: ((String) -> Unit)? = null,
     onOpenEditor: () -> Unit,
     onOpenFilm: (Int) -> Unit,
     onPlayTrailer: (hd.kinoshka.app.data.model.FilmTrailer) -> Unit,
     onPreviewImage: (Int) -> Unit,
-    onPosterClick: (String?, Offset) -> Unit,
-    onOpenGenre: ((String, Boolean) -> Unit)?,
+    onPosterClick: () -> Unit,
+    onOpenGenre: ((String, Boolean, Int?) -> Unit)?,
     onBack: () -> Unit,
 ) {
     val isAnime = item.kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET || item.type == "ANIME" ||
@@ -6250,7 +6501,7 @@ private fun DetailsTvLayout(
                                 .width(posterWidth)
                                 .aspectRatio(2f / 3f)
                                 .tvFocusable(
-                                    onClick = { if (posterUrl != null) onPosterClick(posterUrl, Offset.Zero) },
+                                    onClick = { if (posterUrl != null) onPosterClick() },
                                     enabled = posterUrl != null,
                                 )
                                 // focusProperties — строго после tvFocusable: иначе
@@ -6265,6 +6516,7 @@ private fun DetailsTvLayout(
                             item = item, isAnime = isAnime, anime = state.animeDetails,
                             isInteractive = isInteractive, onWatch = onWatch, onOpenEditor = onOpenEditor,
                             profile = profile, seasons = seasons, animeTotalEpisodes = animeTotalEpisodes,
+                            episodesAired = animeEpisodesAired,
                             watchRequester = watchRequester,
                             backRequester = backRequester,
                         )
@@ -6277,7 +6529,7 @@ private fun DetailsTvLayout(
                                 .aspectRatio(2f / 3f)
                                 .tvFocusable(
                                     onClick = {
-                                        if (posterUrl != null) onPosterClick(posterUrl, Offset.Zero)
+                                        if (posterUrl != null) onPosterClick()
                                     },
                                     enabled = posterUrl != null,
                                 )
@@ -6301,6 +6553,7 @@ private fun DetailsTvLayout(
                                 item = item, isAnime = isAnime, anime = state.animeDetails,
                                 isInteractive = isInteractive, onWatch = onWatch, onOpenEditor = onOpenEditor,
                                 profile = profile, seasons = seasons, animeTotalEpisodes = animeTotalEpisodes,
+                            episodesAired = animeEpisodesAired,
                                 watchRequester = watchRequester,
                                 backRequester = backRequester,
                             )
@@ -6339,11 +6592,20 @@ private fun DetailsTvLayout(
                     onPlayTrailer = onPlayTrailer,
                     onPreview = onPreviewImage,
                     fallbackPosterUrl = posterUrl,
+                    imagesLoaded = state.imagesLoaded,
                 )
             }
             if (state.seasons.isNotEmpty()) {
                 item(key = "seasons") {
                     SeasonsCard(state.seasons)
+                }
+            }
+            state.anistreamTitle?.let { watchers ->
+                item(key = "anistream_watchers") {
+                    AniStreamWatchersBlock(
+                        title = watchers,
+                        onOpenUrl = onOpenExternalUrl ?: { },
+                    )
                 }
             }
             if (state.relations.isNotEmpty()) {
@@ -6390,6 +6652,7 @@ private fun DetailsTvLayout(
                 .statusBarsPadding()
                 .padding(start = hPad, top = 16.dp)
                 .size(48.dp)
+                .semantics { contentDescription = "Назад" }
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (event.key) {
@@ -6492,6 +6755,7 @@ private fun DetailsTvHeaderText(
     profile: UserFilmProfile? = null,
     seasons: List<SeasonItem> = emptyList(),
     animeTotalEpisodes: Int? = null,
+    episodesAired: Int? = null,
     /** Стартовое действие для ТВ-пульта: фокус при входе + выход вниз из оверлея «Назад». */
     watchRequester: FocusRequester? = null,
     /** Оверлей «Назад»: выход вверх с кнопки «Смотреть», чтобы пульт не застревал внизу. */
@@ -6504,7 +6768,13 @@ private fun DetailsTvHeaderText(
     val userRating = profile?.userRating?.takeIf { it > 0 }
     val watchedSeasons = profile?.watchedSeasons
     val watchedEp = profile?.watchedEpisodes
-    val totalEp = profile?.totalEpisodes ?: animeTotalEpisodes?.takeIf { it > 0 }
+    // Знаменатель — максимум из сохранённого профиля, тотала Shikimori и
+    // числа вышедших серий. У онгоинга профиль часто отстаёт: «7/7» при 8 эп.
+    val totalEp = resolveProgressTotal(
+        profile?.totalEpisodes,
+        animeTotalEpisodes,
+        episodesAired
+    )
     val progressText = remember(watchedSeasons, watchedEp, totalEp, seasons, isAnime) {
         formatProgressText(watchedSeasons, watchedEp, totalEp, seasons, isAnime)
     }
@@ -6620,19 +6890,22 @@ private fun DetailsTvHeaderText(
                 )
             }
         }
-        // Жанры на ТВ не кликабельны: статичные чипы без фокуса пульта.
-        if (!item.genres.isNullOrEmpty()) {
+        // Жанры и темы одной строкой; на ТВ чипы не кликабельны без фокуса пульта.
+        val tvTags = (item.genres.orEmpty() + item.themes.orEmpty())
+            .filter { !it.genre.isNullOrBlank() }
+            .distinctBy { it.genre?.trim()?.lowercase() }
+        if (tvTags.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item.genres.orEmpty().mapNotNull { it.genre }.forEach { genreName ->
+                tvTags.mapNotNull { it.genre }.forEach { tagName ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = cs.surfaceContainerHigh,
                     ) {
                         Text(
-                            text = genreName,
+                            text = tagName,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             style = MaterialTheme.typography.labelLarge,
                             color = cs.onSurface,

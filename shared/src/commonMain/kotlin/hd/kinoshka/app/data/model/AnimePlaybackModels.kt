@@ -22,13 +22,16 @@ enum class AnimeSourceType(val displayName: String, val description: String, val
     /** Direct CDN links (ddbb aggregator: turbo/collaps/alloha/veoveo). Movie/QOM rows only —
      *  never offered by the anime picker (see ANIME_PICKER_SOURCES). Kept as the fallback
      *  for direct rows whose concrete provider is unknown. */
-    DDBB("DDBB", "Прямые ссылки Turbo/Collaps/Alloha/Veoveo"),
+    DDBB("DDBB", "Прямые ссылки Turbo/Collaps/Alloha"),
     /** Per-provider direct sources for movies/series: picker QOM rows and the player's
      *  voiceover dropdown carry the concrete provider (as the anime rows do), so every
      *  dub is labelled Turbo/HDRezka/VideoCDN/Collaps/Voidboost instead of plain DDBB.
      *  Never offered by the anime picker (see ANIME_PICKER_SOURCES). */
     TURBO("Turbo", "Прямые ссылки Turbo (ddbb): MP4 до 1080p, много озвучек"),
+    ALLOHA("Alloha", "Alloha: каталог озвучек по Kinopoisk id, HLS/MP4"),
+    VIDEOHUB("VideoHub", "VideoHub: прямые MP4 по Kinopoisk id, до 4К"),
     HDREZKA("HDRezka", "Прямые ссылки HDRezka: фильмы и сериалы, много озвучек"),
+    RUTUBE("Rutube", "Официальный Rutube: фильмы и сериалы, HLS без токена"),
     VIDEOCDN("VideoCDN", "Каталог VideoCDN: фильмы и сериалы по kinopoisk id"),
     COLLAPS("Collaps", "Встраиваемый плеер Collaps: HLS на серию/фильм"),
     VOIDBOOST("Voidboost", "Бэкенд Rezka: озвучки Voidboost"),
@@ -42,7 +45,9 @@ enum class AnimeSourceType(val displayName: String, val description: String, val
     HENTAI_HENTAIDREAM("HentaiDream", "Хентай-источник: русские озвучки"),
     HENTAI_HENTAIZ("HentaiZ", "Хентай-источник: оригинал и озвучки"),
     HENTAI_HANIME1("Hanime1.me", "Хентай-источник: оригинал с японскими титрами"),
-    HENTAI_OPPAI("Oppai.Stream", "Хентай-источник: MP4 720/1080p")
+    HENTAI_OPPAI("Oppai.Stream", "Хентай-источник: MP4 720/1080p"),
+    HENTAI_HENTFLIX("Hentflix", "Хентай-источник: русская озвучка/сабы, HLS 720–1080p"),
+    HENTAI_BESTHENTAI("BestHentaiTube", "Хентай-источник: английский каталог, HLS 720p+")
 }
 
 /** Sources the anime selection screen races/loads; DDBB is movie-playback-only. */

@@ -150,7 +150,10 @@ object MovieNativeLauncher {
                                 }
                         }?.translationId?.substringAfterLast(':')?.toIntOrNull()
                         val catalogue = DdbbStreamResolver.directQualities(context.kinopoiskId, ep.playerUrl).orEmpty()
-                        val qualities = if (collapsAudioIndex != null) {
+                        val allohaDirect = if (hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(ep.playerUrl)) {
+                            DdbbStreamResolver.resolveAllohaIframe(ep.playerUrl)
+                        } else null
+                        val qualities = allohaDirect?.qualities ?: if (collapsAudioIndex != null) {
                             WebmasterStreamSources.collapsQualityLadder(ep.playerUrl, collapsAudioIndex, harvested.headers)
                                 ?: catalogue
                         } else {
@@ -160,8 +163,8 @@ object MovieNativeLauncher {
                         val stream = AnimeMediaStream(
                             // Original master stays the fallback/cast target; Auto in the player
                             // picks the best concrete rung (Collaps EDL).
-                            url = ep.playerUrl,
-                            headers = harvested.headers,
+                            url = allohaDirect?.url ?: ep.playerUrl,
+                            headers = allohaDirect?.headers ?: harvested.headers,
                             qualities = qualities,
                             quality = bestKey ?: "Auto",
                             audioTrackIndex = collapsAudioIndex
@@ -337,8 +340,15 @@ object MovieNativeLauncher {
             }
             is MovieOutcome.FromDdbb -> {
                 val translations = stableMovieTranslations(request, outcome.stream, emptyList(), stateStore)
+                val allohaDirect = if (hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(outcome.stream.url)) {
+                    DdbbStreamResolver.resolveAllohaIframe(outcome.stream.url)
+                } else null
                 val payload = readyQualityMovie(
-                    AnimeMediaStream(url = outcome.stream.url, headers = outcome.stream.headers, qualities = outcome.stream.qualities),
+                    allohaDirect ?: AnimeMediaStream(
+                        url = outcome.stream.url,
+                        headers = outcome.stream.headers,
+                        qualities = outcome.stream.qualities,
+                    ),
                     translations,
                     request.kinopoiskId
                 )
@@ -368,6 +378,12 @@ object MovieNativeLauncher {
             async {
                 val rawUrl = translation.episodes.firstOrNull()?.link.orEmpty()
                 if (rawUrl.isBlank()) return@async null
+                // Alloha rows are protected player pages; boot the real player once per row and
+                // turn it into the direct signed HLS/MP4 link before it reaches the player.
+                if (hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(rawUrl)) {
+                    val harvested = DdbbStreamResolver.resolveAllohaIframe(rawUrl)
+                    return@async harvested?.let { translation to it }
+                }
                 // Turbo CDN paths are often extensionless; the resolver's per-dub ladder is
                 // the authoritative marker that this is already a direct stream.
                 val turboLadder = DdbbStreamResolver.cachedLadderFor(rawUrl)

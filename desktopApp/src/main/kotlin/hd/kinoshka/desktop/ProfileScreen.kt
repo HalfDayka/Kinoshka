@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -50,6 +52,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import hd.kinoshka.app.data.local.AnixartAuthState
 import hd.kinoshka.app.data.local.ShikimoriAuthState
 import hd.kinoshka.app.data.model.ANIME_ID_OFFSET
 import hd.kinoshka.app.ui.screens.WatchTimeSummary
@@ -76,12 +79,26 @@ import javax.swing.filechooser.FileNameExtensionFilter
 fun ProfileScreen(
     avatar: String,
     shikimoriAuthState: ShikimoriAuthState,
+    anixartAuthState: AnixartAuthState = AnixartAuthState(),
+    rutrackerUser: String? = null,
+    cloudConfig: DesktopCloudConfig = DesktopCloudConfig(),
+    cloudStatus: String? = null,
     library: List<hd.kinoshka.app.ui.screens.LibraryUiItem>,
     onBack: () -> Unit,
     onExportLibrary: () -> String,
     onImportLibrary: (String) -> Result<Unit>,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
+    onPickAvatar: () -> Unit = {},
+    onShikimoriLogin: () -> Unit = {},
+    onLogoutShikimori: () -> Unit = {},
+    onAnixartLogin: () -> Unit = {},
+    onLogoutAnixart: () -> Unit = {},
+    onRutrackerLogin: () -> Unit = {},
+    onLogoutRutracker: () -> Unit = {},
+    onConfigureCloud: () -> Unit = {},
+    onCloudUpload: () -> Unit = {},
+    onCloudRestore: () -> Unit = {},
 ) {
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -181,7 +198,11 @@ fun ProfileScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(
-                            modifier = Modifier.size(96.dp).clip(CircleShape).background(cs.surfaceContainerHigh),
+                            modifier = Modifier
+                                .size(96.dp)
+                                .clip(CircleShape)
+                                .background(cs.surfaceContainerHigh)
+                                .tvFocusable(onClick = onPickAvatar, shape = CircleShape, hoverToFocus = true),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (avatar.startsWith("http") || avatar.startsWith("file")) {
@@ -191,7 +212,7 @@ fun ProfileScreen(
                             }
                         }
                         Text(
-                            text = if (shikimoriAuthState.isLoggedIn) (shikimoriAuthState.nickname ?: "Пользователь") else "Пользователь Kinoshka",
+                            text = if (shikimoriAuthState.isLoggedIn) (shikimoriAuthState.nickname ?: "Пользователь") else "Пользователь Киношки",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             color = cs.onBackground,
@@ -210,6 +231,56 @@ fun ProfileScreen(
                                 color = cs.onSurfaceVariant,
                             )
                         }
+                    }
+                }
+            }
+        }
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = cs.surfaceContainer.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Аккаунты и синхронизация", style = MaterialTheme.typography.titleMedium, color = cs.onBackground)
+                    AccountRow(
+                        title = "Shikimori",
+                        status = if (shikimoriAuthState.isLoggedIn) {
+                            shikimoriAuthState.nickname ?: "Подключено"
+                        } else "Не подключено",
+                        actionLabel = if (shikimoriAuthState.isLoggedIn) "Выйти" else "Войти",
+                        onClick = if (shikimoriAuthState.isLoggedIn) onLogoutShikimori else onShikimoriLogin,
+                    )
+                    AccountRow(
+                        title = "Anixart",
+                        status = if (anixartAuthState.isLoggedIn) {
+                            anixartAuthState.nickname ?: "Подключено"
+                        } else "Не подключено",
+                        actionLabel = if (anixartAuthState.isLoggedIn) "Выйти" else "Войти",
+                        onClick = if (anixartAuthState.isLoggedIn) onLogoutAnixart else onAnixartLogin,
+                    )
+                    AccountRow(
+                        title = "Rutracker",
+                        status = rutrackerUser?.takeIf { it.isNotBlank() } ?: "Не подключено",
+                        actionLabel = if (!rutrackerUser.isNullOrBlank()) "Выйти" else "Войти",
+                        onClick = if (!rutrackerUser.isNullOrBlank()) onLogoutRutracker else onRutrackerLogin,
+                    )
+                    HorizontalDivider(color = cs.surfaceContainerHigh.copy(alpha = 0.5f))
+                    AccountRow(
+                        title = "Облако (WebDAV)",
+                        status = cloudConfig.url.ifBlank { "Не настроено" },
+                        actionLabel = "Настроить",
+                        onClick = onConfigureCloud,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionRow(Icons.Filled.CloudUpload, "Выгрузить", Modifier.weight(1f), onCloudUpload)
+                        ActionRow(Icons.Filled.CloudDownload, "Восстановить", Modifier.weight(1f), onCloudRestore)
+                    }
+                    cloudStatus?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = cs.primary)
                     }
                 }
             }
@@ -380,6 +451,46 @@ private fun DesktopWatchTimeBlock(summary: WatchTimeSummary) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Потрачено на просмотр", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = cs.onBackground, modifier = Modifier.weight(1f))
         Text("≈ ${formatWatchTime(summary.totalMinutes)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = cs.primary)
+    }
+}
+
+@Composable
+private fun AccountRow(
+    title: String,
+    status: String,
+    actionLabel: String,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val pill = RoundedCornerShape(14.dp)
+    Surface(
+        shape = pill,
+        color = cs.surfaceContainerHigh.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, color = cs.onBackground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(status, color = cs.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = cs.primaryContainer.copy(alpha = 0.7f),
+                modifier = Modifier.tvFocusable(onClick = onClick, shape = RoundedCornerShape(12.dp), hoverToFocus = true)
+            ) {
+                Text(
+                    actionLabel,
+                    color = cs.onPrimaryContainer,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
+        }
     }
 }
 

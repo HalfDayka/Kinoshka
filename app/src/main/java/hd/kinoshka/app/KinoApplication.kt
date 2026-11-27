@@ -7,6 +7,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import okhttp3.Cache
 import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
@@ -23,6 +24,10 @@ class KinoApplication : Application(), ImageLoaderFactory {
         // Диагностика (краш-хендлер + буфер событий + mpv-логи) — как можно раньше,
         // чтобы ловить даже сбои ранней инициализации.
         hd.kinoshka.app.data.diagnostics.AppDiagnostics.init(this)
+
+        // Нативное Rust-ядро: резолверы и turbo-разбор ddbb. libmpv-JNI живёт
+        // в общем модуле app.mpvox:mpv-engine и инициализируется KinoMpvLib.
+        hd.kinoshka.app.data.source.KinoSourceNative.install()
 
         // HTTP-логи OkHttp (каждая строка запроса/ответа в logcat) — только в дебаге.
         // Должны выставиться до первого построения ApiClient-синглтонов.
@@ -76,9 +81,15 @@ class KinoApplication : Application(), ImageLoaderFactory {
         // Мосты общих (shared) резолверов к Android-механике: ddbb-харвест и события диагностики.
         // Маппим app-тип Harvested в тип моста: у каждого модуля свой data class (одинаковые поля).
         hd.kinoshka.app.data.source.DdbbHarvestBridge.harvester =
-            { embedUrl, pageReferer, timeoutMs ->
-                hd.kinoshka.app.data.source.WebViewStreamHarvester.harvest(embedUrl, pageReferer, timeoutMs)
-                    ?.let { hd.kinoshka.app.data.source.DdbbHarvestBridge.Harvested(it.url, it.referer) }
+            { embedUrl, pageReferer, timeoutMs, framed, wrapperBaseUrl ->
+                hd.kinoshka.app.data.source.WebViewStreamHarvester.harvest(
+                    embedUrl,
+                    pageReferer,
+                    timeoutMs,
+                    framed,
+                    wrapperBaseUrl,
+                )
+                    ?.let { hd.kinoshka.app.data.source.DdbbHarvestBridge.Harvested(it.url, it.referer, it.headers) }
             }
         hd.kinoshka.app.data.diagnostics.SharedDiag.sink =
             { message -> hd.kinoshka.app.data.diagnostics.AppDiagnostics.event(message) }
@@ -154,6 +165,16 @@ class KinoApplication : Application(), ImageLoaderFactory {
             }
         }
 
+        // Анонимная статистика запусков для веб-админки. Один ping в день,
+        // в фоне; сбой сети не влияет на старт приложения.
+        runCatching {
+            hd.kinoshka.app.data.telemetry.UsageTelemetry.ping(
+                hd.kinoshka.app.data.local.KinoPrefs.from(this),
+                BuildConfig.VERSION_NAME,
+                "android"
+            )
+        }
+
         // Initialize FastThumbnails from mpv-android-lib
         `is`.xyz.mpv.FastThumbnails.initialize(this)
     }
@@ -169,6 +190,10 @@ class KinoApplication : Application(), ImageLoaderFactory {
             // найденные резолвером кадры/постеры не скачивались самим загрузчиком.
             .dns(hd.kinoshka.app.utils.DohFallbackDns)
             .cache(imageHttpCache)
+            // HD-постеры идут с зеркала smarthard; если оно недоступно, ждать
+            // дефолтные 10–15 с на каждую плитку нельзя — быстрый фолбэк ниже.
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
             .build()
 
         return ImageLoader.Builder(this)

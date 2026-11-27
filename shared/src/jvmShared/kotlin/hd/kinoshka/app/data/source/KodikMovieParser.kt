@@ -22,10 +22,15 @@ object KodikMovieParser {
     /** Which provider query produced a batch of results. ID-based queries are authoritative. */
     enum class MatchOrigin { KINOPOISK_ID, IMDB_ID, TITLE }
 
-    fun parseCandidates(items: List<JSONObject>): List<KodikMovieCandidate> =
-        items.mapIndexedNotNull { index, item -> parseCandidate(index, json.parseToJsonElement(item.toString()).jsonObject) }
+    fun parseCandidates(items: List<JSONObject>): List<KodikMovieCandidate> {
+        KodikNative.parseCandidates(items)?.let { return it }
+        return items.mapIndexedNotNull { index, item ->
+            parseCandidate(index, json.parseToJsonElement(item.toString()).jsonObject)
+        }
+    }
 
     fun parseCandidates(source: String): List<KodikMovieCandidate> {
+        KodikNative.parseCandidates(source)?.let { return it }
         val root = json.parseToJsonElement(source).jsonObject
         return root["results"]?.jsonArray.orEmpty().mapIndexedNotNull { index, item ->
             parseCandidate(index, item.jsonObject)
@@ -36,16 +41,26 @@ object KodikMovieParser {
         request: MoviePlaybackRequest,
         candidates: List<KodikMovieCandidate>,
         origin: MatchOrigin = MatchOrigin.TITLE
-    ): List<KodikMovieCandidate> =
-        rank(request, candidates.filter { matchesIdentity(request, it, origin) })
+    ): List<KodikMovieCandidate> {
+        KodikNative.acceptedCandidates(request, candidates, origin)?.let { return it }
+        return rank(request, candidates.filter { matchesIdentity(request, it, origin) }, nativeFirst = false)
+    }
 
-    fun rank(request: MoviePlaybackRequest, candidates: List<KodikMovieCandidate>): List<KodikMovieCandidate> =
-        candidates.distinctBy(::candidateKey).sortedWith(
+    fun rank(
+        request: MoviePlaybackRequest,
+        candidates: List<KodikMovieCandidate>,
+        nativeFirst: Boolean = true
+    ): List<KodikMovieCandidate> {
+        if (nativeFirst) {
+            KodikNative.rank(request, candidates)?.let { return it }
+        }
+        return candidates.distinctBy(::candidateKey).sortedWith(
             compareByDescending<KodikMovieCandidate> { if (request.kinopoiskId != null && request.kinopoiskId == it.kinopoiskId) 1 else 0 }
                 .thenByDescending { if (normalizeImdb(request.imdbId) != null && normalizeImdb(request.imdbId) == normalizeImdb(it.imdbId)) 1 else 0 }
                 .thenByDescending { playabilityScore(request.kind, it) }
                 .thenBy { it.sourceIndex }
         )
+    }
 
     fun normalizeTitle(value: String): String = value.lowercase()
         .replace('ё', 'е')

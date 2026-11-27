@@ -8,9 +8,9 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.mediarouter.app.MediaRouteChooserDialog
-import androidx.mediarouter.media.MediaRouteSelector
-import com.google.android.gms.cast.CastMediaControlIntent
+import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.framework.CastContext
+import hd.kinoshka.app.data.cast.CastDiscovery
 import hd.kinoshka.app.data.cast.CastPlayback
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -351,56 +351,68 @@ internal fun TitleCastButton(
     onOpenCastPicker: () -> Unit
 ) {
     val context = LocalContext.current
-    val selector = remember {
-        MediaRouteSelector.Builder()
-            .addControlCategory(
-                CastMediaControlIntent.categoryForCast(
-                    CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID
-                )
-            )
-            .build()
-    }
+    val selector = CastDiscovery.selector
     val owner = remember { Any() }
-    var armed by remember { mutableStateOf(false) }
+    var showPicker by remember { mutableStateOf(false) }
 
-    // Одноразовое ожидание сессии после выбора ТВ в диалоге: при подключении
-    // открываем пикер (выбор за пользователем), а не пульт с авто-выбором.
-    DisposableEffect(armed) {
-        if (armed) {
-            runCatching { CastContext.getSharedInstance(context.applicationContext) }
-            CastPlayback.init(
-                context, owner,
-                onSessionStarted = {
-                    armed = false
-                    onOpenCastPicker()
-                },
-                onSessionEnded = {}
-            )
-        }
+    DisposableEffect(Unit) {
         onDispose { CastPlayback.release(owner) }
+    }
+
+    fun openSystemChooser() {
+        showPicker = false
+        runCatching {
+            MediaRouteChooserDialog(context).apply {
+                routeSelector = selector
+            }.show()
+        }
+    }
+
+    if (showPicker) {
+        hd.kinoshka.app.ui.components.CastTargetPickerDialog(
+            onDismiss = { showPicker = false },
+            onPcSelected = { device ->
+                hd.kinoshka.app.data.cast.PcCastRouter.target = device
+                showPicker = false
+                onOpenCastPicker()
+            },
+            onCastRouteSelected = { route ->
+                showPicker = false
+                hd.kinoshka.app.data.cast.PcCastRouter.clear()
+                // Слушатель — до selectRoute: сессия может стартовать сразу.
+                CastPlayback.init(
+                    context = context,
+                    owner = owner,
+                    onSessionStarted = { onOpenCastPicker() },
+                    onSessionEnded = {}
+                )
+                runCatching {
+                    MediaRouter.getInstance(context.applicationContext).selectRoute(route)
+                }.onFailure { openSystemChooser() }
+            },
+            onSystemChooser = {
+                runCatching { CastContext.getSharedInstance(context.applicationContext) }
+                CastPlayback.init(
+                    context = context,
+                    owner = owner,
+                    onSessionStarted = { onOpenCastPicker() },
+                    onSessionEnded = {}
+                )
+                openSystemChooser()
+            },
+        )
     }
 
     IconButton(
         onClick = {
-            // Сессия уже есть — сразу пикер, без повторного диалога ТВ.
+            // Сессия уже есть — сразу пикер, без повторного выбора ТВ.
             if (CastPlayback.isCasting) {
                 onOpenCastPicker()
                 return@IconButton
             }
-            // Инициализация Cast (иначе диалог пуст) + обычный диалог без
-            // фрагментов: MainActivity — ComponentActivity, а не FragmentActivity.
+            // Инициализация Cast (иначе список маршрутов пуст) + наш пикер.
             runCatching { CastContext.getSharedInstance(context.applicationContext) }
-            try {
-                MediaRouteChooserDialog(context).apply {
-                    routeSelector = selector
-                    // Только отмена (назад/мимо): при выборе ТВ диалог
-                    // закрывается сам через dismiss — ожидание оставляем.
-                    setOnCancelListener { armed = false }
-                }.also { armed = true }.show()
-            } catch (e: Exception) {
-                armed = false
-                Toast.makeText(context, "Не удалось открыть выбор ТВ", Toast.LENGTH_SHORT).show()
-            }
+            showPicker = true
         }
     ) {
         Icon(

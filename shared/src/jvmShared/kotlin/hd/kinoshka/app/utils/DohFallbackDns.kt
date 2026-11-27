@@ -40,6 +40,36 @@ object DohFallbackDns : Dns {
     private val NEGATIVE_TTL_MS = 30_000L
     private val negativeCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /**
+     * Some hosts publish several A records where one is black-holed by the ISP/DPI while the
+     * other answers fine (live case: ddbb.lol returns 2.59.170.20 + 104.219.250.37; the first
+     * times out and OkHttp kept picking it, so Turbo/Alloha never appeared). Probe the advertised
+     * addresses in parallel and put the reachable ones first, preserving the resolver order
+     * within each group. All addresses are kept: a flaky probe must not hide a working host.
+     */
+    private val probeExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+        Thread(r, "doh-ip-probe").apply { isDaemon = true }
+    }
+    private const val PROBE_TIMEOUT_MS = 1500
+
+    private fun orderByReachability(addresses: List<InetAddress>): List<InetAddress> {
+        if (addresses.size < 2) return addresses
+        val reachable = java.util.concurrent.ConcurrentHashMap<InetAddress, Boolean>()
+        val futures = addresses.map { address ->
+            probeExecutor.submit {
+                val ok = runCatching {
+                    java.net.Socket().use { socket ->
+                        socket.connect(java.net.InetSocketAddress(address, 443), PROBE_TIMEOUT_MS)
+                    }
+                    true
+                }.getOrDefault(false)
+                reachable[address] = ok
+            }
+        }
+        futures.forEach { runCatching { it.get(PROBE_TIMEOUT_MS.toLong() + 500, java.util.concurrent.TimeUnit.MILLISECONDS) } }
+        return addresses.sortedBy { if (reachable[it] == true) 0 else 1 }
+    }
+
     override fun lookup(hostname: String): List<InetAddress> {
         negativeCache[hostname]?.let { failedAt ->
             if (System.currentTimeMillis() - failedAt < NEGATIVE_TTL_MS) throw UnknownHostException(hostname)
@@ -56,8 +86,9 @@ object DohFallbackDns : Dns {
         // timed out, or routed through a broken VPN tunnel.
         val viaDoh = dohLookup(lower)
         if (viaDoh.isNotEmpty()) {
-            cache[hostname] = viaDoh to System.currentTimeMillis()
-            return viaDoh
+            val ordered = orderByReachability(viaDoh)
+            cache[hostname] = ordered to System.currentTimeMillis()
+            return ordered
         }
 
         // System DNS fallback for non-blocked hosts.
@@ -68,8 +99,9 @@ object DohFallbackDns : Dns {
         }
         val plausible = system?.filter { isPlausible(it) }
         if (!plausible.isNullOrEmpty()) {
-            cache[hostname] = plausible to System.currentTimeMillis()
-            return plausible
+            val ordered = orderByReachability(plausible)
+            cache[hostname] = ordered to System.currentTimeMillis()
+            return ordered
         }
 
         negativeCache[hostname] = System.currentTimeMillis()

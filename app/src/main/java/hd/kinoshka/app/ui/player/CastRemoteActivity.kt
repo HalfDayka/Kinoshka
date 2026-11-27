@@ -430,14 +430,17 @@ private fun CastRemoteScreen(
             )
             .build()
     }
-    fun openChooser() {
+    fun openSystemChooser() {
         runCatching { CastContext.getSharedInstance(context.applicationContext) }
         (context as? FragmentActivity)?.let { activity ->
-            MediaRouteChooserDialogFragment().apply {
-                routeSelector = castSelector
-            }.show(activity.supportFragmentManager, "cast_chooser")
+            runCatching {
+                MediaRouteChooserDialogFragment().apply {
+                    routeSelector = castSelector
+                }.show(activity.supportFragmentManager, "cast_chooser")
+            }
         }
     }
+    var showCastPicker by remember { mutableStateOf(false) }
 
     // ---- транспорт ТВ (опрос) ----
     var casting by remember { mutableStateOf(CastPlayback.isCasting) }
@@ -1199,13 +1202,7 @@ private fun CastRemoteScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!casting) {
                         Button(
-                            onClick = {
-                                (context as? FragmentActivity)?.let { activity ->
-                                    MediaRouteChooserDialogFragment().apply {
-                                        routeSelector = castSelector
-                                    }.show(activity.supportFragmentManager, "cast_chooser")
-                                }
-                            },
+                            onClick = { showCastPicker = true },
                             modifier = Modifier.weight(1f)
                         ) { Text("Выбрать ТВ") }
                     } else {
@@ -1410,6 +1407,23 @@ private fun CastRemoteScreen(
                 if (it != quality) applyQuality(it)
             },
             onDismiss = { openDialog = null }
+        )
+    }
+
+    if (showCastPicker) {
+        // Тот же каст-пикер в стиле приложения, что в деталях/плеере.
+        // ПК здесь не предлагаем: этот экран — пульт уже начатой Cast-сессии.
+        hd.kinoshka.app.ui.components.CastTargetPickerDialog(
+            onDismiss = { showCastPicker = false },
+            onPcSelected = null,
+            onCastRouteSelected = { route ->
+                showCastPicker = false
+                runCatching { mediaRouter.selectRoute(route) }.onFailure { openSystemChooser() }
+            },
+            onSystemChooser = {
+                showCastPicker = false
+                openSystemChooser()
+            },
         )
     }
 }

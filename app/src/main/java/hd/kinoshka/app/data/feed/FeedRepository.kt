@@ -1162,7 +1162,7 @@ class FeedRepository(
                                     kinopoiskId = link.id,
                                     title = link.nameRu ?: link.nameOriginal ?: "Фильм",
                                     originalTitle = link.nameOriginal,
-                                    posterUrl = link.posterUrlPreview ?: link.posterUrl,
+                                    posterUrl = link.posterUrl ?: link.posterUrlPreview,
                                     year = link.year,
                                     rating = null,
                                     genres = emptyList(),

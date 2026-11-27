@@ -4,15 +4,19 @@ import android.annotation.SuppressLint
 import android.util.Log
 import android.webkit.WebView
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +26,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,10 +40,13 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.Button
@@ -48,8 +56,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +63,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,17 +75,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import app.marlboroadvance.mpvex.preferences.AppearancePreferences
+import app.marlboroadvance.mpvex.preferences.preference.collectAsState
+import app.marlboroadvance.mpvex.ui.player.controls.components.SeekbarWithTimers
+import org.koin.compose.koinInject
+import kotlinx.collections.immutable.persistentListOf
+import dev.vivvvek.seeker.Segment
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -95,6 +118,8 @@ import hd.kinoshka.app.data.feed.FeedInlineStream
 import hd.kinoshka.app.data.feed.FeedItem
 import hd.kinoshka.app.data.feed.FeedItemExtras
 import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Подсветка активного голоса на карточке. */
 private val LikeGreen = Color(0xFF66BB6A)
@@ -140,13 +165,42 @@ internal fun FeedCard(
     onPlan: () -> Unit,
     planned: Boolean,
     onToggleSound: () -> Unit,
-    onHide: (String) -> Unit
+    onHide: (String) -> Unit,
+    onOpenPlayer: () -> Unit = {}
 ) {
     val stills = extras?.stills.orEmpty()
     var stillIndex by remember(item.kinopoiskId) { mutableIntStateOf(0) }
     var manualStill by remember(item.kinopoiskId) { mutableStateOf(false) }
     var holdAutoUntil by remember(item.kinopoiskId) { mutableLongStateOf(0L) }
     var showCardMenu by remember(item.kinopoiskId) { mutableStateOf(false) }
+    // TikTok-style pinch: zoom in hides the overlay, zoom out restores it. The
+    // picture snaps back to 1x when fingers are released, the chrome state stays.
+    var zoomScale by remember(item.kinopoiskId) { mutableFloatStateOf(1f) }
+    var chromeHidden by remember(item.kinopoiskId) { mutableStateOf(false) }
+    // Включение/выключение интерфейса плавно подтягивает видео к краям,
+    // а не переключает размер одним кадром.
+    val chromeScale by animateFloatAsState(
+        targetValue = if (chromeHidden) 1.08f else 1f,
+        animationSpec = tween(320, easing = FastOutSlowInEasing),
+        label = "feed_chrome_scale"
+    )
+    // Pinch отвечает мгновенно, а возврат к 1x — плавный, чтобы вместе
+    // с chromeScale не было рывка при скрытии/показе интерфейса.
+    val displayZoom by animateFloatAsState(
+        targetValue = zoomScale,
+        animationSpec = tween(if (zoomScale == 1f) 320 else 0, easing = FastOutSlowInEasing),
+        label = "feed_display_zoom"
+    )
+    LaunchedEffect(zoomScale) {
+        if (zoomScale != 1f) {
+            delay(260L)
+            zoomScale = 1f
+        }
+    }
+    LaunchedEffect(chromeHidden) { hd.kinoshka.app.ui.components.FeedChromeState.hidden = chromeHidden }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { hd.kinoshka.app.ui.components.FeedChromeState.hidden = false }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     var lifecycleResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -225,6 +279,12 @@ internal fun FeedCard(
     var inlinePlayer by remember(inlineStream?.url) { mutableStateOf<ExoPlayer?>(null) }
     var inlinePosition by remember(inlineStream?.url) { mutableLongStateOf(0L) }
     var inlineDuration by remember(inlineStream?.url) { mutableLongStateOf(0L) }
+    var inlineIsPlaying by remember(inlineStream?.url) { mutableStateOf(false) }
+    var inlineLongPressActive by remember(inlineStream?.url) { mutableStateOf(false) }
+    var inlineSeekHint by remember(inlineStream?.url) { mutableStateOf<String?>(null) }
+    var inlineDragging by remember(inlineStream?.url) { mutableStateOf(false) }
+    var inlineDragPositionMs by remember(inlineStream?.url) { mutableLongStateOf(0L) }
+    val inlineSeekbarStyle by koinInject<AppearancePreferences>().seekbarStyle.collectAsState()
     // Состояние «играло/пауза» переживает release при уходе в фон: возвращаемся
     // к тому же месту и тому же режиму, а не начинаем ролик заново.
     var inlineWasPlaying by remember(inlineStream?.url) { mutableStateOf(true) }
@@ -234,9 +294,43 @@ internal fun FeedCard(
             inlinePlayer?.let { player ->
                 inlinePosition = player.currentPosition.coerceAtLeast(0L)
                 inlineDuration = player.duration.coerceAtLeast(0L)
+                inlineIsPlaying = player.isPlaying
                 inlineWasPlaying = player.playWhenReady
             }
         }
+    }
+    LaunchedEffect(inlineSeekHint) {
+        if (inlineSeekHint != null) {
+            delay(900L)
+            inlineSeekHint = null
+        }
+    }
+    LaunchedEffect(inlinePlayer, isActive) {
+        if (!isActive) {
+            inlinePlayer?.setPlaybackSpeed(1f)
+            inlineLongPressActive = false
+        }
+    }
+
+    fun toggleInlinePlayback() {
+        val player = inlinePlayer ?: return
+        if (player.isPlaying) {
+            player.pause()
+            inlineIsPlaying = false
+        } else {
+            player.play()
+            inlineIsPlaying = true
+        }
+        inlineWasPlaying = player.playWhenReady
+    }
+
+    fun seekInlineBy(deltaMs: Long) {
+        val player = inlinePlayer ?: return
+        val duration = player.duration.coerceAtLeast(0L)
+        val target = (player.currentPosition + deltaMs).coerceAtLeast(0L)
+            .let { if (duration > 0L) it.coerceAtMost(duration) else it }
+        player.seekTo(target)
+        inlinePosition = target
     }
 
     // clipToBounds: Ken Burns-зум и блюр кадра рисуются за края страницы —
@@ -255,11 +349,17 @@ internal fun FeedCard(
                 .align(mediaAlignment)
                 .offset(y = mediaTop)
                 .clip(RoundedCornerShape(mediaCorner))
+                .graphicsLayer {
+                    scaleX = displayZoom * chromeScale
+                    scaleY = displayZoom * chromeScale
+                }
                 .background(Color.Black)
         ) {
-            // Слой 0: постер с медленным зумом — ВСЕГДА снизу. Пока кадры/видео не готовы,
-            // пользователь видит живую картинку вместо серого/чёрного экрана.
-            KenBurnsPoster(posterUrl = sizedModel(backgroundPoster))
+            // Слой 0: постер с медленным зумом. В режиме «Смотреть в ленте»
+            // фон строго чёрный — обложка не должна просвечивать за видео.
+            if (inlineStream == null) {
+                KenBurnsPoster(posterUrl = sizedModel(backgroundPoster))
+            }
 
             // TikTok-режим: сам тайтл с начала, а не трейлер.
             if (inlineStream != null) {
@@ -273,28 +373,82 @@ internal fun FeedCard(
                         autoPlay = inlineWasPlaying,
                         onPlayerChanged = { inlinePlayer = it }
                     )
-                    // Тап — пауза/воспроизведение, удержание — 2x, нижний слайдер — перемотка.
+                    // Тап — пауза/воспроизведение, двойной — ±10 с, удержание — 2x.
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(inlineStream.url) {
-                                detectTapGestures(
-                                    onPress = {
-                                        tryAwaitRelease()
-                                        inlinePlayer?.setPlaybackSpeed(1f)
+                                detectFeedTapGestures(
+                                    onTap = { toggleInlinePlayback() },
+                                    onDoubleTap = { offset ->
+                                        val seek = hd.kinoshka.app.ui.player.PlayerGestureRules
+                                            .doubleTapSeekMs(size.width.toFloat(), offset.x)
+                                        if (seek != null) {
+                                            seekInlineBy(seek)
+                                            inlineSeekHint = if (seek < 0L) "−10 с" else "+10 с"
+                                        } else {
+                                            toggleInlinePlayback()
+                                        }
                                     },
                                     onLongPress = {
+                                        inlineLongPressActive = true
                                         inlinePlayer?.setPlaybackSpeed(2f)
                                     },
-                                    onTap = {
-                                        val player = inlinePlayer ?: return@detectTapGestures
-                                        if (player.isPlaying) player.pause() else player.play()
+                                    onRelease = {
+                                        if (inlineLongPressActive) {
+                                            inlineLongPressActive = false
+                                            inlinePlayer?.setPlaybackSpeed(1f)
+                                        }
                                     }
                                 )
                             }
+                            .pointerInput(item.kinopoiskId) {
+                                detectFeedPinch { zoom ->
+                                    zoomScale = (zoomScale * zoom).coerceIn(0.8f, 3f)
+                                    hd.kinoshka.app.ui.player.PlayerGestureRules
+                                        .chromeHiddenAfterZoom(zoomScale)
+                                        ?.let { chromeHidden = it }
+                                }
+                            }
                     )
+                    if (inlineLongPressActive) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 10.dp),
+                            shape = RoundedCornerShape(50),
+                            color = Color.Black.copy(alpha = 0.60f)
+                        ) {
+                            Text(
+                                "2x",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                    inlineSeekHint?.let { hint ->
+                        Surface(
+                            modifier = Modifier.align(Alignment.Center),
+                            shape = RoundedCornerShape(50),
+                            color = Color.Black.copy(alpha = 0.62f)
+                        ) {
+                            Text(
+                                hint,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                 }
             }
+
+
 
         // Слой 2: карусель кадров — кадр целиком (Fit) поверх размытого дубля той же картинки.
         if (showStills) {
@@ -343,6 +497,7 @@ internal fun FeedCard(
                     .align(Alignment.CenterStart)
                     .padding(start = 10.dp),
                 icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "Предыдущий кадр",
                 onClick = { stepStill(-1) }
             )
             StillNavArrow(
@@ -350,6 +505,7 @@ internal fun FeedCard(
                     .align(Alignment.CenterEnd)
                     .padding(end = 10.dp),
                 icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Следующий кадр",
                 onClick = { stepStill(+1) }
             )
 
@@ -405,7 +561,7 @@ internal fun FeedCard(
         }
         }
 
-        if (hasInline && inlineDuration > 0L) {
+        if (hasInline && !chromeHidden) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -413,46 +569,81 @@ internal fun FeedCard(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
             ) {
-                Slider(
-                    value = (inlinePosition.toFloat() / inlineDuration.toFloat()).coerceIn(0f, 1f),
-                    onValueChange = { fraction ->
-                        inlinePlayer?.seekTo((fraction * inlineDuration).toLong())
-                    },
-                    modifier = Modifier.fillMaxWidth().height(22.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                    )
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Видимая кнопка паузы/воспроизведения: тап по видео тоже работает,
+                        // но у него нет ни цели 48dp, ни озвученного состояния для TalkBack.
+                        IconButton(
+                            onClick = { toggleInlinePlayback() },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                if (inlineIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (inlineIsPlaying) "Пауза" else "Воспроизвести",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                    if (inlineDuration > 0L) {
+                        val shownInlinePosition =
+                            if (inlineDragging) inlineDragPositionMs else inlinePosition
+                        SeekbarWithTimers(
+                            position = shownInlinePosition / 1000f,
+                            duration = inlineDuration / 1000f,
+                            onValueChange = { seconds ->
+                                inlineDragging = true
+                                inlineDragPositionMs = (seconds * 1000f).toLong()
+                            },
+                            onValueChangeFinished = {
+                                inlinePlayer?.seekTo(inlineDragPositionMs)
+                                inlinePosition = inlineDragPositionMs
+                                inlineDragging = false
+                            },
+                            timersInverted = false to false,
+                            positionTimerOnClick = {},
+                            durationTimerOnCLick = {},
+                            chapters = persistentListOf<Segment>(),
+                            paused = !inlineIsPlaying,
+                            seekbarStyle = inlineSeekbarStyle,
+                            timerWidth = 44.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "Перемотка видео" }
+                        )
+                    }
+                }
             }
         }
 
-        // Градиентные скримы для читаемости.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = 0.4f),
-                        0.22f to Color.Transparent,
-                        0.55f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.85f)
+        // Скримы нужны только для постеров/кадров. В inline-режиме видео
+        // остаётся чистым, а фон под ним — чёрным.
+        if (!hasInline) {
+            // Градиентные скримы для читаемости.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.4f),
+                            0.22f to Color.Transparent,
+                            0.55f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.85f)
+                        )
                     )
-                )
-        )
+            )
 
-        // Мягкие края: радиальное затемнение растворяет границы картинки в фоне.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.5f)),
-                        radius = 1400f
+            // Мягкие края: радиальное затемнение растворяет границы картинки в фоне.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.5f)),
+                            radius = 1400f
+                        )
                     )
-                )
-        )
+            )
+        }
 
         // Тап-зоны поверх медиа-слоёв, но под кнопками. В inline-режиме
         // они отключены: иначе перехватывают паузу, удержание и слайдер.
@@ -461,18 +652,31 @@ internal fun FeedCard(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(item.kinopoiskId) {
-                        detectTapGestures { offset ->
-                            val fraction = offset.x / size.width.toFloat()
-                            when {
-                                fraction < 0.33f -> stepStill(-1)
-                                fraction > 0.66f -> stepStill(+1)
-                                else -> onToggleExpanded()
+                        detectFeedTapGestures(
+                            onTap = { offset ->
+                                val fraction = offset.x / size.width.toFloat()
+                                when {
+                                    fraction < 0.33f -> stepStill(-1)
+                                    fraction > 0.66f -> stepStill(+1)
+                                    else -> onToggleExpanded()
+                                }
                             }
+                        )
+                    }
+                    .pointerInput(item.kinopoiskId) {
+                        detectFeedPinch { zoom ->
+                            zoomScale = (zoomScale * zoom).coerceIn(0.8f, 3f)
+                            hd.kinoshka.app.ui.player.PlayerGestureRules
+                                .chromeHiddenAfterZoom(zoomScale)
+                                ?.let { chromeHidden = it }
                         }
                     }
             )
         }
 
+        // Pinch-to-zoom hides the TikTok chrome but keeps it hidden after release;
+        // pinching back out restores it. The video itself snaps to 1x on release.
+        if (!chromeHidden) {
         // Правая панель реакций — крупные кнопки 52dp, как основные действия приложения.
         // Карточка не удаляется по голосу: можно вернуться и переголосовать.
         Column(
@@ -482,29 +686,44 @@ internal fun FeedCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            FeedActionButton(icon = { tint ->
-                Icon(
-                    Icons.Filled.ThumbUp, "Нравится",
-                    tint = if (reaction == true) LikeGreen else tint,
-                    modifier = Modifier.size(26.dp)
-                )
-            }, onClick = { onReact(true) })
-            FeedActionButton(icon = { tint ->
-                Icon(
-                    Icons.Filled.ThumbDown, "Не нравится",
-                    tint = if (reaction == false) DislikeRed else tint,
-                    modifier = Modifier.size(26.dp)
-                )
-            }, onClick = { onReact(false) })
+            FeedActionButton(
+                icon = { tint ->
+                    Icon(
+                        Icons.Filled.ThumbUp, "Нравится",
+                        tint = if (reaction == true) LikeGreen else tint,
+                        modifier = Modifier.size(26.dp)
+                    )
+                },
+                onClick = { onReact(true) },
+                selected = reaction == true,
+                stateDescription = if (reaction == true) "Выбрано" else "Не выбрано"
+            )
+            FeedActionButton(
+                icon = { tint ->
+                    Icon(
+                        Icons.Filled.ThumbDown, "Не нравится",
+                        tint = if (reaction == false) DislikeRed else tint,
+                        modifier = Modifier.size(26.dp)
+                    )
+                },
+                onClick = { onReact(false) },
+                selected = reaction == false,
+                stateDescription = if (reaction == false) "Выбрано" else "Не выбрано"
+            )
             // «В планах» под голосами: тумблер, активная — залита акцентом.
-            FeedActionButton(icon = { tint ->
-                Icon(
-                    if (planned) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                    "В планы",
-                    tint = if (planned) MaterialTheme.colorScheme.primary else tint,
-                    modifier = Modifier.size(26.dp)
-                )
-            }, onClick = onPlan)
+            FeedActionButton(
+                icon = { tint ->
+                    Icon(
+                        if (planned) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        "В планы",
+                        tint = if (planned) MaterialTheme.colorScheme.primary else tint,
+                        modifier = Modifier.size(26.dp)
+                    )
+                },
+                onClick = onPlan,
+                selected = planned,
+                stateDescription = if (planned) "Добавлено в планы" else "Не в планах"
+            )
             if (rutubeReady) {
                 FeedActionButton(icon = { tint ->
                     Icon(
@@ -514,6 +733,18 @@ internal fun FeedCard(
                         modifier = Modifier.size(26.dp)
                     )
                 }, onClick = onToggleSound)
+            }
+            // Ротация вместо прежней текстовой кнопки «Плеер»: открывает видео
+            // сразу в landscape, свайп вверх листает следующие ролики.
+            if (inlineStream != null) {
+                FeedActionButton(icon = { tint ->
+                    Icon(
+                        Icons.Filled.ScreenRotation,
+                        "Повернуть и смотреть",
+                        tint = tint,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }, onClick = onOpenPlayer)
             }
             Box {
                 FeedActionButton(icon = { tint ->
@@ -557,17 +788,23 @@ internal fun FeedCard(
         ) {
             // Инфо-блок НАД кнопкой: при раскрытии описания растёт вверх,
             // кнопка «Смотреть» стоит на месте.
-            FeedInfoBlock(item = item, extras = extras, expanded = expanded)
+            FeedInfoBlock(
+                item = item,
+                extras = extras,
+                expanded = expanded,
+                onToggleExpanded = onToggleExpanded
+            )
             Spacer(Modifier.height(12.dp))
             Button(
                 onClick = onOpenDetails,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Смотреть", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
             }
+        }
         }
     }
 }
@@ -628,50 +865,16 @@ private fun RutubeHlsPlayer(
     autoPlay: Boolean = true,
     onPlayerChanged: (ExoPlayer?) -> Unit = {}
 ) {
-    val context = LocalContext.current
-    var player by remember(url) { mutableStateOf<ExoPlayer?>(null) }
-    DisposableEffect(url, active) {
-        if (active) {
-            player = ExoPlayer.Builder(context).build().apply {
-                val dataSource = DefaultHttpDataSource.Factory()
-                    .setDefaultRequestProperties(headers)
-                val source = if (url.contains(".m3u8", ignoreCase = true)) {
-                    HlsMediaSource.Factory(dataSource).createMediaSource(MediaItem.fromUri(url))
-                } else {
-                    DefaultMediaSourceFactory(dataSource).createMediaSource(MediaItem.fromUri(url))
-                }
-                setMediaSource(source)
-                repeatMode = Player.REPEAT_MODE_ONE
-                // При пересоздании после фона возвращаем и громкость, и позицию:
-                // раньше volume оставался 0f, а playback начинался с нуля.
-                volume = if (soundOn) 1f else 0f
-                playWhenReady = autoPlay
-                prepare()
-                if (startPositionMs > 0L) seekTo(startPositionMs)
-                Log.i(
-                    "FeedCard",
-                    "inline player: pos=$startPositionMs autoPlay=$autoPlay sound=$soundOn"
-                )
-            }
-            onPlayerChanged(player)
-        }
-        onDispose {
-            onPlayerChanged(null)
-            player?.release()
-            player = null
-        }
-    }
-    LaunchedEffect(soundOn) { player?.volume = if (soundOn) 1f else 0f }
-
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                setShutterBackgroundColor(android.graphics.Color.BLACK)
-            }
-        },
-        update = { view -> view.player = player },
+    FeedVideoSurface(
+        url = url,
+        headers = headers,
+        active = active,
+        soundOn = soundOn,
+        startPositionMs = startPositionMs,
+        autoPlay = autoPlay,
+        loop = true,
+        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+        onPlayerChanged = onPlayerChanged,
         modifier = Modifier.fillMaxSize()
     )
 }
@@ -722,10 +925,131 @@ private fun buildYouTubeEmbedHtml(videoKey: String): String =
        <body><iframe src="https://www.youtube.com/embed/$videoKey?autoplay=1&mute=1&controls=0&loop=1&playlist=$videoKey&playsinline=1&modestbranding=1&rel=0&iv_load_policy=3"
        allow="autoplay; encrypted-media; playsinline" allowfullscreen></iframe></body></html>"""
 
+/**
+ * Tap / double-tap / long-press без потребления одиночного указателя.
+ *
+ * Вертикальный Pager ленты должен получать свайп, начатый поверх видео. Обычный
+ * `detectTapGestures` потребляет down и в этой связке оставляет pager без жеста;
+ * здесь мы только наблюдаем, а жест отдаём родителю, если он начал drag.
+ *
+ * Одиночный tap откладывается на double-tap timeout: иначе двойной tap успевал
+ * сработать как пауза + перемотка.
+ */
+private data class FeedTapResult(
+    val position: Offset,
+    val upTimeMillis: Long,
+    val longPressFired: Boolean
+)
+
+private suspend fun AwaitPointerEventScope.awaitFeedTap(
+    down: PointerInputChange? = null,
+    onLongPress: (() -> Unit)? = null
+): FeedTapResult? {
+    val firstDown = down ?: awaitFirstDown(requireUnconsumed = false)
+    val slop = viewConfiguration.touchSlop
+    val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+    var longPressFired = false
+    var lastUptime = firstDown.uptimeMillis
+
+    while (true) {
+        val waitMs = if (!longPressFired && onLongPress != null) {
+            (longPressTimeout - (lastUptime - firstDown.uptimeMillis)).coerceAtLeast(1L)
+        } else {
+            Long.MAX_VALUE
+        }
+        val event = if (waitMs == Long.MAX_VALUE) {
+            awaitPointerEvent()
+        } else {
+            withTimeoutOrNull(waitMs) { awaitPointerEvent() }
+        }
+        if (event == null) {
+            // Палец стоит на месте: сработал long-press, дальше ждём отпускание.
+            longPressFired = true
+            onLongPress?.invoke()
+            continue
+        }
+
+        val change = event.changes.firstOrNull { it.id == firstDown.id } ?: return null
+        lastUptime = change.uptimeMillis
+        if (change.changedToUpIgnoreConsumed()) {
+            return FeedTapResult(change.position, change.uptimeMillis, longPressFired)
+        }
+        // Родитель (Pager) забрал жест на свайп — тап не засчитываем.
+        if (change.isConsumed) return null
+        if ((change.position - firstDown.position).getDistance() > slop) return null
+    }
+}
+
+internal suspend fun PointerInputScope.detectFeedTapGestures(
+    onTap: (Offset) -> Unit,
+    onDoubleTap: ((Offset) -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
+    onRelease: (() -> Unit)? = null
+) {
+    awaitEachGesture {
+        val first = awaitFeedTap(onLongPress = onLongPress)
+        if (first == null) {
+            onRelease?.invoke()
+            return@awaitEachGesture
+        }
+        if (first.longPressFired) {
+            onRelease?.invoke()
+            return@awaitEachGesture
+        }
+        if (onDoubleTap == null) {
+            onTap(first.position)
+            onRelease?.invoke()
+            return@awaitEachGesture
+        }
+
+        // Ждём второе касание. Если его нет — это обычный tap.
+        val secondDown = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+            awaitFirstDown(requireUnconsumed = false)
+        }
+        if (secondDown == null) {
+            onTap(first.position)
+        } else {
+            val second = awaitFeedTap(down = secondDown, onLongPress = null)
+            if (second != null && !second.longPressFired) {
+                onDoubleTap(second.position)
+            } else {
+                onTap(first.position)
+            }
+        }
+        onRelease?.invoke()
+    }
+}
+
+/**
+ * Щипок без реакции на одиночный палец. Обычный `detectTransformGestures`
+ * потребляет и вертикальный drag, из-за чего pager не листал поверх видео.
+ */
+internal suspend fun PointerInputScope.detectFeedPinch(onZoom: (Float) -> Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        while (true) {
+            val event = awaitPointerEvent()
+            val pressed = event.changes.count { it.pressed }
+            if (pressed == 0) break
+            if (pressed < 2) continue
+            val zoom = event.calculateZoom()
+            if (zoom != 1f) {
+                event.changes.forEach { it.consume() }
+                onZoom(zoom)
+            }
+        }
+    }
+}
+
 // ============================ инфо-блок и панель ============================
 
 @Composable
-private fun FeedInfoBlock(item: FeedItem, extras: FeedItemExtras?, expanded: Boolean) {
+private fun FeedInfoBlock(
+    item: FeedItem,
+    extras: FeedItemExtras?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit
+) {
     Row(verticalAlignment = Alignment.Bottom) {
         KinoshkaAsyncImage(
             model = sizedModel(extras?.fullPosterUrl ?: item.posterUrl),
@@ -751,13 +1075,24 @@ private fun FeedInfoBlock(item: FeedItem, extras: FeedItemExtras?, expanded: Boo
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item.rating?.let { rating ->
                     Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFF5C518)) {
-                        Text(
-                            text = String.format(java.util.Locale.US, "★ %.1f", rating),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.Black,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1f", rating),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.Black
+                            )
+                        }
                     }
                 }
                 val typeLabel = when {
@@ -823,7 +1158,15 @@ private fun FeedInfoBlock(item: FeedItem, extras: FeedItemExtras?, expanded: Boo
                     text = if (expanded) "Свернуть" else "Ещё",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White.copy(alpha = 0.55f)
+                    color = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(
+                            onClickLabel = if (expanded) "Свернуть описание" else "Развернуть описание"
+                        ) { onToggleExpanded() }
+                        .semantics {
+                            stateDescription = if (expanded) "Описание развёрнуто" else "Описание свёрнуто"
+                        }
                 )
             }
         }
@@ -834,6 +1177,7 @@ private fun FeedInfoBlock(item: FeedItem, extras: FeedItemExtras?, expanded: Boo
 private fun StillNavArrow(
     modifier: Modifier = Modifier,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
     onClick: () -> Unit
 ) {
     Surface(
@@ -845,15 +1189,35 @@ private fun StillNavArrow(
         color = Color.Black.copy(alpha = 0.35f)
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(26.dp))
+            Icon(
+                icon,
+                contentDescription,
+                tint = Color.White.copy(alpha = 0.9f),
+                modifier = Modifier.size(26.dp)
+            )
         }
     }
 }
 
 @Composable
-private fun FeedActionButton(icon: @Composable (Color) -> Unit, onClick: () -> Unit) {
+private fun FeedActionButton(
+    icon: @Composable (Color) -> Unit,
+    onClick: () -> Unit,
+    selected: Boolean? = null,
+    stateDescription: String? = null
+) {
+    val selectedState = selected
+    val stateText = stateDescription
     Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.50f)) {
-        androidx.compose.material3.IconButton(onClick = onClick, modifier = Modifier.size(52.dp)) {
+        androidx.compose.material3.IconButton(
+            onClick = onClick,
+            modifier = Modifier
+                .size(52.dp)
+                .semantics {
+                    if (selectedState != null) this.selected = selectedState
+                    if (stateText != null) this.stateDescription = stateText
+                }
+        ) {
             icon(Color.White)
         }
     }

@@ -32,7 +32,7 @@ class PlaybackSourcesTest {
             PlaybackSources.COLLAPS,
             PlaybackSources.VOIDBOOST,
             PlaybackSources.ALLOHA,
-            PlaybackSources.VEOVEO
+            PlaybackSources.VIDEOHUB
         ).forEach { assertTrue(PlaybackSources.MOVIE_IDS.contains(it)) }
     }
 
@@ -44,7 +44,7 @@ class PlaybackSourcesTest {
         assertEquals(PlaybackSources.COLLAPS, PlaybackSources.ddbbSourceNameToId("Collaps"))
         assertEquals(PlaybackSources.VOIDBOOST, PlaybackSources.ddbbSourceNameToId("Voidboost"))
         assertEquals(PlaybackSources.ALLOHA, PlaybackSources.ddbbSourceNameToId("Alloha"))
-        assertEquals(PlaybackSources.VEOVEO, PlaybackSources.ddbbSourceNameToId("Veoveo"))
+        assertEquals(PlaybackSources.VIDEOHUB, PlaybackSources.ddbbSourceNameToId("VideoHub"))
         assertEquals(null, PlaybackSources.ddbbSourceNameToId("unknown-host"))
     }
 
@@ -71,7 +71,7 @@ class PlaybackSourcesTest {
         assertEquals(AnimeSourceType.COLLAPS, PlaybackSources.animeSourceTypeFor("Collaps"))
         assertEquals(AnimeSourceType.VOIDBOOST, PlaybackSources.animeSourceTypeFor("voidboost"))
         // Web-only embeds and unknown ids keep the generic DDBB chip.
-        assertEquals(AnimeSourceType.DDBB, PlaybackSources.animeSourceTypeFor("ALLOHA"))
+        assertEquals(AnimeSourceType.ALLOHA, PlaybackSources.animeSourceTypeFor("ALLOHA"))
         assertEquals(AnimeSourceType.DDBB, PlaybackSources.animeSourceTypeFor("nope"))
     }
 
@@ -82,6 +82,7 @@ class PlaybackSourcesTest {
         assertEquals(AnimeSourceType.COLLAPS, PlaybackSources.animeSourceTypeForDubId("collaps"))
         assertEquals(AnimeSourceType.COLLAPS, PlaybackSources.animeSourceTypeForDubId("collaps:3"))
         assertEquals(AnimeSourceType.VIDEOCDN, PlaybackSources.animeSourceTypeForDubId("videocdn|12"))
+        assertEquals(AnimeSourceType.ALLOHA, PlaybackSources.animeSourceTypeForDubId("alloha|80"))
         assertEquals(AnimeSourceType.VOIDBOOST, PlaybackSources.animeSourceTypeForDubId("voidboost|anisat"))
         assertEquals(AnimeSourceType.DDBB, PlaybackSources.animeSourceTypeForDubId("tt0133093"))
         assertEquals(AnimeSourceType.DDBB, PlaybackSources.animeSourceTypeForDubId(""))

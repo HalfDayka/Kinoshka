@@ -92,6 +92,14 @@
 # Keep BuildConfig
 -keep class hd.kinoshka.app.BuildConfig { *; }
 
+# Rust JNI: имена класса и native-методов зашиты в экспорты libkino_core.so.
+# R8 не должен их переименовывать/вырезать.
+-keep class hd.kinoshka.app.data.source.AndroidRustCore { *; }
+-keep class hd.kinoshka.app.data.source.KinoSourceNative { *; }
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+
 # AndroidX Security
 -keep class androidx.security.crypto.** { *; }
 -dontwarn androidx.security.crypto.**

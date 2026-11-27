@@ -35,6 +35,7 @@ actual fun KinoRemoteImage(
     fadeDurationMs: Int,
     fallbackModel: Any?,
     transparentWhileLoading: Boolean,
+    onLoaded: (() -> Unit)?,
 ) {
     val context = LocalContext.current
 
@@ -73,7 +74,10 @@ actual fun KinoRemoteImage(
         },
         success = { state: AsyncImagePainter.State.Success ->
             var visible by remember(state.painter) { mutableStateOf(false) }
-            LaunchedEffect(state.painter) { visible = true }
+            LaunchedEffect(state.painter) {
+                visible = true
+                onLoaded?.invoke()
+            }
             val fadeProgress by animateFloatAsState(
                 targetValue = if (visible) 1f else 0f,
                 animationSpec = tween(

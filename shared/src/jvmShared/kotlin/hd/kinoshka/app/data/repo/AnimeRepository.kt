@@ -5,12 +5,25 @@ import hd.kinoshka.app.util.log.KLog
 import hd.kinoshka.app.data.api.ShikimoriApi
 import hd.kinoshka.app.data.model.ShikimoriAnimeDetails
 import hd.kinoshka.app.data.model.ShikimoriAnimeItem
+import hd.kinoshka.app.data.model.ShikimoriComment
+import hd.kinoshka.app.data.model.ShikimoriCommentsPage
+import hd.kinoshka.app.data.model.ShikimoriGenre
 import hd.kinoshka.app.data.model.ShikimoriScreenshot
 import hd.kinoshka.app.data.model.ShikimoriTokenResponse
 import hd.kinoshka.app.data.model.UserRateData
 import hd.kinoshka.app.data.model.UserRateRequest
 import hd.kinoshka.app.data.model.UserRateUpdateData
 import hd.kinoshka.app.data.model.UserRateUpdateRequest
+import hd.kinoshka.app.data.model.parentCommentId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+/** Жанры и темы одной страницы Shikimori: на сайте это две разные строки. */
+data class AnimePageTags(
+    val genres: List<ShikimoriGenre> = emptyList(),
+    val themes: List<ShikimoriGenre> = emptyList()
+)
 
 class AnimeRepository(
     private val api: ShikimoriApi,
@@ -24,7 +37,11 @@ class AnimeRepository(
     private val screenshotsCache = BoundedCache<Int, List<ShikimoriScreenshot>>()
     private val videosCache = BoundedCache<Int, List<hd.kinoshka.app.data.model.ShikimoriVideoItem>>()
     private val relatedCache = BoundedCache<Int, List<hd.kinoshka.app.data.model.ShikimoriRelatedItem>>()
+    private val similarCache = BoundedCache<Int, List<hd.kinoshka.app.data.model.ShikimoriAnimeItem>>()
     @Volatile private var genresCache: List<hd.kinoshka.app.data.model.ShikimoriGenre>? = null
+    // Жанры и темы с HTML-страницы аниме: REST-объект у части тайтлов отдаёт
+    // пустой genres, а темы не отдаёт вовсе (в /api/animes только kind=genre).
+    private val tagsCache = BoundedCache<Int, AnimePageTags>()
     private val franchiseCache = BoundedCache<Int, hd.kinoshka.app.data.model.ShikimoriFranchiseResponse>()
     private val rolesCache = BoundedCache<Int, List<hd.kinoshka.app.data.model.ShikimoriRole>>()
 
@@ -211,6 +228,13 @@ class AnimeRepository(
         return loaded
     }
 
+    suspend fun similar(shikimoriId: Int): List<hd.kinoshka.app.data.model.ShikimoriAnimeItem> {
+        similarCache.get(shikimoriId)?.let { return it }
+        val loaded = runCatching { api.similar(shikimoriId) }.getOrDefault(emptyList())
+        similarCache.put(shikimoriId, loaded)
+        return loaded
+    }
+
     suspend fun franchise(shikimoriId: Int): hd.kinoshka.app.data.model.ShikimoriFranchiseResponse {
         franchiseCache.get(shikimoriId)?.let { return it }
         val loaded = runCatching { api.franchise(shikimoriId) }.getOrDefault(hd.kinoshka.app.data.model.ShikimoriFranchiseResponse())
@@ -236,20 +260,309 @@ class AnimeRepository(
      */
     suspend fun animeGenres(): List<hd.kinoshka.app.data.model.ShikimoriGenre> {
         genresCache?.let { return it }
-        val loaded = runCatching { api.genres() }.getOrDefault(emptyList())
-            .filter { it.entryType.equals("anime", ignoreCase = true) }
-            .filterNot { it.name.equals("hentai", ignoreCase = true) }
-        if (loaded.isNotEmpty()) genresCache = loaded
+        // Shikimori отвечает 429 на первый запрос после холодного старта. Пустой ответ
+        // раньше кэшировался как «жанров нет», из-за чего темы не обогащались именами.
+        var loaded: List<hd.kinoshka.app.data.model.ShikimoriGenre> = emptyList()
+        repeat(3) { attempt ->
+            loaded = runCatching { api.genres() }.getOrDefault(emptyList())
+                .filter { it.entryType.equals("anime", ignoreCase = true) }
+                .filterNot { it.name.equals("hentai", ignoreCase = true) }
+            if (loaded.isNotEmpty()) {
+                genresCache = loaded
+                return loaded
+            }
+            if (attempt < 2) delay(400L * (attempt + 1))
+        }
         return loaded
     }
+
+    /**
+     * Жанры и темы аниме с HTML-страницы Shikimori. REST /api/animes у новых
+     * тайтлов часто отдаёт пустой genres, а темы не отдаёт вовсе. Поэтому
+     * страница парсится толерантно: блоки «Жанры» и «Темы»/«Тематика»/«Тема»,
+     * id из /animes/genre/<id>, тексты ссылок genre-en/genre-ru. Любая ошибка
+     * сети или разметки — пустые списки: карточка просто останется с REST-жанрами.
+     */
+    suspend fun animeTags(shikimoriId: Int): AnimePageTags {
+        if (shikimoriId <= 0) return AnimePageTags()
+        tagsCache.get(shikimoriId)?.let { return it }
+        // Чтение и regex-разбор HTML — на IO: страница большая, main-поток не блокируем.
+        return withContext(Dispatchers.IO) {
+            val html = runCatching {
+                api.animePage(shikimoriId).use { it.string() }
+            }.onFailure { e ->
+                KLog.w("ShikimoriTags", "anime page $shikimoriId failed: ${e.message}")
+            }.getOrNull() ?: return@withContext AnimePageTags()
+            if (html.isBlank()) return@withContext AnimePageTags()
+            val tags = runCatching { parseAnimeTags(html) }
+                .onFailure { e ->
+                    KLog.w("ShikimoriTags", "parse $shikimoriId failed: ${e.message}")
+                }
+                .getOrDefault(AnimePageTags())
+            if (tags.genres.isNotEmpty() || tags.themes.isNotEmpty()) {
+                tagsCache.put(shikimoriId, tags)
+            }
+            tags
+        }
+    }
+
+    /** Совместимость: темам нужен только их список. */
+    suspend fun animeThemes(shikimoriId: Int): List<ShikimoriGenre> =
+        animeTags(shikimoriId).themes
+
+    private suspend fun parseAnimeTags(html: String): AnimePageTags {
+        val catalog = animeGenres()
+        val byId = catalog.associateBy { it.id }
+        // На странице ярлык темы менялся: «Темы», «Тематика», теперь «Тема:».
+        val genres = parseTagAnchors(
+            extractInfoBlock(html, listOf("Жанры")).orEmpty(),
+            kind = "genre",
+            byId = byId
+        )
+        val themes = parseTagAnchors(
+            extractInfoBlock(html, listOf("Темы", "Тематика", "Тема")).orEmpty(),
+            kind = "theme",
+            byId = byId
+        )
+        val cleanThemes = filterAdultTags(themes)
+        val themeIds = cleanThemes.mapTo(HashSet()) { it.id }
+        val themeNames = cleanThemes.mapTo(HashSet()) { (it.russian ?: it.name).trim().lowercase() }
+        // Жанры и темы на сайте — разные строки: не даём теме снова попасть в чипы жанров.
+        val cleanGenres = filterAdultTags(genres).filterNot { genre ->
+            (genre.id > 0 && genre.id in themeIds) ||
+                (genre.russian ?: genre.name).trim().lowercase() in themeNames
+        }
+        return AnimePageTags(
+            genres = cleanGenres.distinctBy { (it.russian ?: it.name).trim().lowercase() },
+            themes = cleanThemes.distinctBy { (it.russian ?: it.name).trim().lowercase() }
+        )
+    }
+
+    private fun filterAdultTags(tags: List<ShikimoriGenre>): List<ShikimoriGenre> =
+        tags.filterNot {
+            it.name.equals("hentai", ignoreCase = true) ||
+                it.russian.equals("хентай", ignoreCase = true)
+        }
+
+    private data class ThemeAnchor(
+        val id: Int?,
+        val russian: String?,
+        val english: String?
+    )
+
+    /**
+     * Кусок HTML строки с подписью из [labels]: от key-ячейки до следующего
+     * line-container. Старая разметка без key-класса поддерживается запасным
+     * поиском по подписи.
+     */
+    private fun extractInfoBlock(html: String, labels: List<String>): String? {
+        if (labels.isEmpty()) return null
+        val alternation = labels.sortedByDescending { it.length }
+            .joinToString("|") { Regex.escape(it) }
+        val keyRegex = Regex(
+            """<div[^>]*class=["'][^"']*\bkey\b[^"']*["'][^>]*>\s*(?:$alternation)\s*:?\s*</div>""",
+            RegexOption.IGNORE_CASE
+        )
+        val match = keyRegex.find(html)
+        if (match != null) {
+            val tail = html.substring(match.range.first)
+            val afterKey = (match.range.last - match.range.first) + 1
+            val nextRow = Regex(
+                """<div[^>]*class=["'][^"']*\bline-container\b[^"']*["']""",
+                RegexOption.IGNORE_CASE
+            ).find(tail, afterKey)
+            val end = (nextRow?.range?.first ?: 4000).coerceIn(1, 4000)
+            return tail.take(end)
+        }
+
+        // Fallback: подпись без key-класса, до следующего заголовка или 4000 символов.
+        val index = labels.map { html.indexOf(it, ignoreCase = true) }
+            .filter { it >= 0 }
+            .minOrNull() ?: return null
+        val start = (index - 200).coerceAtLeast(0)
+        val tail = html.substring(start)
+        val offset = index - start
+        val nextLabels = listOf("Жанры", "Темы", "Тематика", "Тема", "Студии", "Описание", "Связанные")
+        val end = nextLabels.map { tail.indexOf(it, ignoreCase = true) }
+            .filter { it > offset }
+            .minOrNull()
+            ?.coerceAtMost(4000)
+            ?: 4000
+        return tail.take(end.coerceAtLeast(1))
+    }
+
+    private val genreRuSpanRegex = Regex(
+        """<span[^>]*class=["'][^"']*\bgenre-ru\b[^"']*["'][^>]*>(.*?)</span>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val genreEnSpanRegex = Regex(
+        """<span[^>]*class=["'][^"']*\bgenre-en\b[^"']*["'][^>]*>(.*?)</span>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+
+    private fun parseTagAnchors(
+        fragment: String,
+        kind: String,
+        byId: Map<Int, ShikimoriGenre>
+    ): List<ShikimoriGenre> {
+        if (fragment.isBlank()) return emptyList()
+        val found = linkedMapOf<String, ShikimoriGenre>()
+        parseThemeAnchors(fragment).forEach { anchor ->
+            val entry = anchor.id?.let { byId[it] }
+            val russian = anchor.russian?.takeIf { it.isNotBlank() }
+                ?: entry?.russian?.takeIf { it.isNotBlank() }
+            val english = anchor.english?.takeIf { it.isNotBlank() }
+                ?: entry?.name?.takeIf { it.isNotBlank() }
+            val display = russian ?: english ?: return@forEach
+            val key = display.trim().lowercase()
+            if (key.isEmpty()) return@forEach
+            val id = anchor.id ?: entry?.id ?: 0
+            if (id > 0 && found.values.any { it.id == id }) return@forEach
+            found.putIfAbsent(
+                key,
+                ShikimoriGenre(
+                    id = id,
+                    name = english ?: display,
+                    russian = display,
+                    kind = kind,
+                    entryType = "Anime"
+                )
+            )
+        }
+        return found.values.toList()
+    }
+
+    private fun parseThemeAnchors(fragment: String): List<ThemeAnchor> {
+        val regex = Regex(
+            """<a\b[^>]*href=["'][^"']*(?:/animes/(?:genre|theme|genre_v2)/|genre=|\?genre_v2(?:%5B%5D|\[\])?=)(\d+)[^"']*["'][^>]*>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+        return regex.findAll(fragment).mapNotNull { match ->
+            val id = match.groupValues.getOrNull(1)?.toIntOrNull()
+            val inner = match.groupValues.getOrNull(2).orEmpty()
+            val russian = genreRuSpanRegex.find(inner)
+                ?.groupValues?.getOrNull(1)
+                ?.let(::cleanThemeText)
+                ?.takeIf { it.length in 2..80 }
+            val english = genreEnSpanRegex.find(inner)
+                ?.groupValues?.getOrNull(1)
+                ?.let(::cleanThemeText)
+                ?.takeIf { it.length in 2..80 }
+            val fallback = cleanThemeText(inner).takeIf { it.length in 2..80 }
+            if (russian == null && english == null && fallback == null) return@mapNotNull null
+            val onlyCyrillic = fallback?.any { it in '\u0400'..'\u04FF' } == true
+            ThemeAnchor(
+                id = id,
+                russian = russian ?: fallback?.takeIf { onlyCyrillic },
+                english = english ?: fallback?.takeIf { !onlyCyrillic }
+            )
+        }.distinctBy {
+            (it.russian ?: it.english ?: "").trim().lowercase()
+        }.toList()
+    }
+
+    private fun cleanThemeText(raw: String): String =
+        decodeHtmlEntities(raw.replace(Regex("<[^>]+>"), " "))
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun decodeHtmlEntities(value: String): String = value
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace(Regex("""&#(\d+);""")) { m ->
+            m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: m.value
+        }
+        .replace(Regex("""&#x([0-9a-fA-F]+);""")) { m ->
+            m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: m.value
+        }
 
     suspend fun topics(): List<hd.kinoshka.app.data.model.ShikimoriTopic> {
         return runCatching { api.topics() }.getOrDefault(emptyList())
     }
 
-    /** Комментарии новостного поста. Ошибка сети — пустой список, карточка скроет раздел. */
-    suspend fun topicComments(topicId: Int): List<hd.kinoshka.app.data.model.ShikimoriComment> {
-        return runCatching { api.topicComments(commentableId = topicId) }.getOrDefault(emptyList())
+    /**
+     * Комментарии новостного поста: последняя страница сверху плюс родители
+     * ответов, чтобы дерево ответов собиралось сразу. Ошибка сети — пустой
+     * список, карточка скроет раздел.
+     */
+    suspend fun topicComments(topicId: Int): List<ShikimoriComment> {
+        return runCatching { topicCommentsWithParents(topicId) }.getOrDefault(emptyList())
+    }
+
+    /** Комментарии топика с точечной догрузкой родителей ответов с других страниц. */
+    suspend fun topicCommentsWithParents(
+        topicId: Int,
+        page: Int = 1,
+        limit: Int = 30
+    ): List<ShikimoriComment> {
+        val first = topicCommentsPage(topicId, page = page, limit = limit).getOrDefault(emptyList())
+        if (first.isEmpty()) return emptyList()
+        val result = first.toMutableList()
+        repeat(2) {
+            val knownIds = result.mapTo(HashSet()) { it.id }
+            val missing = result.asSequence()
+                .mapNotNull { it.parentCommentId() }
+                .filter { it !in knownIds }
+                .distinct()
+                .take(8)
+                .toList()
+            if (missing.isEmpty()) return@repeat
+            val fetched = missing.mapNotNull { id -> comment(id)?.takeIf { it.id == id } }
+            if (fetched.isEmpty()) return@repeat
+            result += fetched.filterNot { it.id in knownIds }
+        }
+        return result
+    }
+
+    /**
+     * Комментарии страницы аниме из Shikimori: сначала ищем его топик обсуждения
+     * (Topics::EntryTopics::AnimeTopic), затем читаем комментарии топика.
+     * null — у тайтла нет топика обсуждения (блок на странице скрывается).
+     * Ошибки сети остаются в Result: UI показывает retry, а не пустой список.
+     */
+    suspend fun animeCommentsPage(
+        shikimoriId: Int,
+        page: Int = 1,
+        limit: Int = 30
+    ): Result<ShikimoriCommentsPage?> {
+        if (shikimoriId <= 0) return Result.success(null)
+        return runCatching {
+            val topic = api.animeTopics(linkedId = shikimoriId)
+                .firstOrNull { it.id > 0 }
+                ?: return@runCatching null
+            val comments = api.topicComments(
+                commentableId = topic.id,
+                limit = limit,
+                page = page,
+                desc = 1
+            )
+            ShikimoriCommentsPage(
+                topicId = topic.id,
+                totalCount = topic.commentsCount,
+                comments = comments
+            )
+        }
+    }
+
+    /** Следующие страницы комментариев уже известного топика (новые сверху). */
+    suspend fun topicCommentsPage(
+        topicId: Int,
+        page: Int,
+        limit: Int
+    ): Result<List<ShikimoriComment>> {
+        return runCatching {
+            api.topicComments(commentableId = topicId, limit = limit, page = page, desc = 1)
+        }
+    }
+
+    /** Один комментарий по id: нужен, когда ответ ссылается на родителя с другой страницы. */
+    suspend fun comment(commentId: Int): ShikimoriComment? {
+        return runCatching { api.comment(commentId) }.getOrNull()
     }
 
     suspend fun character(characterId: Int): hd.kinoshka.app.data.model.ShikimoriCharacterDetails? {

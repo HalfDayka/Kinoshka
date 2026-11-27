@@ -157,17 +157,25 @@ object SourceHealthChecker {
             if (qualities.isNotEmpty()) true to "OK: конфиг разбирается (${qualities.size} качеств)"
             else false to "Конфиг не разобрался"
         }
-        PlaybackSources.ALLOHA, PlaybackSources.VEOVEO -> {
-            // Нативного экстрактора для этих iframe нет — они играют только через веб-плеер
-            // (режим DDBB). Зелёный означает «в списке и embed отвечает», а не «есть прямые ссылки».
-            val want = PlaybackSources.idToDdbbSourceName(id)
-            val players = DdbbStreamResolver.fetchPlayersSnapshot(PROBE_KINOPOISK_ID)
-            if (players.isEmpty()) return false to "Список плееров пуст"
-            val iframe = players.firstOrNull { it.first.equals(want, ignoreCase = true) }?.second
-            if (iframe.isNullOrEmpty() || !iframe.startsWith("http")) return false to "ddbb отвечает, типа $want нет"
-            if (ddbbEmbedHtml(iframe) != null) true to "В списке ddbb (только веб-плеер)"
-            else false to "Embed не загрузился"
+        PlaybackSources.VIDEOHUB -> {
+            val parse = VideoHubApi.fetch(PROBE_KINOPOISK_ID)
+            if (parse != null) {
+                true to "OK: ${parse.voiceRows.size} озвучек, качеств ${parse.qualities.size}"
+            } else {
+                false to "Каталог VideoHub не ответил"
+            }
         }
+        PlaybackSources.ALLOHA -> {
+            // Alloha is resolved through its own API now (independent of ddbb): green means the
+            // catalog answered for the probe title, not merely that an iframe exists.
+            val parse = AllohaApi.fetch(PROBE_KINOPOISK_ID)
+            if (parse != null) {
+                true to "OK: ${parse.voiceRows.size} озвучек, ${parse.tracks.size} серий"
+            } else {
+                false to "Каталог Alloha не ответил"
+            }
+        }
+        PlaybackSources.VEOVEO -> false to "Источник отключён: нет нативного плеера"
         PlaybackSources.COLLAPS -> {
             // ddbb-embed и стендалон — два независимых пути с одним именем: жив любой — зелёный.
             val players = DdbbStreamResolver.fetchPlayersSnapshot(PROBE_KINOPOISK_ID)
@@ -196,6 +204,10 @@ object SourceHealthChecker {
             if (hits.isNotEmpty()) true to "OK: поиск отвечает (${hits.size})"
             else false to "Поиск ничего не нашёл"
         }
+        PlaybackSources.RUTUBE -> {
+            if (RutubeApi.probe()) true to "OK: поиск и плеер отвечают"
+            else false to "Поиск Rutube не отвечает"
+        }
         PlaybackSources.VOIDBOOST -> {
             val parse = WebmasterStreamSources.resolveVoidboost(PROBE_KINOPOISK_ID)
             if (parse != null) true to "OK: ${parse.voiceRows.size} озвучек, ${parse.tracks.size} серий"
@@ -206,6 +218,8 @@ object SourceHealthChecker {
         PlaybackSources.HENTAI_HENTAIZ -> probeHentaiz()
         PlaybackSources.HENTAI_HANIME1 -> probeHttpHost("https://hanime1.me/")
         PlaybackSources.HENTAI_OPPAI -> probeHttpHost("https://oppai.stream/")
+        PlaybackSources.HENTAI_HENTFLIX -> probeHttpHost("https://v2.hentflix.org/")
+        PlaybackSources.HENTAI_BESTHENTAI -> probeHttpHost("https://besthentaitube.com/")
         else -> probeCustom(id)
     }
 

@@ -20,15 +20,36 @@ fun buildImageUrlFallbacks(rawUrl: String?): List<String> {
     val animeId = match?.groupValues?.get(1)?.toIntOrNull()
 
     if (str.contains("smarthard.net") && animeId != null && animeId > 0) {
-        urls.add("https://shikimori.io/system/animes/original/$animeId.jpg")
-        urls.add("https://shikimori.one/system/animes/original/$animeId.jpg")
+        val shikimoriMirrors = listOf(
+            "https://shikimori.io/system/animes/original/$animeId.jpg",
+            "https://shikimori.io/system/animes/original/$animeId.png",
+            "https://shikimori.one/system/animes/original/$animeId.jpg",
+            "https://shikimori.one/system/animes/original/$animeId.png",
+        )
+        if (AnimePosterHealth.smarthardBlocked) {
+            // The HD mirror already failed this session: skip it entirely so grids
+            // paint from the fast Shikimori original instead of timing out per tile.
+            urls.clear()
+            urls.addAll(shikimoriMirrors)
+            urls.add(str)
+        } else {
+            urls.addAll(shikimoriMirrors)
+        }
     } else if (str.contains("shikimori")) {
+        val otherExt = when {
+            str.contains(".png", ignoreCase = true) -> str.replace(Regex("""(?i)\.png($|\?)"""), ".jpg$1")
+            str.contains(".jpg", ignoreCase = true) -> str.replace(Regex("""(?i)\.jpg($|\?)"""), ".png$1")
+            else -> null
+        }
         if (str.contains("shikimori.io")) {
             urls.add(str.replace("shikimori.io", "shikimori.one"))
+            otherExt?.let { urls.add(it.replace("shikimori.io", "shikimori.one")) }
         } else if (str.contains("shikimori.one")) {
             urls.add(str.replace("shikimori.one", "shikimori.io"))
+            otherExt?.let { urls.add(it.replace("shikimori.one", "shikimori.io")) }
         }
-        if (animeId != null && animeId > 0) {
+        otherExt?.let { urls.add(it) }
+        if (animeId != null && animeId > 0 && !AnimePosterHealth.smarthardBlocked) {
             urls.add("https://smarthard.net/static/animes/$animeId.jpeg")
         }
     }

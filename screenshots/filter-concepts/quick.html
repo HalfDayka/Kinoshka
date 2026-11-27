@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=390, initial-scale=1">
+<link rel="stylesheet" href="concepts.css">
+<title>Быстрый фильтр</title>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4.5 4.5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 5v14M12 5v14M20 5v14"/><circle cx="4" cy="9" r="2"/><circle cx="12" cy="15" r="2"/><circle cx="20" cy="11" r="2"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 5l7 7-7 7"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z"/></symbol>
+  <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8.5 14.5c.8 1.2 2 2 3.5 2s2.7-.8 3.5-2"/><path d="M9 9h.01M15 9h.01"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-ball" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4c2.2 2.2 3 5 3 8s-.8 5.8-3 8M12 4c-2.2 2.2-3 5-3 8s.8 5.8 3 8M4.5 9.5c2.2.7 4.7 1 7.5 1s5.3-.3 7.5-1"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V21H3z"/></symbol>
+  <symbol id="i-library" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 4v16M4 9h4M4 15h4"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 21c.8-3.5 3.3-5.5 7-5.5s6.2 2 7 5.5"/></symbol>
+</svg>
+
+<div class="screen quick">
+  <div class="bg-grid">
+    <div class="poster"></div><div class="poster"></div><div class="poster"></div>
+    <div class="poster"></div><div class="poster"></div><div class="poster"></div>
+  </div>
+  <div class="bg-scrim"></div>
+  <div class="statusbar">
+    <span>21:40</span>
+    <div class="status-right">
+      <span class="bar"></span><span class="bar"></span><span class="bar"></span><span class="bar"></span>
+      <span style="font-size:12px;margin-left:5px">56</span>
+    </div>
+  </div>
+  <div class="search-behind">
+    <div class="search-pill">
+      <svg class="ic sm"><use href="#i-search"></use></svg>
+      <span>Что посмотреть?</span>
+    </div>
+    <div class="icon-circle">
+      <svg class="ic"><use href="#i-sliders"></use></svg>
+    </div>
+  </div>
+
+  <div class="sheet">
+    <div class="handle"></div>
+    <div class="sheet-head">
+      <div class="sheet-title">Фильтры</div>
+      <div class="context-pill"><svg class="ic xs"><use href="#i-film"></use></svg> Фильмы</div>
+      <button class="reset">Сбросить</button>
+    </div>
+    <div class="active-row">
+      <span class="active-chip">2020–2026 <svg class="ic xs"><use href="#i-close"></use></svg></span>
+      <span class="active-chip">8+ ★ <svg class="ic xs"><use href="#i-close"></use></svg></span>
+      <span class="active-chip">Драма <svg class="ic xs"><use href="#i-close"></use></svg></span>
+    </div>
+    <div class="preset-row">
+      <div class="preset active"><svg class="ic"><use href="#i-spark"></use></svg> Высокий рейтинг</div>
+      <div class="preset"><svg class="ic"><use href="#i-clock"></use></svg> Новинки</div>
+      <div class="preset"><svg class="ic"><use href="#i-film"></use></svg> Классика</div>
+    </div>
+    <div class="seg">
+      <div class="seg-item active">Рейтинг</div>
+      <div class="seg-item">Популярность</div>
+      <div class="seg-item">Новизна</div>
+      <div class="seg-item">Случайно</div>
+    </div>
+    <div class="section">
+      <div class="section-head"><h3>Жанры</h3><span class="link">Все 18 →</span></div>
+      <div class="genre-grid">
+        <div class="genre selected">
+          <div class="genre-ic"><svg class="ic"><use href="#i-eye"></use></svg></div>
+          <span>Драма</span>
+          <svg class="ic check"><use href="#i-check"></use></svg>
+        </div>
+        <div class="genre">
+          <div class="genre-ic"><svg class="ic"><use href="#i-smile"></use></svg></div>
+          <span>Комедия</span>
+        </div>
+        <div class="genre">
+          <div class="genre-ic"><svg class="ic"><use href="#i-bolt"></use></svg></div>
+          <span>Триллер</span>
+        </div>
+        <div class="genre selected">
+          <div class="genre-ic"><svg class="ic"><use href="#i-spark"></use></svg></div>
+          <span>Фантастика</span>
+          <svg class="ic check"><use href="#i-check"></use></svg>
+        </div>
+      </div>
+    </div>
+    <div class="section rating">
+      <div class="section-head"><h3>Рейтинг</h3><span class="value">8+ ★</span></div>
+      <div class="stars">★★★★★</div>
+      <div class="rating-chips">
+        <div class="rating-chip">7+</div>
+        <div class="rating-chip active">8+</div>
+        <div class="rating-chip">9+</div>
+      </div>
+    </div>
+    <div class="more-row">
+      <div class="more-ic"><svg class="ic"><use href="#i-sliders"></use></svg></div>
+      <div>
+        <div class="more-title">Все фильтры</div>
+        <div class="more-sub">Страна, год, студия и ещё</div>
+      </div>
+      <svg class="ic more-arrow"><use href="#i-arrow"></use></svg>
+    </div>
+    <div class="apply-bar">
+      <div><div class="count">128</div><div class="count-label">фильмов</div></div>
+      <button class="primary-btn">Показать 128</button>
+    </div>
+  </div>
+</div>
+</body>
+</html>

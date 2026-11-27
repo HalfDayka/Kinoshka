@@ -1,6 +1,6 @@
 package app.marlboroadvance.mpvex.ui.player
 
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import `is`.xyz.mpv.MPVNode
 
 class PlayerObserver(

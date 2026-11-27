@@ -20,16 +20,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
-import androidx.mediarouter.media.MediaRouteSelector
+import androidx.mediarouter.media.MediaRouter
 import androidx.mediarouter.app.MediaRouteChooserDialogFragment
 import app.marlboroadvance.mpvex.ui.theme.controlColor
-import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.framework.CastContext
+import hd.kinoshka.app.data.cast.CastDiscovery
 import hd.kinoshka.app.data.cast.CastPlayback
+import hd.kinoshka.app.util.isTvDevice
 import kotlinx.coroutines.delay
 
 /**
- * Кнопка трансляции на ТВ: открывает системный диалог выбора Cast-устройства.
+ * Кнопка трансляции на ТВ: открывает каст-пикер в стиле приложения.
  * После выбора плеер закрывается и открывается страница пульта (CastRemoteActivity).
  */
 @Composable
@@ -38,17 +39,12 @@ fun CastButton(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val selector = remember {
-        MediaRouteSelector.Builder()
-            .addControlCategory(
-                CastMediaControlIntent.categoryForCast(
-                    CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID
-                )
-            )
-            .build()
-    }
+    // На Android TV приёмник — сама панель, Cast-кнопка бессмысленна.
+    if (isTvDevice(context)) return
+    val selector = CastDiscovery.selector
     // Подсветка активности: фон как у включённого Anime4K.
     var active by remember { mutableStateOf(false) }
+    var showPicker by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         // Дешёвый опрос без колбэков: кнопка живёт только пока открыт плеер.
         while (true) {
@@ -56,14 +52,40 @@ fun CastButton(
             delay(1000)
         }
     }
+
+    fun openSystemChooser() {
+        showPicker = false
+        runCatching { CastContext.getSharedInstance(context.applicationContext) }
+        (context as? FragmentActivity)?.let { activity ->
+            runCatching {
+                MediaRouteChooserDialogFragment().apply {
+                    routeSelector = selector
+                }.show(activity.supportFragmentManager, "cast_chooser")
+            }
+        }
+    }
+
+    if (showPicker) {
+        hd.kinoshka.app.ui.components.CastTargetPickerDialog(
+            onDismiss = { showPicker = false },
+            // В плеере уже играет локальный поток: отправить его на ПК нечем,
+            // поэтому показываем только Google Cast-маршруты.
+            onPcSelected = null,
+            onCastRouteSelected = { route ->
+                showPicker = false
+                runCatching {
+                    MediaRouter.getInstance(context.applicationContext).selectRoute(route)
+                }.onFailure { openSystemChooser() }
+            },
+            onSystemChooser = ::openSystemChooser,
+        )
+    }
+
     Surface(
         onClick = {
-            // Прогрев Cast-контекста до открытия диалога, иначе список пуст.
+            // Прогрев Cast-контекста до открытия пикера, иначе список пуст.
             runCatching { CastContext.getSharedInstance(context.applicationContext) }
-            val activity = context as? FragmentActivity ?: return@Surface
-            MediaRouteChooserDialogFragment().apply {
-                routeSelector = selector
-            }.show(activity.supportFragmentManager, "cast_chooser")
+            showPicker = true
         },
         shape = CircleShape,
         color = if (hideBackground) Color.Transparent

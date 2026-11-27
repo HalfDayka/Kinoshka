@@ -60,6 +60,16 @@ interface ShikimoriApi {
         @Path("id") id: Int
     ): ShikimoriAnimeDetails
 
+    /**
+     * HTML-страница аниме (не API): жанры и темы лежат в разметке ссылками
+     * /animes/genre/<id> и /animes/theme/<id>. Base URL — https://shikimori.io/,
+     * зеркала подставляет shikimoriFallbackInterceptor.
+     */
+    @GET("animes/{id}")
+    suspend fun animePage(
+        @Path("id") id: Int
+    ): okhttp3.ResponseBody
+
     @GET("api/animes/{id}/screenshots")
     suspend fun screenshots(
         @Path("id") id: Int
@@ -74,6 +84,12 @@ interface ShikimoriApi {
     suspend fun related(
         @Path("id") id: Int
     ): List<hd.kinoshka.app.data.model.ShikimoriRelatedItem>
+
+    /** Recommendation feed ("Похожее"): Shikimori's own similarity ranking, not franchise links. */
+    @GET("api/animes/{id}/similar")
+    suspend fun similar(
+        @Path("id") id: Int
+    ): List<ShikimoriAnimeItem>
 
     @GET("api/animes/{id}/franchise")
     suspend fun franchise(
@@ -141,12 +157,32 @@ interface ShikimoriApi {
         @Query("limit") limit: Int = 30
     ): List<ShikimoriTopic>
 
+    /**
+     * Топик обсуждения аниме (Topics::EntryTopics::AnimeTopic) — контейнер
+     * комментариев страницы тайтла. Отдельный endpoint /api/animes/{id}/topics
+     * отдаёт только привязанные новости, а не обсуждение.
+     */
+    @GET("api/topics")
+    suspend fun animeTopics(
+        @Query("linked_id") linkedId: Int,
+        @Query("linked_type") linkedType: String = "Anime",
+        @Query("type") type: String = "Topics::EntryTopics::AnimeTopic",
+        @Query("limit") limit: Int = 5
+    ): List<ShikimoriTopic>
+
+    @GET("api/comments/{id}")
+    suspend fun comment(
+        @Path("id") id: Int
+    ): ShikimoriComment
+
     @GET("api/comments")
     suspend fun topicComments(
         @Query("commentable_id") commentableId: Int,
         @Query("commentable_type") commentableType: String = "Topic",
         @Query("limit") limit: Int = 30,
-        @Query("page") page: Int = 1
+        @Query("page") page: Int = 1,
+        /** 1 — новые сверху; null — порядок Shikimori по умолчанию (старые сверху). */
+        @Query("desc") desc: Int? = null
     ): List<ShikimoriComment>
 
     @FormUrlEncoded

@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.net.http.SslError
 import android.webkit.WebChromeClient
@@ -576,6 +577,17 @@ fun InAppWebScreen(
                 webView.keepScreenOn = true
                 webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 webView.settings.javaScriptEnabled = true
+                // Даёт MainActivity реальный aspect видео для PiP. Мост умеет
+                // только сообщить размеры, никаких действий над страницей.
+                webView.addJavascriptInterface(
+                    object {
+                        @JavascriptInterface
+                        fun report(width: Int, height: Int) {
+                            PlayerPipState.setVideoAspectRatio(width, height)
+                        }
+                    },
+                    "KinoPip"
+                )
                 webView.settings.domStorageEnabled = true
                 @Suppress("DEPRECATION") // databaseEnabled deprecated, но включён для совместимости старых страниц
                 webView.settings.databaseEnabled = true
@@ -704,6 +716,7 @@ fun InAppWebScreen(
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                         super.onPageStarted(view, url, favicon)
+                        PlayerPipState.clearVideoAspectRatio()
                         isPageLoading = true
                         if (webViewError != null) webViewError = null
                     }
@@ -741,6 +754,9 @@ fun InAppWebScreen(
                         if (host.contains("ddbb.lol")) {
                             view?.evaluateJavascript(IFRAME_PIP_PATCH_JS, null)
                         }
+                        // Сообщаем PiP реальные размеры видео (если оно есть в
+                        // top-level документе; для cross-origin iframe остаётся 16:9).
+                        view?.evaluateJavascript(PIP_VIDEO_SIZE_JS, null)
                     }
                 }
 
@@ -1181,6 +1197,33 @@ private const val PEQ_MIRROR_CSS_JS = """
       body { background: #111 !important; }
     `;
     document.head.appendChild(style);
+  } catch (e) {}
+})();
+"""
+
+private const val PIP_VIDEO_SIZE_JS = """
+(function () {
+  try {
+    if (window.__kinoPipSizeInstalled) return;
+    window.__kinoPipSizeInstalled = true;
+    var report = function () {
+      try {
+        var videos = document.querySelectorAll('video');
+        for (var i = 0; i < videos.length; i++) {
+          var v = videos[i];
+          if (v.videoWidth > 0 && v.videoHeight > 0) {
+            if (window.KinoPip && window.KinoPip.report) {
+              window.KinoPip.report(v.videoWidth, v.videoHeight);
+            }
+            return;
+          }
+        }
+      } catch (e) {}
+    };
+    document.addEventListener('loadedmetadata', report, true);
+    document.addEventListener('resize', report, true);
+    setInterval(report, 1500);
+    report();
   } catch (e) {}
 })();
 """

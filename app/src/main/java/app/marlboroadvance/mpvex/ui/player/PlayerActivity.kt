@@ -58,7 +58,7 @@ import app.marlboroadvance.mpvex.utils.media.SubtitleOps
 import app.marlboroadvance.mpvex.utils.storage.FileTypeUtils
 import app.marlboroadvance.mpvex.utils.storage.FileFilterUtils
 import com.github.k1rakishou.fsaf.FileManager
-import `is`.xyz.mpv.MPVLib
+import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import `is`.xyz.mpv.MPVNode
 import `is`.xyz.mpv.Utils
 import hd.kinoshka.app.BuildConfig
@@ -129,6 +129,9 @@ class PlayerActivity :
    * Observer for MPV events.
    */
   private val playerObserver by lazy { PlayerObserver(this) }
+
+  /** Catalog-specific hooks exposed to the shared player UI. */
+  private var playbackHooks: hd.kinoshka.app.player.KinoPlaybackHooks? = null
 
   // ==================== Dependency Injection ====================
 
@@ -293,6 +296,12 @@ class PlayerActivity :
   private var pendingAudioTrackIndex: Int? = null
   private var currentAnimeSourceType: AnimeSourceType = AnimeSourceType.KODIK
   private var currentAnimeStream: AnimeMediaStream? = null
+
+  /** Headers of the stream about to be loaded; used by the Rust HLS proxy. */
+  private var pendingHttpHeaders: Map<String, String> = emptyMap()
+
+  /** Headers of the active stream; kept after load so auto-retry can re-create the proxy route. */
+  private var lastStreamHeaders: Map<String, String> = emptyMap()
   private var movieSeriesContext: MovieSeriesPlaybackContext? = null
 
   // PENDING_MOVIE launches stay "pending" in the intent forever; once the background resolve
@@ -561,6 +570,12 @@ class PlayerActivity :
 
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onCreate(savedInstanceState: Bundle?) {
+    // Must run before the lazy view binding inflates player_layout.xml:
+    // MPVView picks the AAR or Rust child in its constructor.
+    hd.kinoshka.app.player.KinoMpvLib.selectBackend(
+      this,
+      intent.getStringExtra("kino_player_core"),
+    )
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     setContentView(binding.root)
@@ -569,6 +584,22 @@ class PlayerActivity :
     volumeControlStream = AudioManager.STREAM_MUSIC
 
     setupMPV()
+    // mpv drops the file from the core at EOF; a seek then silently no-ops. Reload the
+    // current stream at the requested position instead of leaving the player stuck at the end.
+    viewModel.onSeekAfterEnd = { position ->
+      val url = currentPlayingUrl ?: getPlayableUri(intent)
+      Log.i(TAG, "Seek after EOF -> reload at ${position}s ($url)")
+      AppDiagnostics.event("seek after EOF: reload at ${position}s")
+      viewModel.hideNextEpisodeOverlay()
+      cancelNextEpisodeCountdown()
+      viewModel.notePlaybackStarted()
+      if (!url.isNullOrBlank()) {
+        pendingSeekPosition = position.toDouble()
+        if (lastStreamHeaders.isNotEmpty()) pendingHttpHeaders = lastStreamHeaders
+        beginStreamLoadIndicator()
+        mpvLoadFile(url, "replace")
+      }
+    }
     MediaPlaybackService.createNotificationChannel(this)
     setupAudio()
     setupBackPressHandler()
@@ -664,11 +695,13 @@ class PlayerActivity :
         NativePlaybackMode.MOVIE_SERIES,
         -> {
           resetStreamLoadRetries()
-          beginTrackedStreamLoad(retry = { player.playFile(playableUri) })
+          beginTrackedStreamLoad(retry = { mpvLoadFile(playableUri, "replace") })
         }
         else -> Unit
       }
-      player.playFile(playableUri)
+      // Route the launch load through the same header/proxy-aware entry point
+      // as episode and quality reloads.
+      mpvLoadFile(playableUri, "replace")
     }
 
     // Set orientation immediately on launch (defaults to landscape for Video mode)
@@ -748,6 +781,9 @@ class PlayerActivity :
 
   @RequiresApi(Build.VERSION_CODES.P)
   private fun setupPlayerControls() {
+    val hooks = hd.kinoshka.app.player.KinoPlaybackHooks(viewModel)
+    playbackHooks = hooks
+    app.mpvox.player.api.PlaybackHooksProvider.current = hooks
     binding.controls.setContent {
       MpvexTheme {
         PlayerControls(
@@ -770,12 +806,12 @@ class PlayerActivity :
   }
 
   /** PiP entry with the onPause race guarded; a failed entry clears the flag shortly after. */
-  private fun enterPipModeSafely() {
-    pipTransitionInProgress = true
-    pipHelper.enterPipMode()
+  private fun enterPipModeSafely(): Boolean {
+    pipTransitionInProgress = pipHelper.enterPipMode()
     Handler(Looper.getMainLooper()).postDelayed({
       if (!isInPictureInPictureMode) pipTransitionInProgress = false
     }, 1500)
+    return pipTransitionInProgress
   }
 
   private fun setupAudio() {
@@ -840,6 +876,11 @@ class PlayerActivity :
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onDestroy() {
     Log.d(TAG, "PlayerActivity onDestroy")
+
+    if (playbackHooks != null && app.mpvox.player.api.PlaybackHooksProvider.current === playbackHooks) {
+      app.mpvox.player.api.PlaybackHooksProvider.current = app.mpvox.player.api.PlaybackHooks.None
+    }
+    playbackHooks = null
 
     runCatching {
       // OPTIMIZATION: Prevent any further UI updates or callbacks
@@ -950,8 +991,7 @@ class PlayerActivity :
   override fun onPause() {
     isResumedFlag = false
     runCatching {
-      val isInPip = isInPictureInPictureMode || pipTransitionInProgress ||
-        (playerPreferences.autoPiPOnNavigation.get() && !isUserFinishing)
+      val isInPip = isInPictureInPictureMode || pipTransitionInProgress
       val shouldPause = (!audioPreferences.automaticBackgroundPlayback.get() && !isManualBackgroundPlayback) || 
                         (isUserFinishing && !isManualBackgroundPlayback)
 
@@ -1226,6 +1266,7 @@ class PlayerActivity :
     // Полная загрузка файла сбрасывает незавершённое бесшовное переключение качества; сам
     // video-add идёт мимо этой функции прямым MPVLib.command.
     pendingSeamlessQualityUrl = null
+    viewModel.notePlaybackStarted()
     if (mpvCoreDead) reinitMpvCore()
     // Заблокированные источники (вебмастер-трио, хентай, googlevideo) идут через пользовательский
     // прокси; "" сбрасывает прокси предыдущего потока — turbo/kodik всегда напрямую.
@@ -1233,8 +1274,70 @@ class PlayerActivity :
     val loadUrl = args.firstOrNull { it.startsWith("http") }
       ?: args.firstOrNull()?.let(::firstHttpUrlIn)
     MPVLib.setPropertyString("http-proxy", hd.kinoshka.app.data.source.StreamProxyConfig.mpvProxyFor(loadUrl ?: ""))
+
+    // HLS with upstream headers goes through the Rust loopback proxy. It
+    // rewrites playlists/segments and injects Referer/UA; mpv then talks to
+    // 127.0.0.1 and must not receive the original CDN headers.
+    // EDL wraps URLs inside a scheme string; only proxy a direct URI arg for
+    // now, otherwise the replacement would clear headers without changing URL.
+    val proxyTarget = loadUrl?.takeIf { url -> args.any { it == url } }
+      ?.let(::prepareStreamProxyTarget)
+    // Headers belong to this load attempt; a retry re-applies them before
+    // issuing the next loadfile.
+    pendingHttpHeaders = emptyMap()
+    val effectiveArgs =
+      if (proxyTarget != null) {
+        Log.i(TAG, "stream proxy target: $proxyTarget")
+        AppDiagnostics.event("stream proxy: ${loadUrl?.take(120)}")
+        // The loopback proxy is local: route it directly even when the CDN
+        // host itself needs the configured SOCKS/HTTP site proxy.
+        MPVLib.setPropertyString("http-proxy", "")
+        MPVLib.setPropertyString("http-header-fields", "")
+        MPVLib.setPropertyString("user-agent", "")
+        args.map { arg ->
+          if (arg == loadUrl) proxyTarget else arg
+        }.toTypedArray()
+      } else {
+        args
+      }
     AppDiagnostics.event("loadfile: ${args.firstOrNull()?.take(160) ?: "?"}")
-    MPVLib.command("loadfile", *args)
+    // `player.playFile` is the core-aware entry point: it defers the load
+    // until RustMpvView/Surface is initialized. Calling MPVLib.command
+    // directly here failed with rc=-3 on a cold start.
+    if (effectiveArgs.isNotEmpty()) {
+      player.playFile(effectiveArgs[0])
+    }
+  }
+
+  /**
+   * Returns the loopback URL when the active stream needs the Rust proxy,
+   * otherwise null. EDL/loopback/direct files stay untouched.
+   */
+  private fun prepareStreamProxyTarget(loadUrl: String?): String? {
+    if (loadUrl.isNullOrBlank()) return null
+    if (loadUrl.startsWith("http://127.0.0.1", ignoreCase = true) ||
+      loadUrl.startsWith("http://localhost", ignoreCase = true)
+    ) {
+      return null
+    }
+    val headers = pendingHttpHeaders
+    if (headers.isEmpty()) return null
+    // The proxy itself decides whether the URL is HLS; forceHls covers
+    // extensionless Kodik/Alloha playlists.
+    val extensionless = !loadUrl.substringBefore('?').substringBefore('#')
+      .substringAfterLast('/')
+      .contains('.')
+    val target = runCatching {
+      hd.kinoshka.app.data.streamproxy.StreamProxy.prepare(
+        loadUrl,
+        headers,
+        forceHls = extensionless,
+      )
+    }.getOrElse { error ->
+      Log.w(TAG, "stream proxy prepare failed: ${error.message}")
+      hd.kinoshka.app.data.streamproxy.StreamProxy.LoadTarget(loadUrl, headers, false)
+    }
+    return if (target.proxied) target.url else null
   }
 
   /** First HTTP(S) url of an mpv EDL (`edl://%n%https…;!new_stream;…`), if any. */
@@ -1250,6 +1353,8 @@ class PlayerActivity :
   // ==================== Chromecast ====================
 
   private fun setupCast() {
+    // На Android TV Cast не используется: не инициализируем SDK и relay.
+    if (hd.kinoshka.app.util.isTvDevice(this)) return
     hd.kinoshka.app.data.cast.CastPlayback.init(
       this,
       this,
@@ -1701,6 +1806,37 @@ class PlayerActivity :
         val prefQuality = userStateStore.getPreferredQuality()
         val launchGen = nativeLaunchGeneration
 
+        // Feed/prepared catalogs already carry direct episode links. Use them before
+        // hitting the resolver, so MPVEX's episode selector works for hentai and
+        // other sources with pre-resolved URLs.
+        val liveTranslations = viewModel.animeTranslations.value.ifEmpty { translations }
+        val liveEpisodes = episodes.ifEmpty {
+          liveTranslations.flatMap { it.episodes }.distinctBy { it.number }
+        }
+        val directEpisode = liveTranslations
+          .firstOrNull { it.translationId == trId }
+          ?.episodes
+          ?.firstOrNull { it.number == epNum }
+        val directUrl = directEpisode?.link?.takeIf(::isDirectPlayableLink)
+        if (directUrl != null) {
+          val directStream = AnimeMediaStream(
+            url = directUrl,
+            qualities = directEpisode.maxQuality
+              ?.let { linkedMapOf(it to directUrl) }
+              ?: emptyMap(),
+            headers = lastStreamHeaders,
+          )
+          fun applyDirect() {
+            applyAnimeStream(
+              directStream, srcType, prefQuality, animeTitle, epNum, trId,
+              liveEpisodes, liveTranslations,
+            )
+          }
+          beginTrackedStreamLoad(retry = { applyDirect() })
+          applyDirect()
+          return@episodeSelected
+        }
+
         fun resolveAndApply() {
           lifecycleScope.launch(Dispatchers.IO) {
             // Local-first: скачанная серия играет из офлайн-библиотеки без сети и резолва.
@@ -1749,6 +1885,33 @@ class PlayerActivity :
         val userStateStore = UserStateStore(this)
         val prefQuality = userStateStore.getPreferredQuality()
         val launchGen = nativeLaunchGeneration
+
+        val liveTranslations = viewModel.animeTranslations.value.ifEmpty { translations }
+        val liveEpisodes = episodes.ifEmpty {
+          liveTranslations.flatMap { it.episodes }.distinctBy { it.number }
+        }
+        val directEpisode = selectedTranslation
+          ?.episodes
+          ?.firstOrNull { it.number == epNum }
+        val directUrl = directEpisode?.link?.takeIf(::isDirectPlayableLink)
+        if (directUrl != null) {
+          val directStream = AnimeMediaStream(
+            url = directUrl,
+            qualities = directEpisode.maxQuality
+              ?.let { linkedMapOf(it to directUrl) }
+              ?: emptyMap(),
+            headers = lastStreamHeaders,
+          )
+          fun applyDirect() {
+            applyAnimeStream(
+              directStream, srcType, prefQuality, animeTitle, epNum, trId,
+              liveEpisodes, liveTranslations,
+            )
+          }
+          beginTrackedStreamLoad(retry = { applyDirect() })
+          applyDirect()
+          return@translationSelected
+        }
 
         fun resolveAndApply() {
           lifecycleScope.launch(Dispatchers.IO) {
@@ -2079,7 +2242,8 @@ class PlayerActivity :
 
   /** Quality ladder of an already-resolved voiceover url from the session turbo catalog. */
   private fun voiceoverLadderFor(resolvedUrl: String): Map<String, String> =
-    DdbbStreamResolver.cachedLadderFor(resolvedUrl).orEmpty()
+    hd.kinoshka.app.data.source.VideoHubApi.cachedLadderFor(resolvedUrl)
+      ?: DdbbStreamResolver.cachedLadderFor(resolvedUrl).orEmpty()
 
   /**
    * One parallel health-probe round over the prepared voiceover rows (2-byte Range GET per
@@ -2348,6 +2512,12 @@ class PlayerActivity :
    */
   private fun voiceoverHeadersFor(track: FlatTranslation): Map<String, String> {
     val link = track.episodes.firstOrNull()?.link.orEmpty()
+    if (hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(link)) {
+      return hd.kinoshka.app.data.source.VideoHubApi.headers()
+    }
+    if (hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(link)) {
+      DdbbStreamResolver.allohaHeadersFor(link).takeIf { it.isNotEmpty() }?.let { return it }
+    }
     val looksKodik = listOf("kodik", "vsh.my", "kdkonl", "aniqit", "kodi.my", "obrut.show", "/seria/", "/video/")
       .any { link.contains(it, ignoreCase = true) }
     if (looksKodik) return AnimeStreamResolver.kodikPlaybackHeaders()
@@ -2613,12 +2783,21 @@ class PlayerActivity :
    * player page used to fail the loadfile silently (END-FILE error was never handled), leaving
    * the user with a dead spinner that looked like an endless hang.
    */
-  private suspend fun resolveVoiceoverLink(link: String): String? =
-    kotlinx.coroutines.withTimeoutOrNull(VOICEOVER_RESOLVE_TIMEOUT_MS) {
+  private suspend fun resolveVoiceoverLink(link: String): String? {
+    // Alloha player pages cannot be extracted over HTTP at all — they need a booted WebView,
+    // which does not fit the 12 s Kodik budget. Handled before it, with its own bounded
+    // two-attempt policy (second attempt is cache-busting).
+    if (hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(link)) {
+      return resolveAllohaPlaybackStream(link)?.url
+    }
+    return kotlinx.coroutines.withTimeoutOrNull(VOICEOVER_RESOLVE_TIMEOUT_MS) {
       // Direct media files play as-is; Kodik player pages need HLS extraction.
       // UTN streams (ddbb turbo) are extensionless HLS playlists that mpv handles
       // directly via its lavf HLS demuxer — re-resolving them as Kodik corrupts
       // the token (binary � in log) and 404s.
+      if (hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(link)) {
+        return@withTimeoutOrNull hd.kinoshka.app.data.source.VideoHubApi.resolveLazy(link)?.url
+      }
       if (link.contains(".mp4") || link.contains(".m3u8") || link.contains(".webm") || link.contains("/stream/UTN")) return@withTimeoutOrNull link
       val looksKodik = listOf("kodik", "vsh.my", "kdkonl", "aniqit", "kodi.my", "obrut.show", "/seria/", "/video/").any { link.contains(it, ignoreCase = true) }
       if (!looksKodik) return@withTimeoutOrNull link
@@ -2629,6 +2808,30 @@ class PlayerActivity :
         ?: qualities.values.firstOrNull()
       // Extraction produced nothing playable — a raw player-page link is NOT a fallback.
     }
+  }
+
+  /**
+   * Alloha embed → playable stream. The first harvest can come back empty on a cold WebView
+   * (anti-bot handshake), so it gets one force-refreshing retry before the caller falls through
+   * to the next dub/provider. Each boot is bounded: a dead embed must not hold the player's
+   * spinner for the resolver's full internal retry budget.
+   */
+  private suspend fun resolveAllohaPlaybackStream(link: String): AnimeMediaStream? {
+    val first = kotlinx.coroutines.withTimeoutOrNull(ALLOHA_HARVEST_ATTEMPT_TIMEOUT_MS) {
+      hd.kinoshka.app.data.source.DdbbStreamResolver.resolveAllohaIframe(link)
+    }
+    if (first != null) return first
+    Log.w(TAG, "Alloha harvest empty, retrying with a fresh WebView")
+    AppDiagnostics.event("alloha harvest retry (forceRefresh)")
+    return kotlinx.coroutines.withTimeoutOrNull(ALLOHA_HARVEST_RETRY_TIMEOUT_MS) {
+      hd.kinoshka.app.data.source.DdbbStreamResolver.resolveAllohaIframe(
+        link,
+        timeoutMs = ALLOHA_HARVEST_ATTEMPT_TIMEOUT_MS,
+        forceRefresh = true,
+      )
+    }
+  }
+
   private fun setMovieSeriesExtras(extras: Bundle?) {
     extras ?: return
     // Preferred: in-process store (the full context is too large for an intent transaction);
@@ -2762,7 +2965,9 @@ class PlayerActivity :
               applyMovieSeriesStream(
                 stream, updatedContext,
                 UserStateStore(this@PlayerActivity).getPreferredQuality(), trId,
-                preservePosition = true
+                // Следующая серия — новый файл: позицию прошлой серии не переносим.
+                // preservePosition нужен только смене озвучки/качества той же серии.
+                preservePosition = false
               )
               if (trId != requestedTrId) {
                 // The current dub doesn't cover this episode and another one was substituted —
@@ -2860,7 +3065,14 @@ class PlayerActivity :
             if (result is MovieStreamResult.Success) {
               movieSeriesContext = activeContext
               currentAnimeStream = result.stream
-              applyMovieSeriesStream(result.stream, activeContext, UserStateStore(this@PlayerActivity).getPreferredQuality(), trId)
+              applyMovieSeriesStream(
+                result.stream,
+                activeContext,
+                UserStateStore(this@PlayerActivity).getPreferredQuality(),
+                trId,
+                // Смена озвучки той же серии: остаёмся на текущей минуте.
+                preservePosition = true
+              )
             } else {
               finishStreamLoadIndicator()
               Toast.makeText(this@PlayerActivity, "Озвучка недоступна для этой серии", Toast.LENGTH_SHORT).show()
@@ -2940,6 +3152,18 @@ class PlayerActivity :
       } ?: continue
       val url = ref.playerUrl
       if (url.isBlank()) continue
+      if (hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(url)) {
+        val stream = hd.kinoshka.app.data.source.VideoHubApi.resolveLazy(url)
+        if (stream != null) return stream to dub.translationId!!
+        continue
+      }
+      if (hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(url)) {
+        // A null first harvest usually means a cold WebView, not a dead episode: retry once
+        // with a fresh one before this dub is skipped.
+        val harvested = resolveAllohaPlaybackStream(url)
+        if (harvested != null) return harvested to dub.translationId!!
+        continue
+      }
       val catalogue = LinkedHashMap(DdbbStreamResolver.directQualities(context.kinopoiskId, url).orEmpty())
       // Per-url headers: a merged direct catalog carries dubs from several providers whose
       // urls need different headers (turbo requires its embed's Referer, VideoCDN none).
@@ -3117,9 +3341,9 @@ class PlayerActivity :
           dub.episodes.firstOrNull {
             it.seasonNumber == episode.seasonNumber && it.episodeNumber == episode.episodeNumber
           }?.playerUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            DdbbStreamResolver.directQualities(context.kinopoiskId, url)?.let { ladder ->
-              QUALITY_PREFERENCE_DESC.firstOrNull { rung -> ladder.containsKey(rung) }
-            }
+            val ladder = hd.kinoshka.app.data.source.VideoHubApi.cachedLadderFor(url)
+              ?: DdbbStreamResolver.directQualities(context.kinopoiskId, url)
+            ladder?.let { QUALITY_PREFERENCE_DESC.firstOrNull { rung -> it.containsKey(rung) } }
           }
         } else null
         FlatTranslation(
@@ -3196,6 +3420,14 @@ class PlayerActivity :
       else context.audioTrackIndex ?: stream.audioTrackIndex
     updateAutoRungHint(stream.qualities, url)
     mpvLoadFile(url, "replace")
+  }
+
+  /** Prepared episode links that MPV can open directly (not provider embed pages). */
+  private fun isDirectPlayableLink(url: String): Boolean {
+    val lower = url.trim().lowercase()
+    if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+    return lower.contains(".mp4") || lower.contains(".m3u8") ||
+      lower.contains(".webm") || lower.contains(".mkv") || lower.contains("/hls/")
   }
 
   private fun applyAnimeStream(
@@ -3401,6 +3633,16 @@ class PlayerActivity :
 
     Log.i(TAG, "Seamless quality switch to $quality")
     AppDiagnostics.event("seamless quality switch to $quality")
+    // The main track may have been loaded through the Rust loopback proxy, so
+    // mpv no longer carries the CDN headers. The extra video track is added
+    // directly from the original URL and needs them back.
+    if (stream.headers.isNotEmpty()) {
+      applyHttpHeaders(stream.headers)
+      MPVLib.setPropertyString(
+        "http-proxy",
+        hd.kinoshka.app.data.source.StreamProxyConfig.mpvProxyFor(targetUrl),
+      )
+    }
     // Зачистка зависшего трека от предыдущего незавершённого переключения выполняется в фоновой
     // корутине (video-remove тоже ходит в mpv-ядро).
     val cleanupUrl = pendingSeamlessQualityUrl
@@ -3568,6 +3810,8 @@ class PlayerActivity :
   }
 
   private fun applyHttpHeaders(headers: Map<String, String>) {
+    pendingHttpHeaders = headers
+    lastStreamHeaders = headers
     headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.let {
       MPVLib.setPropertyString("user-agent", it.value)
     }
@@ -3641,7 +3885,7 @@ class PlayerActivity :
       if (headers.isEmpty()) return@let
 
       if (headers[0].startsWith("User-Agent", ignoreCase = true)) {
-        MPVLib.setPropertyString("user-agent", headers[1])
+        headerMap["User-Agent"] = headers[1]
       }
 
       if (headers.size > 2) {
@@ -3656,14 +3900,11 @@ class PlayerActivity :
       }
     }
 
-    // Set all headers in MPV
+    // One path for mpv properties and for the Rust HLS proxy: applyHttpHeaders
+    // records the headers for the next loadfile as well as setting them in mpv.
     if (headerMap.isNotEmpty()) {
-      val headersString = headerMap
-        .map { "${it.key}: ${it.value.replace(",", "\\,")}" }
-        .joinToString(",")
-
-      MPVLib.setPropertyString("http-header-fields", headersString)
-      Log.d(TAG, "Set HTTP headers: $headersString")
+      applyHttpHeaders(headerMap)
+      Log.d(TAG, "Set HTTP headers: ${headerMap.keys}")
     }
   }
 
@@ -3971,7 +4212,10 @@ class PlayerActivity :
           isReady = true
         }
       }
-      "eof-reached" -> handleEndOfFile(value)
+      "eof-reached" -> {
+        if (value) viewModel.notePlaybackEnded()
+        handleEndOfFile(value)
+      }
     }
   }
 
@@ -4012,6 +4256,11 @@ class PlayerActivity :
         return
       }
 
+      // Natural EOF is authoritative: mark the outgoing episode/movie watched before any
+      // auto-advance. mpv may already have reset time-pos to 0 here, so relying on the usual
+      // position threshold made binge-watching randomly skip checkmarks.
+      flushOutgoingEpisodeProgress(forceWatched = true)
+
       // Handle playlist playback
       if (playlist.isNotEmpty()) {
         val hasNextItem = if (viewModel.shuffleEnabled.value) {
@@ -4050,7 +4299,6 @@ class PlayerActivity :
         // включают её). Закрытие по префу остаётся для последних серий и одиночных видео.
         val nextEpisode = nextEpisodeNumberOrNull()
         if (nextEpisode != null) {
-          flushOutgoingEpisodeProgress()
           if (UserStateStore(this).isAutoPlayNextEpisodeEnabled()) {
             viewModel.showNextEpisodeOverlay(nextEpisode, NEXT_EPISODE_COUNTDOWN_SECONDS)
             startNextEpisodeCountdown(nextEpisode)
@@ -4197,6 +4445,7 @@ class PlayerActivity :
       MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED -> {
         // A pending episode/dub switch finished buffering — drop the loading overlay now.
         AppDiagnostics.event("FILE_LOADED")
+        viewModel.notePlaybackStarted()
         streamLoadRetryAction = null
         streamLoadRetries = 0
         finishStreamLoadIndicator()
@@ -4249,15 +4498,29 @@ class PlayerActivity :
     intent.getIntExtra("movie_kinopoisk_id", 0)
       .takeIf { it > 0 }
       ?.let { DdbbStreamResolver.evictResolveCache(it) }
+    // Alloha's signed userplay token is single-use/short-lived; replaying the cached
+    // harvest is guaranteed to 403 again. Force a fresh WebView harvest on retry.
+    hd.kinoshka.app.data.source.DdbbStreamResolver.evictAllohaHarvestCache()
+    hd.kinoshka.app.data.source.AllohaApi.evictAll()
 
     val retry = streamLoadRetryAction
-    if (retry != null && streamLoadRetries < MAX_STREAM_LOAD_RETRIES) {
+    // Alloha/userplay rate-limits repeated manifest fetches; after one fresh retry
+    // another harvest only makes the block worse. Let the alternative-source path take over.
+    val allohaStream = lastStreamHeaders.keys.any { it.equals("Accepts-Controls", ignoreCase = true) }
+    if (retry != null && streamLoadRetries < MAX_STREAM_LOAD_RETRIES &&
+      !(allohaStream && streamLoadRetries >= 1)
+    ) {
       streamLoadRetries += 1
       lifecycleScope.launch {
         kotlinx.coroutines.delay(800)
         if (isFinishing || isDestroyed) return@launch
         Log.i(TAG, "Stream load failed in mpv — auto-retry $streamLoadRetries/$MAX_STREAM_LOAD_RETRIES")
         AppDiagnostics.event("stream auto-retry $streamLoadRetries/$MAX_STREAM_LOAD_RETRIES")
+        // The first load consumed pendingHttpHeaders. Restore them for the retry,
+        // otherwise a proxy-protected CDN is reopened directly and always 403s.
+        if (lastStreamHeaders.isNotEmpty()) {
+          pendingHttpHeaders = lastStreamHeaders
+        }
         retry()
       }
     } else {
@@ -4423,8 +4686,12 @@ class PlayerActivity :
         lifecycleScope.launch {
           kotlinx.coroutines.delay(400)
           if (mpvInitialized && !player.isExiting && !isFinishing) {
+            // The position can belong to a longer cut/source; never seek into the
+            // last second or the freshly loaded file immediately hits EOF.
+            val duration = MPVLib.getPropertyDouble("duration") ?: 0.0
+            val safePosition = SeekPolicy.clampTarget(pos.toDouble(), duration)
             noteUserSeek()
-            MPVLib.command("seek", pos.toString(), "absolute+exact")
+            MPVLib.command("seek", safePosition.toString(), "absolute+exact")
           }
         }
       }
@@ -4653,7 +4920,7 @@ class PlayerActivity :
    *
    * @param mediaTitle The title of the media being played
    */
-  private fun saveVideoPlaybackState(mediaTitle: String) {
+  private fun saveVideoPlaybackState(mediaTitle: String, forceWatched: Boolean = false) {
     if (mediaIdentifier.isBlank()) return
 
     // Cancel any previous pending save operation
@@ -4689,7 +4956,8 @@ class PlayerActivity :
         val duration = snapshotDuration
         val timeRemaining = if (duration > lastPosition) duration - lastPosition else 0
 
-        val finalWatchedState = computeWatchedState(snapshotPos, duration, lastPosition, oldState?.hasBeenWatched == true)
+        val finalWatchedState = forceWatched ||
+          computeWatchedState(snapshotPos, duration, lastPosition, oldState?.hasBeenWatched == true)
 
         playbackStateRepository.upsert(
           PlaybackStateEntity(
@@ -4722,23 +4990,14 @@ class PlayerActivity :
    * Watched-state decision shared by every save path: the current position crossed the user's
    * watched threshold, the file ran to the end, or it was already flagged as watched.
    */
-  private fun computeWatchedState(currentPos: Int, duration: Int, lastPosition: Int, previouslyWatched: Boolean): Boolean {
-    val watchedThreshold = browserPreferences.watchedThreshold.get()
-    val durationSeconds = duration.toFloat()
-
-    // Check if we are at the end (effectively watched)
-    // Using a small buffer (1s) to account for float inaccuracies or near-end stops
-    val isFinished = (durationSeconds > 0) && (currentPos >= durationSeconds - 1)
-
-    val progress = if (durationSeconds > 0) currentPos.toFloat() / durationSeconds else 0f
-    val isCurrentlyWatched = progress >= (watchedThreshold / 100f)
-
-    // Also check lastPosition in case we are saving partway through (though lastPosition might be 0 if finished)
-    val oldProgress = if (durationSeconds > 0) lastPosition.toFloat() / durationSeconds else 0f
-    val wasWatchedThisSession = oldProgress >= (watchedThreshold / 100f)
-
-    return isCurrentlyWatched || isFinished || wasWatchedThisSession || previouslyWatched
-  }
+  private fun computeWatchedState(currentPos: Int, duration: Int, lastPosition: Int, previouslyWatched: Boolean): Boolean =
+    computeWatchedStatePure(
+      currentPos = currentPos,
+      duration = duration,
+      lastPosition = lastPosition,
+      previouslyWatched = previouslyWatched,
+      watchedThresholdPercent = browserPreferences.watchedThreshold.get(),
+    )
 
   /**
    * Pushes a "this title made progress" event into the Kinoshka library so the library folder,
@@ -4810,7 +5069,8 @@ class PlayerActivity :
               // Статус — из только что записанного локального профиля (единый источник
               // правды): прямое сравнение «10 из 10 вышедших» ложно завершало онгоинги
               // 10/12 и здесь тоже — и на сайт улетал completed.
-              val newStatus = when (store.getProfile(profileKey)?.status) {
+              val localProfile = store.getProfile(profileKey)
+              val newStatus = when (localProfile?.status) {
                 UserFilmStatus.COMPLETED -> "completed"
                 UserFilmStatus.REWATCHING -> "rewatching"
                 UserFilmStatus.ON_HOLD -> "on_hold"
@@ -4825,7 +5085,8 @@ class PlayerActivity :
                   val updateRequest = hd.kinoshka.app.data.model.UserRateUpdateRequest(
                     userRate = hd.kinoshka.app.data.model.UserRateUpdateData(
                       status = newStatus,
-                      episodes = currentEp
+                      episodes = currentEp,
+                      rewatches = localProfile?.watchedSeasons
                     )
                   )
                   api.updateUserRate(authHeader, existingRate.id, updateRequest)
@@ -4838,7 +5099,8 @@ class PlayerActivity :
                       targetId = shikimoriId,
                       targetType = "Anime",
                       status = newStatus,
-                      episodes = currentEp
+                      episodes = currentEp,
+                      rewatches = localProfile?.watchedSeasons
                     )
                   )
                   api.createUserRate(authHeader, createRequest)
@@ -4978,16 +5240,20 @@ class PlayerActivity :
    * swapped for the next one. Without this, switching episodes straight from a finished one lost
    * the fact it was ever watched: the Room flag and the library both ended up describing only the
    * new file.
+   *
+   * [forceWatched] is set by the EOF path: a natural end-of-file means the episode was watched
+   * through even when mpv has already reset `time-pos` to 0 (the old implementation then saved
+   * `hasBeenWatched=false` and binge-watching stopped marking episodes as watched).
    */
-  private fun flushOutgoingEpisodeProgress() {
+  private fun flushOutgoingEpisodeProgress(forceWatched: Boolean = false) {
     if (mediaIdentifier.isBlank()) return
     val pos = viewModel.pos ?: 0
     val duration = viewModel.duration ?: 0
-    if (duration <= 0 || pos <= 0) return
+    if (!forceWatched && (duration <= 0 || pos <= 0)) return
 
     // saveVideoPlaybackState snapshots mpv state synchronously and keys everything by the still-
     // current mediaIdentifier, so this must run before callers reassign it.
-    saveVideoPlaybackState(fileName)
+    saveVideoPlaybackState(fileName, forceWatched = forceWatched)
   }
 
   /**
@@ -5085,19 +5351,30 @@ class PlayerActivity :
     // Start every title/episode from the beginning. The saved position is offered as a
     // dismissible pill above the timeline instead of seeking automatically — resuming a
     // film on a cold launch used to skip the first minutes before the user could react.
+    // Saved position can belong to a longer cut or another source. Never seek into
+    // the last seconds of the live duration: that looked like "player jumped to the end".
+    val liveDuration = viewModel.duration?.toDouble() ?: 0.0
+    val safeResume =
+      ResumePolicy.safeResumePosition(state.lastPosition, state.timeRemaining, liveDuration)
+    if (safeResume == null && state.lastPosition >= RESUME_PROMPT_MIN_SEC) {
+      Log.i(
+        TAG,
+        "Skip unsafe resume $mediaIdentifier at ${state.lastPosition}s " +
+          "(live duration=${liveDuration}s, stored remaining=${state.timeRemaining}s)"
+      )
+    }
     if (!skipResume &&
       playerPreferences.savePositionOnQuit.get() &&
-      state.lastPosition >= RESUME_PROMPT_MIN_SEC &&
-      state.timeRemaining >= RESUME_PROMPT_MIN_SEC &&
+      safeResume != null &&
       mediaIdentifier.isNotBlank() &&
       resumePromptShownFor.add(mediaIdentifier)
     ) {
       if (UserStateStore(this).isAutoResumePlaybackEnabled()) {
-        Log.i(TAG, "Auto-resume $mediaIdentifier at ${state.lastPosition}s")
-        viewModel.seekTo(state.lastPosition)
+        Log.i(TAG, "Auto-resume $mediaIdentifier at ${safeResume}s")
+        viewModel.seekTo(safeResume)
       } else {
-        Log.i(TAG, "Resume prompt for $mediaIdentifier at ${state.lastPosition}s")
-        viewModel.showResumePrompt(state.lastPosition)
+        Log.i(TAG, "Resume prompt for $mediaIdentifier at ${safeResume}s")
+        viewModel.showResumePrompt(safeResume)
         resumePromptDismissJob?.cancel()
         resumePromptDismissJob = lifecycleScope.launch {
           kotlinx.coroutines.delay(RESUME_PROMPT_VISIBLE_MS)
@@ -5527,7 +5804,7 @@ class PlayerActivity :
     // after onDestroy there is an immediate crash.
     if (isFinishing || isDestroyed) return
 
-    runCatching { pipHelper.onPictureInPictureModeChanged(isInPictureInPictureMode) }
+    runCatching { pipHelper.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig) }
     runCatching { binding.controls.alpha = if (isInPictureInPictureMode) 0f else 1f }
 
     runCatching {
@@ -5613,7 +5890,11 @@ class PlayerActivity :
 
     runCatching { binding.controls.alpha = 0f }
 
-    enterPipModeSafely()
+    // Если PiP не открылся (система отклонила вход), controls оставались
+    // прозрачными навсегда — интерфейс «не появлялся» после нажатий.
+    if (!enterPipModeSafely()) {
+      binding.controls.alpha = 1f
+    }
   }
 
   // ==================== Orientation Management ====================
@@ -6590,6 +6871,16 @@ class PlayerActivity :
      * switches voiceover — the multi-endpoint cascade must not outlast the loading overlay.
      */
     private const val VOICEOVER_RESOLVE_TIMEOUT_MS = 12_000L
+
+    /**
+     * Per-boot budget for an Alloha WebView harvest in the player. Matches the resolver's own
+     * first-boot window: the page needs a real browser boot, so cutting it shorter mostly
+     * wastes the attempt. A null result still falls through to another dub instead of a spinner.
+     */
+    private const val ALLOHA_HARVEST_ATTEMPT_TIMEOUT_MS = 25_000L
+
+    /** Cache-busting second boot after an empty Alloha harvest (same bound). */
+    private const val ALLOHA_HARVEST_RETRY_TIMEOUT_MS = 25_000L
 
     /**
      * General tag for logging from PlayerActivity.

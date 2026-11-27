@@ -11,9 +11,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import hd.kinoshka.app.ui.components.AdaptiveSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import hd.kinoshka.app.ui.tv.tvFocusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,14 +40,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SkipNext
@@ -58,15 +67,17 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -118,6 +129,8 @@ fun SettingsScreen(
     selectedShowFpsCounter: Boolean,
     fastEpisodeLaunch: Boolean = false,
     onFastEpisodeLaunchChanged: ((Boolean) -> Unit)? = null,
+    rustPlayerCore: Boolean = false,
+    onRustPlayerCoreChanged: ((Boolean) -> Unit)? = null,
     autoPlayNextEpisode: Boolean = true,
     onAutoPlayNextEpisodeChanged: ((Boolean) -> Unit)? = null,
     autoResumePlayback: Boolean = false,
@@ -222,13 +235,34 @@ fun SettingsScreen(
         }
         // Плеер всегда mpvEx (выбора больше нет): секция видна, пока есть хоть одна строка.
         if (onOpenPlayerSettings != null || onOpenSources != null ||
-            onFastEpisodeLaunchChanged != null || onAutoPlayNextEpisodeChanged != null
+            onFastEpisodeLaunchChanged != null || onAutoPlayNextEpisodeChanged != null ||
+            onRustPlayerCoreChanged != null
         ) {
             item {
                 KinoSettingsSectionHeader("Плеер")
             }
             item {
                 KinoSettingsCard {
+                    if (onRustPlayerCoreChanged != null) {
+                        KinoSettingsRow(
+                            title = "Rust-ядро плеера",
+                            summary = if (rustPlayerCore) {
+                                "Экспериментально: libmpv напрямую через Rust (применится после перезапуска плеера)"
+                            } else {
+                                "Проверенное ядро mpv-AAR (fallback)"
+                            },
+                            icon = Icons.Outlined.Memory,
+                            trailing = {
+                                Switch(
+                                    checked = rustPlayerCore,
+                                    onCheckedChange = onRustPlayerCoreChanged
+                                )
+                            }
+                        )
+                        if (onOpenPlayerSettings != null || onOpenSources != null) {
+                            KinoSettingsDivider()
+                        }
+                    }
                     if (onOpenPlayerSettings != null) {
                         KinoSettingsRow(
                             title = "Настройки плеера mpvEx",
@@ -471,7 +505,6 @@ private fun rutrackerMirrorLabel(value: String?): String = when (value) {
     null -> "Авто (последнее рабочее зеркало)"
     "https://rutracker.org" -> "rutracker.org"
     "https://rutracker.net" -> "rutracker.net"
-    "https://rutracker.nl" -> "rutracker.nl"
     else -> value
 }
 
@@ -488,7 +521,7 @@ private fun RutrackerMirrorDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Если rutracker.org зависает при загрузке, выберите .net. " +
+                    text = "Если rutracker.org зависает на проверке Cloudflare, выберите .net. " +
                         "Вход и поиск раздач пойдут через выбранное зеркало.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1292,11 +1325,11 @@ fun settingsSearchEntries(
         add(SettingsSearchEntry("Настройки плеера mpvEx", "Скорость, жесты, субтитры, декодер", "mpvex скорость жесты субтитры декодер сброс плеер", "player_settings"))
     }
     add(SettingsSearchEntry("Скрывать российские фильмы", "Фильтр обзора и библиотеки", "скрыть российские русские фильтр", "settings"))
-    add(SettingsSearchEntry("Источники", "Включение и проверка Kodik, Turbo, VideoCDN", "источники kodik turbo videocdn collaps voidboost alloha veoveo hdrezka shikimori aniliberty anilib anistar smarthard хентай фильмы сериалы мультфильмы аниме проверка вкл выкл", "sources"))
+    add(SettingsSearchEntry("Источники", "Включение и проверка Kodik, Turbo, VideoCDN", "источники kodik turbo videocdn collaps voidboost alloha videohub hdrezka shikimori aniliberty anilib anistar smarthard хентай фильмы сериалы мультфильмы аниме проверка вкл выкл", "sources"))
     add(SettingsSearchEntry("Быстрый запуск серий", "Экспериментально: тап по серии сразу играет", "быстрый запуск серии серия экспериментально пикер запуск сразу play", "settings"))
     if (hasProxySettings) {
         add(SettingsSearchEntry("Прокси", "Доступ к Rutracker и Rutor при блокировке", "прокси proxy socks впн vpn блокировка рутрекер рутор rutracker rutor обход недоступен сеть", "proxy"))
-        add(SettingsSearchEntry("Зеркало Rutracker", "org/net/nl — если .org зависает", "зеркало rutracker org net nl домен зеркало rutracker.org rutracker.net", "settings"))
+        add(SettingsSearchEntry("Зеркало Rutracker", "org/net — если .org зависает", "зеркало rutracker org net домен зеркало rutracker.org rutracker.net", "settings"))
     }
     if (showDebugSettings) {
         add(SettingsSearchEntry("Показывать FPS", "Счётчик кадров (только debug)", "fps кадры счётчик отладка debug", "settings"))
@@ -1332,6 +1365,7 @@ fun AboutScreen(
     onOpen4Pda: (() -> Unit)? = null,
     onOpenShikimori: () -> Unit,
     appVersion: String,
+    appVersionCode: Int? = null,
     appPackage: String? = null,
     onReportProblem: (() -> Unit)? = null,
     // Настоящая иконка приложения в круге (Android передаёт лаунчер-иконку);
@@ -1340,6 +1374,14 @@ fun AboutScreen(
 ) {
     val isUpdateAvailable = updateStatusText.contains("Доступна", ignoreCase = true)
     val statusColor = if (isUpdateAvailable) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+
+    val isBeta = appVersion.contains("beta", ignoreCase = true)
+    val statusIcon = if (isUpdateAvailable) Icons.Rounded.SystemUpdate else Icons.Rounded.CheckCircle
+    val channelSummary = when {
+        isUpdateAvailable -> updateAvailableTag?.let { "Доступна $it" } ?: "Обновление готово к загрузке"
+        betaUpdatesEnabled -> "Канал обновлений: Beta"
+        else -> "Канал обновлений: стабильный"
+    }
 
     // Шапка-пилюля закреплена и парит без подложки (с тенью и градиентом),
     // как на остальных страницах настроек.
@@ -1350,194 +1392,197 @@ fun AboutScreen(
     ) { topPad ->
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 14.dp, top = topPad, end = 14.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(top = topPad, bottom = 24.dp)
         ) {
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                Column(
+            item {
+                Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp)
-                        .animateContentSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(28.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 ) {
-                    if (appIcon != null) {
-                        appIcon()
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.SmartDisplay,
-                            contentDescription = "Иконка приложения",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(90.dp)
-                        )
-                    }
-                    Text(
-                        text = "Киношка",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = appVersion,
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    appPackage?.let {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 20.dp)
+                            .animateContentSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (appIcon != null) {
+                            appIcon()
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.SmartDisplay,
+                                contentDescription = "Иконка приложения",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(84.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Киношка",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (isBeta) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                ) {
+                                    Text(
+                                        text = "BETA",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            text = it,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "Фильмы, сериалы и аниме",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                }
-            }
-        }
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp)
-                        .animateContentSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Circle,
-                            contentDescription = null,
-                            tint = statusColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.size(10.dp))
                         Text(
-                            text = updateStatusText,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = statusColor
+                            text = buildString {
+                                append("Версия ")
+                                append(appVersion)
+                                appVersionCode?.let {
+                                    append(" · build ")
+                                    append(it)
+                                }
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                    if (updateAvailableTag != null && onDownloadUpdate != null) {
-                        Button(
-                            onClick = onDownloadUpdate,
-                            modifier = Modifier.fillMaxWidth(0.9f),
-                            enabled = !isUpdateCheckRunning
-                        ) {
-                            Text("Скачать обновление")
-                        }
-                        TextButton(
-                            onClick = onCheckUpdates,
-                            enabled = !isUpdateCheckRunning
-                        ) {
-                            Text(if (isUpdateCheckRunning) "Проверка..." else "Проверить снова")
-                        }
-                    } else {
-                        Button(
-                            onClick = onCheckUpdates,
-                            modifier = Modifier.fillMaxWidth(0.9f),
-                            enabled = !isUpdateCheckRunning
-                        ) {
-                            Text(if (isUpdateCheckRunning) "Проверка..." else "Проверить обновления")
-                        }
-                    }
-                    if (onBetaUpdatesChanged != null) {
-                        Spacer(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp)
-                                .height(1.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Получать бета-версии",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = "Бета-сборки выходят раньше и могут содержать ошибки. Стабильный канал их не видит.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Switch(
-                                checked = betaUpdatesEnabled,
-                                onCheckedChange = onBetaUpdatesChanged,
-                                enabled = !isUpdateCheckRunning
+                        appPackage?.let {
+                            Text(
+                                text = it,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                             )
                         }
                     }
                 }
             }
-        }
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AboutLinkRow(
-                        badge = "GH",
+            item { KinoSettingsSectionHeader("Обновления") }
+            item {
+                KinoSettingsCard {
+                    KinoSettingsRow(
+                        title = updateStatusText,
+                        summary = channelSummary,
+                        iconContent = {
+                            Icon(
+                                imageVector = statusIcon,
+                                contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    )
+                    KinoSettingsDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (updateAvailableTag != null && onDownloadUpdate != null) {
+                            Button(
+                                onClick = onDownloadUpdate,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !isUpdateCheckRunning
+                            ) {
+                                Text("Скачать обновление")
+                            }
+                            TextButton(
+                                onClick = onCheckUpdates,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !isUpdateCheckRunning
+                            ) {
+                                Text(if (isUpdateCheckRunning) "Проверка..." else "Проверить снова")
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onCheckUpdates,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !isUpdateCheckRunning
+                            ) {
+                                Text(if (isUpdateCheckRunning) "Проверка..." else "Проверить обновления")
+                            }
+                        }
+                    }
+                    if (onBetaUpdatesChanged != null) {
+                        KinoSettingsDivider()
+                        KinoSettingsRow(
+                            title = "Получать бета-версии",
+                            summary = "Ранний доступ; сборки могут содержать ошибки",
+                            icon = Icons.Outlined.Science,
+                            trailing = {
+                                Switch(
+                                    checked = betaUpdatesEnabled,
+                                    onCheckedChange = onBetaUpdatesChanged,
+                                    enabled = !isUpdateCheckRunning
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+            item { KinoSettingsSectionHeader("Ссылки") }
+            item {
+                KinoSettingsCard {
+                    KinoSettingsRow(
                         title = "GitHub",
-                        subtitle = "Исходный код приложения",
+                        summary = "Исходный код и релизы",
+                        icon = Icons.Outlined.Code,
                         onClick = onOpenGithub
                     )
-                    AboutLinkRow(
-                        badge = "TG",
+                    KinoSettingsDivider()
+                    KinoSettingsRow(
                         title = "Telegram",
-                        subtitle = "Новые версии, обсуждение и новости",
+                        summary = "Новые версии, обсуждение и новости",
+                        icon = Icons.Outlined.Send,
                         onClick = onOpenTelegram
                     )
                     if (onOpen4Pda != null) {
-                        AboutLinkRow(
-                            badge = "4P",
+                        KinoSettingsDivider()
+                        KinoSettingsRow(
                             title = "4PDA",
-                            subtitle = "Тема приложения, обсуждение и APK",
+                            summary = "Тема приложения, обсуждение и APK",
+                            icon = Icons.Outlined.Forum,
                             onClick = onOpen4Pda
                         )
                     }
-                    AboutLinkRow(
-                        badge = "SH",
+                    KinoSettingsDivider()
+                    KinoSettingsRow(
                         title = "Shikimori",
-                        subtitle = "Энциклопедия аниме и манги",
+                        summary = "Энциклопедия аниме и манги",
+                        icon = Icons.Outlined.AutoStories,
                         onClick = onOpenShikimori
                     )
-                    if (onReportProblem != null) {
-                        AboutLinkRow(
-                            badge = "!",
+                }
+            }
+            if (onReportProblem != null) {
+                item { KinoSettingsSectionHeader("Помощь") }
+                item {
+                    KinoSettingsCard {
+                        KinoSettingsRow(
                             title = "Собрать отчёт о проблеме",
-                            subtitle = "Устройство, события плеера и логи — отправить в любое приложение",
+                            summary = "Устройство, события плеера и логи — отправить в любое приложение",
+                            icon = Icons.Outlined.BugReport,
                             onClick = onReportProblem
                         )
                     }
                 }
             }
-        }
         }
     }
 }
@@ -1552,7 +1597,7 @@ private fun <T> SettingsSelectBottomSheet(
     onSelect: (T) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
+    AdaptiveSheet(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
@@ -1615,7 +1660,7 @@ private fun ThemePickerBottomSheet(
     onSelect: (AppThemeMode) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
+    AdaptiveSheet(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
@@ -2019,52 +2064,6 @@ private fun SettingsSelectRow(    title: String,
     }
 }
 
-@Composable
-private fun AboutLinkRow(
-    badge: String,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            modifier = Modifier.size(42.dp),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
 private fun AppThemeMode.toSettingsLabel(): String {
     return when (this) {
         AppThemeMode.CURRENT -> "Системная"
@@ -2106,7 +2105,9 @@ fun SettingsHeaderCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                modifier = Modifier.size(40.dp).clickable(onClick = onBack),
+                modifier = Modifier
+                    .size(40.dp)
+                    .tvFocusable(onClick = onBack, shape = CircleShape, focusedScale = 1.06f),
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {

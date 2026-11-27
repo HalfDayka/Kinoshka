@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,11 +48,13 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +75,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,14 +89,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import hd.kinoshka.app.data.feed.FeedChip
 import hd.kinoshka.app.data.feed.FeedClipState
+import hd.kinoshka.app.data.feed.FeedInlineStream
 import hd.kinoshka.app.data.feed.FeedItem
 import hd.kinoshka.app.data.feed.GenreOption
+import hd.kinoshka.app.data.model.AnimeEpisode
+import hd.kinoshka.app.data.model.FlatTranslation
 import hd.kinoshka.app.ui.components.BottomNavPill
+import hd.kinoshka.app.ui.components.FeedTheaterState
 import hd.kinoshka.app.ui.components.ScrollIntensityEffect
 import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
 import hd.kinoshka.app.ui.components.NavPillItem
@@ -115,6 +128,7 @@ fun RecommendationFeedScreen(
     onReact: (FeedItem, Boolean) -> Unit,
     onItemShown: (List<FeedItem>, Int) -> Unit,
     onOpenDetails: (Int) -> Unit,
+    onPreparePlayback: (FeedItem) -> Unit = {},
     onPlan: (FeedItem) -> Unit,
     onToggleSound: () -> Unit,
     onSelectHomeSection: (HomeTab) -> Unit,
@@ -154,6 +168,29 @@ fun RecommendationFeedScreen(
     var showTastes by remember { mutableStateOf(false) }
     var showLiked by remember { mutableStateOf(false) }
     var showGenres by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    // Горизонтальный режим поверх ленты: только карточки, у которых уже есть поток.
+    // Состояние живёт вне композиции: смена requestedOrientation может пересоздать
+    // окно, и открытый плеер обязан это пережить.
+    val theaterOpen = FeedTheaterState.open
+    BackHandler(enabled = theaterOpen) { FeedTheaterState.open = false }
+    val openTheater: () -> Unit = {
+        val item = state.items.getOrNull(state.currentPageIndex)
+        val stream = item?.let { state.inlineStreams[it.kinopoiskId] }
+        if (item != null && stream != null) {
+            onPreparePlayback(item)
+            FeedTheaterState.startId = item.kinopoiskId
+            FeedTheaterState.landscape = true
+            FeedTheaterState.returnToFeed = true
+            FeedTheaterState.open = true
+        } else {
+            Toast.makeText(
+                context,
+                "Для этого тайтла видео не найдено",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
     // Свайп карточек оживляет нижнюю пилюлю силой пролистывания.
     var feedScrollIntensity by remember { mutableStateOf(0f) }
     // Отдельный маршрут со своей пилюлей, но выбор — глобальный: на этом экране
@@ -184,6 +221,14 @@ fun RecommendationFeedScreen(
                 onShareDiagnostics = onShareDiagnostics,
                 onHide = onHide,
                 onRefreshNoticeConsumed = onRefreshNoticeConsumed,
+                theaterOpen = theaterOpen,
+                onOpenTheater = { item, stream ->
+                    onPreparePlayback(item)
+                    FeedTheaterState.startId = item.kinopoiskId
+                    FeedTheaterState.landscape = true
+                    FeedTheaterState.returnToFeed = true
+                    FeedTheaterState.open = true
+                },
                 onPagerScrolling = {
                     feedScrollIntensity = it
                     onScrollIntensity(it)
@@ -212,6 +257,7 @@ fun RecommendationFeedScreen(
             onSurprise = onSurprise,
             onRefreshLibrary = onRefreshLibrary,
             onToggleInlineMode = onToggleInlineMode,
+            onOpenPlayer = openTheater,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -244,7 +290,7 @@ fun RecommendationFeedScreen(
 
         // Плавающая навигация — только отдельным маршрутом (TV). Секция внутри
         // HomeScreen пользуется его общей пилюлей, своя поверх не нужна.
-        if (showNavPill) {
+        if (showNavPill && !theaterOpen && !hd.kinoshka.app.ui.components.FeedChromeState.hidden) {
         BottomNavPill(
             items = listOf(
                 NavPillItem(
@@ -338,6 +384,7 @@ fun RecommendationFeedScreen(
                 onSkip = { onSkipTastes(chip) }
             )
         }
+
     }
 }
 
@@ -358,6 +405,8 @@ private fun FeedPagerContent(
     onShareDiagnostics: () -> Unit,
     onHide: (FeedItem, String) -> Unit,
     onRefreshNoticeConsumed: () -> Unit,
+    theaterOpen: Boolean = false,
+    onOpenTheater: (FeedItem, hd.kinoshka.app.data.feed.FeedInlineStream) -> Unit = { _, _ -> },
     onPagerScrolling: (Float) -> Unit = {}
 ) {
     val items = state.items
@@ -378,7 +427,14 @@ private fun FeedPagerContent(
     var maxVisitedPage by remember {
         mutableIntStateOf(state.currentPageIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
     }
-    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress, items.size, pagerReady) {
+    LaunchedEffect(
+        pagerState.currentPage,
+        pagerState.isScrollInProgress,
+        items.size,
+        pagerReady,
+        theaterOpen
+    ) {
+        if (theaterOpen) return@LaunchedEffect
         if (!pagerReady || pagerState.isScrollInProgress || items.isEmpty()) return@LaunchedEffect
         val current = pagerState.currentPage.coerceIn(0, items.lastIndex)
         if (current > maxVisitedPage) {
@@ -413,8 +469,21 @@ private fun FeedPagerContent(
         }
     }
 
+    // Возврат из горизонтального плеера: подводим ленту к последнему показанному
+    // там тайтлу, чтобы закрытие плеера не откатывало на старую карточку.
+    LaunchedEffect(theaterOpen, items.size) {
+        if (!theaterOpen && pagerReady && items.isNotEmpty()) {
+            val target = state.currentPageIndex.coerceIn(0, items.lastIndex)
+            if (pagerState.currentPage != target) {
+                maxVisitedPage = target
+                runCatching { pagerState.scrollToPage(target) }
+            }
+        }
+    }
+
     // Текущая карточка: обогащение, клип, отметка показанного, прогрев соседей; добор заранее.
-    LaunchedEffect(pagerState.currentPage, items.size, pagerReady) {
+    LaunchedEffect(pagerState.currentPage, items.size, pagerReady, theaterOpen) {
+        if (theaterOpen) return@LaunchedEffect
         if (!pagerReady || items.isEmpty()) return@LaunchedEffect
         onItemShown(items, pagerState.currentPage)
         if (pagerState.currentPage >= items.size - 5) {
@@ -456,19 +525,24 @@ private fun FeedPagerContent(
                     item = item,
                     extras = state.extras[item.kinopoiskId],
                     clipState = state.clipStates[item.kinopoiskId] ?: FeedClipState.Idle,
-                    inlineStream = state.inlineStreams[item.kinopoiskId],
-                    inlineLoading = item.kinopoiskId in state.inlineLoading,
+                    inlineStream = if (theaterOpen) null else state.inlineStreams[item.kinopoiskId],
+                    inlineLoading = !theaterOpen && item.kinopoiskId in state.inlineLoading,
                     expanded = item.kinopoiskId in state.expandedIds,
                     reaction = state.reactions[item.kinopoiskId],
                     planned = item.kinopoiskId in state.plannedIds,
                     soundOn = state.soundOn,
-                    isActive = isCurrent,
+                    isActive = isCurrent && !theaterOpen,
                     onToggleExpanded = { onToggleExpanded(item.kinopoiskId) },
                     onReact = { liked -> onReact(item, liked) },
                     onOpenDetails = { onOpenDetails(item.kinopoiskId) },
                     onPlan = { onPlan(item) },
                     onToggleSound = onToggleSound,
-                    onHide = { reason -> onHide(item, reason) }
+                    onHide = { reason -> onHide(item, reason) },
+                    onOpenPlayer = {
+                        state.inlineStreams[item.kinopoiskId]?.let { stream ->
+                            onOpenTheater(item, stream)
+                        }
+                    }
                 )
             }
 
@@ -605,6 +679,7 @@ private fun FeedSectionDropdown(
     onSurprise: () -> Unit,
     onRefreshLibrary: () -> Unit,
     onToggleInlineMode: () -> Unit,
+    onOpenPlayer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -614,14 +689,18 @@ private fun FeedSectionDropdown(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp)
     ) {
         Box {
-            // Крупная пилюля раздела: 44dp — как основные контролы приложения.
+            // Крупная пилюля раздела: минимум 48dp — как основные контролы приложения.
             Surface(
                 shape = RoundedCornerShape(50),
                 color = Color.Black.copy(alpha = 0.55f),
                 modifier = Modifier
-                    .height(44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(50))
                     .clickable { expanded = true }
+                    .semantics {
+                        contentDescription = "Раздел: ${state.selectedChip.title}"
+                        stateDescription = "Текущий раздел"
+                    }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -635,7 +714,7 @@ private fun FeedSectionDropdown(
                     )
                     Icon(
                         Icons.Filled.ArrowDropDown,
-                        contentDescription = "Выбрать раздел",
+                        contentDescription = null,
                         tint = Color.White.copy(alpha = 0.9f),
                         modifier = Modifier.size(24.dp)
                     )
@@ -720,6 +799,27 @@ private fun FeedSectionDropdown(
                     },
                     onClick = { actionsExpanded = false; onToggleInlineMode() }
                 )
+                if (state.inlineMode) {
+                    val currentItem = state.items.getOrNull(state.currentPageIndex)
+                    val currentStream = currentItem?.let { state.inlineStreams[it.kinopoiskId] }
+                    val loadingStream = currentItem?.let { it.kinopoiskId in state.inlineLoading } == true
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                when {
+                                    currentStream != null -> "Открыть плеер"
+                                    loadingStream -> "Видео ещё ищется…"
+                                    else -> "Видео не найдено"
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.OpenInFull, contentDescription = null)
+                        },
+                        enabled = currentStream != null,
+                        onClick = { actionsExpanded = false; onOpenPlayer() }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Мне повезёт") },
                     leadingIcon = { Icon(Icons.Filled.Casino, contentDescription = null) },
@@ -787,7 +887,10 @@ private fun LikedFeedPage(
                 Text(
                     "Мои лайки · ${list.size}",
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -806,7 +909,7 @@ private fun LikedFeedPage(
                         Tab(
                             selected = isSelected,
                             onClick = { selected = chip },
-                            modifier = Modifier.height(40.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                             text = {
                                 Text(
                                     "${chip?.title ?: "Все"} · ${items.size}",
@@ -880,12 +983,8 @@ private fun LikedGridCard(
     onOpen: () -> Unit,
     onLongPress: () -> Unit
 ) {
-    val metaText = remember(entry.year, entry.rating, entry.genres) {
-        listOfNotNull(
-            entry.year?.toString(),
-            entry.rating?.let { String.format(java.util.Locale.US, "★ %.1f", it) },
-            entry.genres.take(2).joinToString(", ").takeIf { it.isNotBlank() }
-        ).joinToString(" • ")
+    val genresText = remember(entry.genres) {
+        entry.genres.take(2).joinToString(", ").takeIf { it.isNotBlank() }
     }
     Column(
         modifier = Modifier
@@ -928,14 +1027,56 @@ private fun LikedGridCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (metaText.isNotBlank()) {
-                Text(
-                    text = metaText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (entry.year != null || entry.rating != null || genresText != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    entry.year?.let {
+                        Text(
+                            text = it.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    entry.rating?.let { rating ->
+                        if (entry.year != null) {
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.1f", rating),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    genresText?.let {
+                        if (entry.year != null || entry.rating != null) {
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
             }
         }
     }
@@ -1356,12 +1497,15 @@ private fun FeedGenreSheet(
 
 @Composable
 private fun GenreRow(title: String, selected: Boolean, onClick: () -> Unit) {
+    val isSelected = selected
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable { onClick() }
+            .clickable(role = Role.RadioButton) { onClick() }
+            .semantics { this.selected = isSelected }
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(

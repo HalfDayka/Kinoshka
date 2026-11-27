@@ -18,6 +18,7 @@ actual fun KinoshkaAsyncImage(
     fadeDurationMs: Int,
     fallbackModel: Any?,
     transparentWhileLoading: Boolean,
+    onLoaded: (() -> Unit)?,
     onSuccess: ((width: Int, height: Int) -> Unit)?
 ) {
     // filterQuality на desktop не применяется: Skia-декодер сам выбирает сэмплинг.
@@ -29,7 +30,8 @@ actual fun KinoshkaAsyncImage(
         useOriginalSize = useOriginalSize,
         fadeDurationMs = fadeDurationMs,
         fallbackModel = fallbackModel,
-        transparentWhileLoading = transparentWhileLoading
+        transparentWhileLoading = transparentWhileLoading,
+        onLoaded = onLoaded,
     )
     if (onSuccess != null) {
         // KinoRemoteImage не отдаёт момент/размеры загрузки; вызывающие код защищён

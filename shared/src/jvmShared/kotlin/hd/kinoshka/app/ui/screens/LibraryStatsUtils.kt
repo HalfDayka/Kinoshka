@@ -2,7 +2,10 @@ package hd.kinoshka.app.ui.screens
 
 import hd.kinoshka.app.data.local.UserFilmStatus
 import hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 /**
  * Чистые подсчёты для статистики профиля: серия дней подряд и примерное
@@ -117,6 +120,64 @@ fun formatWatchTime(totalMinutes: Long): String {
 
 /** «4 дня подряд» — подпись бейджа серии. */
 fun formatStreak(streak: Int): String = "$streak ${pluralDay(streak.toLong())} подряд"
+
+/** Средняя выставленная оценка: только userRating в диапазоне 1..10. */
+data class RatingSummary(val average: Double, val count: Int)
+
+fun List<LibraryUiItem>.calcRatingSummary(): RatingSummary {
+    val ratings = mapNotNull { item -> item.userRating?.takeIf { it in 1..10 } }
+    if (ratings.isEmpty()) return RatingSummary(0.0, 0)
+    return RatingSummary(ratings.average(), ratings.size)
+}
+
+/**
+ * Тайтлы, которые логично продолжить: «Смотрю»/«Пересматриваю» с незакрытым
+ * прогрессом. Фильмы без счётчика серий остаются, если у них есть дата просмотра.
+ * Сортировка — по последнему просмотру, свежие первыми.
+ */
+fun List<LibraryUiItem>.continueWatching(limit: Int = 8): List<LibraryUiItem> {
+    if (limit <= 0) return emptyList()
+    return asSequence()
+        .filter { it.status == UserFilmStatus.WATCHING || it.status == UserFilmStatus.REWATCHING }
+        .filter { item ->
+            val total = item.totalEpisodes ?: 0
+            val watched = item.watchedEpisodes ?: 0
+            if (total > 0) watched < total else item.viewedAtMillis != null || watched > 0
+        }
+        .sortedByDescending { it.viewedAtMillis ?: 0L }
+        .take(limit)
+        .toList()
+}
+
+/** День активности: подпись «дд.мм» и число просмотров. */
+data class ActivityDay(val label: String, val count: Int)
+
+/**
+ * Активность за [days] дней по viewedAtMillis. Общая для мобильного профиля и ТВ,
+ * чтобы графики не расходились в подсчётах.
+ */
+fun List<LibraryUiItem>.buildActivityDays(
+    days: Int = 14,
+    nowMillis: Long = System.currentTimeMillis()
+): List<ActivityDay> {
+    if (days <= 0) return emptyList()
+    val today = startOfDayMillis(nowMillis)
+    val dayMillis = (days - 1 downTo 0).map { offset ->
+        Calendar.getInstance().apply {
+            timeInMillis = today
+            add(Calendar.DAY_OF_YEAR, -offset)
+        }.timeInMillis
+    }
+    val counts = mutableMapOf<Long, Int>()
+    mapNotNull { it.viewedAtMillis }.forEach { ts ->
+        val key = startOfDayMillis(ts)
+        counts[key] = (counts[key] ?: 0) + 1
+    }
+    val labelFormat = SimpleDateFormat("dd.MM", Locale.forLanguageTag("ru"))
+    return dayMillis.map { day ->
+        ActivityDay(labelFormat.format(Date(day)), counts[day] ?: 0)
+    }
+}
 
 /**
  * Сегменты стековой полосы статусов (как списки Shikimori).

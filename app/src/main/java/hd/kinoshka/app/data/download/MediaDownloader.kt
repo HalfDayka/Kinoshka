@@ -3,6 +3,7 @@ package hd.kinoshka.app.data.download
 import android.content.Context
 import android.util.Log
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
+import hd.kinoshka.app.data.source.DownloadNative
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
@@ -11,6 +12,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
@@ -446,6 +449,7 @@ object MediaDownloader {
     }
 
     private fun pickVariant(masterBody: String, baseUrl: String, preferredQuality: String? = null): String {
+        DownloadNative.pickVariant(masterBody, baseUrl, preferredQuality)?.let { return it }
         val variants = ArrayList<Variant>()
         val lines = masterBody.lines()
         var i = 0
@@ -507,6 +511,9 @@ object MediaDownloader {
     private data class KeyRef(val uri: String, val ivHex: String?)
 
     private fun parseSegments(body: String, baseUrl: String): List<Segment> {
+        DownloadNative.segmentsJson(body, baseUrl)?.let { json ->
+            parseSegmentsFromNative(json)?.let { return it }
+        }
         data class Parsed(
             val url: String,
             val ext: String,
@@ -595,6 +602,39 @@ object MediaDownloader {
         }
     }
 
+    private fun parseSegmentsFromNative(json: String): List<Segment>? = runCatching {
+        val array = JSONArray(json)
+        val out = ArrayList<Segment>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val url = item.optString("url")
+            if (url.isBlank()) continue
+            out += Segment(
+                url = url,
+                ext = item.optString("ext", ".ts"),
+                durationSec = item.optDouble("durationSec", 0.0),
+                rangeHeader = item.string("rangeHeader"),
+                key = item.optJSONObject("key")?.let { key ->
+                    KeyRef(key.optString("uri"), key.string("ivHex"))
+                },
+                iv = item.string("iv")?.let(::ivFromHex),
+                mapUrl = item.string("mapUrl"),
+                mapRange = item.string("mapRange"),
+                mapKey = item.optJSONObject("mapKey")?.let { key ->
+                    KeyRef(key.optString("uri"), key.string("ivHex"))
+                },
+                mapIv = item.string("mapIv")?.let(::ivFromHex)
+            )
+        }
+        out
+    }.getOrNull()
+
+    private fun JSONObject.string(name: String): String? {
+        val value = opt(name) ?: return null
+        if (value == JSONObject.NULL) return null
+        return value.toString().takeIf(String::isNotBlank)
+    }
+
     /** "#EXT-X-BYTERANGE:<len>[@<offset>]" → заголовок Range. Offset без @ — продолжение. */
     private var byterangeRunningOffset = 0L
     private fun byterangeHeader(byterange: String): String {
@@ -649,12 +689,17 @@ object MediaDownloader {
                 resp.body.bytes()
             }.also { if (it.size != 16) throw DownloadException("Ключ HLS неверной длины") }
         }
+        DownloadNative.decrypt(bytes, keyBytes, iv ?: ivFromSequence(0))?.let { return it }
         val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv ?: ivFromSequence(0)))
         return cipher.doFinal(bytes)
     }
 
     private fun writeLocalPlaylist(target: File, initName: String?, written: List<Pair<String, Double>>) {
+        DownloadNative.localPlaylist(initName, written)?.let {
+            target.writeText(it)
+            return
+        }
         val sb = StringBuilder()
         sb.append("#EXTM3U\n")
         sb.append("#EXT-X-VERSION:3\n")

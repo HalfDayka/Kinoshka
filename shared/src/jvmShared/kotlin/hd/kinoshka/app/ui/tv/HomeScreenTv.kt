@@ -76,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import hd.kinoshka.app.ui.components.AdaptiveContentFrame
 import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
 import hd.kinoshka.app.data.local.LibrarySortType
 import hd.kinoshka.app.data.local.UserFilmStatus
@@ -184,6 +185,12 @@ fun HomeScreenTv(
     onCloudAutoSyncChanged: (Boolean) -> Unit = {},
     onExportLibraryToFile: (() -> Unit)? = null,
     onImportLibraryFromFile: (() -> Unit)? = null,
+    /** ПК-оболочка: дополнительный блок в конце вкладки «Профиль» (Rutracker,
+     *  WebDAV, приёмник трансляции). На Android/TV null — секция скрыта. */
+    profileExtraContent: (@Composable () -> Unit)? = null,
+    /** ПК-оболочка: кнопка fullscreen в шапке. null — не показывать (Android/TV). */
+    isFullscreen: Boolean = false,
+    onFullscreenToggle: (() -> Unit)? = null,
 ) {
     var section by remember { mutableStateOf(TvHomeSection.DISCOVER) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -223,7 +230,6 @@ fun HomeScreenTv(
     var libraryQuery by rememberSaveable { mutableStateOf("") }
     var libraryTab by rememberSaveable { mutableStateOf(LibraryTab.WATCHING) }
     var libraryFilter by rememberSaveable { mutableStateOf(TvLibraryFilter.ALL) }
-    var sortIndex by rememberSaveable { mutableStateOf(0) }
     // Выбор раздела из drawer/топ-бара: синхронизируем вкладку VM и закрываем меню.
     fun selectSection(target: TvHomeSection) {
         if (target != section) {
@@ -293,15 +299,15 @@ fun HomeScreenTv(
     }
 
     // Фоновый бэкдроп Обзора: постер тайтла под фокусом (Lampa .full-start__background).
-    // С дебаунсом: блюр на весь экран при каждом шаге фокуса ронял кадры
-    // и дёргал карусели, обновление идёт только после остановки на карточке.
-    // 450мс (а не 250): на удержании стрелки шаги идут чаще паузы — тяжёлый
-    // Crossfade+blur не должен стартовать, пока пользователь реально листает.
+    // Короткий дебаунс ~140мс: на удержании стрелки промежуточные карточки
+    // пропускаются, но после остановки обложка меняется почти сразу (раньше
+    // 450мс ощущались как лаг на ПК). Тяжёлый Crossfade+blur при этом не
+    // стартует на каждый шаг листания.
     var discoverBackdropUrl by remember { mutableStateOf<String?>(null) }
     var pendingBackdropUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(pendingBackdropUrl, section) {
         val pending = pendingBackdropUrl
-        delay(450)
+        delay(140)
         if (section == TvHomeSection.DISCOVER && discoverBackdropUrl != pending) {
             discoverBackdropUrl = pending
         }
@@ -430,6 +436,9 @@ fun HomeScreenTv(
             onAvatarClick = { selectSection(TvHomeSection.PROFILE) },
             // В самом Профиле иконка лишняя; поиска там тоже нет.
             showAvatar = androidFeaturesAvailable && section != TvHomeSection.PROFILE,
+            onSettingsClick = onOpenSettings,
+            isFullscreen = isFullscreen,
+            onFullscreenToggle = onFullscreenToggle,
             onSearchFocusChanged = { focused -> searchInputFocused = focused },
             actions = {
                 // Быстрые переключатели Обзора переехали из контентного ряда сюда.
@@ -486,17 +495,19 @@ fun HomeScreenTv(
                 },
                 filter = libraryFilter,
                 onFilterChanged = { libraryFilter = it },
-                sort = LibrarySortType.entries[sortIndex.coerceIn(0, LibrarySortType.entries.lastIndex)],
-                onSortSelected = { sortType ->
-                    sortIndex = LibrarySortType.entries.indexOf(sortType)
-                    onLibrarySortSelected(sortType)
-                },
+                sort = state.librarySortType,
+                onSortSelected = onLibrarySortSelected,
                 onOpenHistoryFilm = onOpenHistoryFilm,
                 onOpenFilmEditor = onOpenFilmEditor,
                 onRemoveFromHistory = onRemoveFromHistory,
                 onHentaiVisibilityChanged = onHentaiVisibilityChanged,
             )
-            TvHomeSection.PROFILE -> {
+            TvHomeSection.PROFILE -> AdaptiveContentFrame(
+                modifier = Modifier.fillMaxSize(),
+                widthFraction = 0.72f,
+                maxContentWidth = 1440.dp,
+                wideFrom = 600.dp
+            ) {
                 TvProfileContent(
                     state = state,
                     // Легенда списков: вкладка статуса + фильтр Кино/Аниме, как deep-link мобильной версии.
@@ -521,6 +532,7 @@ fun HomeScreenTv(
                     onCloudAutoSyncChanged = onCloudAutoSyncChanged,
                     onExportLibraryToFile = onExportLibraryToFile,
                     onImportLibraryFromFile = onImportLibraryFromFile,
+                    profileExtraContent = profileExtraContent,
                     onActivityChartFocusChanged = { activityChartFocused = it },
                 )
             }
@@ -591,7 +603,7 @@ private fun TvNavDrawer(
             enabled = enabled,
         )
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-        if (androidFeaturesAvailable && downloadsAvailable) {
+        if (downloadsAvailable) {
             TvDrawerItem(
                 icon = Icons.Rounded.Download,
                 label = "Загрузки",
@@ -1359,6 +1371,7 @@ private fun TvProfileContent(
     onCloudAutoSyncChanged: (Boolean) -> Unit = {},
     onExportLibraryToFile: (() -> Unit)? = null,
     onImportLibraryFromFile: (() -> Unit)? = null,
+    profileExtraContent: (@Composable () -> Unit)? = null,
     onActivityChartFocusChanged: (Boolean) -> Unit = {},
 ) {
     val hPad = when (rememberTvWindowSize()) {
@@ -1509,6 +1522,14 @@ private fun TvProfileContent(
                     onExport = onExportFile,
                     onImport = onImportFile,
                 )
+            }
+        }
+        val extra = profileExtraContent
+        if (extra != null) {
+            item(key = "profile_extra") {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = hPad)) {
+                    extra()
+                }
             }
         }
     }

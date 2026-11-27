@@ -222,7 +222,10 @@ class KinoMPVView(
     fun seekTo(positionMs: Long) {
         if (!isNativeReady) return
         val seconds = positionMs / 1000
-        MPVLib.command("seek", seconds.toString(), "absolute+exact")
+        val duration = MPVLib.getPropertyDouble("duration") ?: 0.0
+        val target = app.marlboroadvance.mpvex.ui.player.SeekPolicy
+            .clampTarget(seconds.toDouble(), duration)
+        MPVLib.command("seek", target.toString(), "absolute+exact")
     }
 
     fun setSpeed(speed: Float) {

@@ -132,6 +132,7 @@ object AnimeStreamResolver {
     }
 
     private fun parseAniLibertyEpisodes(release: JSONObject): List<AnimeEpisode> {
+        AnimeCoreNative.anilibertyEpisodes(release)?.let { return it }
         val episodes = release.optJSONArray("episodes") ?: return emptyList()
         // distinctBy is required, not cosmetic: two records can collapse onto the same `number`
         // because org.json's optInt truncates a fractional ordinal (7.5 -> 7), and an episode with no
@@ -175,6 +176,12 @@ object AnimeStreamResolver {
      */
     private fun cacheAnilibSkips(shikimoriId: Int, release: JSONObject) {
         if (shikimoriId <= 0) return
+        AnimeCoreNative.anilibertySkips(release)?.let { map ->
+            if (map.isNotEmpty()) {
+                anilibSkipsCache[shikimoriId] = CacheEntry(map, System.currentTimeMillis())
+            }
+            return
+        }
         val episodes = release.optJSONArray("episodes") ?: return
         val map = HashMap<Int, EpisodeSkips>()
         episodes.asSequenceObjects().forEach { episode ->
@@ -305,7 +312,7 @@ object AnimeStreamResolver {
 
         val loaded = when (source) {
             AnimeSourceType.KODIK -> fetchKodikFlatTranslations(shikimoriId, animeTitle)
-            AnimeSourceType.SHIKIMORI -> fetchShikimoriFlatTranslations(shikimoriId)
+            AnimeSourceType.SHIKIMORI -> fetchShikimoriFlatTranslations(shikimoriId, animeTitle)
             AnimeSourceType.ANILIBERTY -> fetchAniLibertyFlatTranslations(shikimoriId, animeTitle)
             AnimeSourceType.ANILIB -> fetchAniLibFlatTranslations(shikimoriId, animeTitle)
             AnimeSourceType.ANISTAR -> fetchAniStarFlatTranslations(animeTitle)
@@ -315,7 +322,10 @@ object AnimeStreamResolver {
             AnimeSourceType.DDBB,
             AnimeSourceType.CUSTOM,
             AnimeSourceType.TURBO,
+            AnimeSourceType.ALLOHA,
+            AnimeSourceType.VIDEOHUB,
             AnimeSourceType.HDREZKA,
+            AnimeSourceType.RUTUBE,
             AnimeSourceType.VIDEOCDN,
             AnimeSourceType.COLLAPS,
             AnimeSourceType.VOIDBOOST,
@@ -323,7 +333,9 @@ object AnimeStreamResolver {
             AnimeSourceType.HENTAI_HENTAIDREAM,
             AnimeSourceType.HENTAI_HENTAIZ,
             AnimeSourceType.HENTAI_HANIME1,
-            AnimeSourceType.HENTAI_OPPAI -> emptyList()
+            AnimeSourceType.HENTAI_OPPAI,
+            AnimeSourceType.HENTAI_HENTFLIX,
+            AnimeSourceType.HENTAI_BESTHENTAI -> emptyList()
         }
         sourceMediaCache[cacheKey] = CacheEntry(loaded, System.currentTimeMillis())
         return loaded
@@ -500,11 +512,26 @@ object AnimeStreamResolver {
     // vkId серии лежит в AnimeEpisode.link и резолвится в HLS при старте воспроизведения.
     // Лицензированные тайтлы и хентай отвечают пустым 204 — для них источник просто пуст.
 
-    private suspend fun fetchShikimoriFlatTranslations(shikimoriId: Int): List<FlatTranslation> = withContext(Dispatchers.IO) {
+    private suspend fun fetchShikimoriFlatTranslations(
+        shikimoriId: Int,
+        animeTitle: String = "",
+    ): List<FlatTranslation> = withContext(Dispatchers.IO) {
         runCatching {
             val rows = ShikimoriVideoApi.loadPlaylist(shikimoriId)
                 .filter { it.vkId.isNotBlank() }
-                .groupBy { ShikimoriVideoApi.rowKey(it) }
+            // Safety net against a stale/wrong Shikimori id in the library: the playlist endpoint
+            // reports its own title, and a clearly different Russian title means these episodes
+            // belong to another anime. Loose check only: translated/romaji pairs are skipped.
+            if (shikimoriId > 0 && shikimoriId < 4_000_000 &&
+                titlesClearlyDifferent(ShikimoriVideoApi.playlistTitle(shikimoriId), animeTitle)
+            ) {
+                KLog.w(
+                    TAG,
+                    "[Shikimori] playlist title mismatch: id=$shikimoriId api='${ShikimoriVideoApi.playlistTitle(shikimoriId)}' requested='$animeTitle'"
+                )
+                return@runCatching emptyList<FlatTranslation>()
+            }
+            val translations = rows.groupBy { ShikimoriVideoApi.rowKey(it) }
                 .map { (key, rowItems) ->
                     FlatTranslation(
                         source = AnimeSourceType.SHIKIMORI,
@@ -518,18 +545,19 @@ object AnimeStreamResolver {
                                 link = item.vkId,
                                 season = item.season.takeIf { it > 0 }
                             )
-                        }.distinctBy { it.number }.sortedBy { it.number }
+                        }.distinctBy { it.season to it.number }
+                            .sortedWith(compareBy({ it.season ?: 1 }, { it.number }))
                     )
                 }
-            if (rows.isEmpty()) return@runCatching rows
+            if (translations.isEmpty()) return@runCatching translations
             // Плейлист качество не отдаёт: меряем по первой серии ряда (рип внутри ряда
             // консистентен) резолвом vkId в мастер-HLS — лучший вариант становится бейджем
             // всех серий ряда. Резолвы кэшируются в ShikimoriVideoApi и переигрываются
             // resolveStream'ом без повторных запросов.
             val probeQualities = kotlinx.coroutines.coroutineScope {
-                rows.map { row -> async { probeShikimoriRowQuality(row) } }.awaitAll()
+                translations.map { row -> async { probeShikimoriRowQuality(row) } }.awaitAll()
             }
-            rows.zip(probeQualities) { row, quality ->
+            translations.zip(probeQualities) { row, quality ->
                 quality?.let { q ->
                     row.copy(episodes = row.episodes.map { it.copy(maxQuality = q) })
                 } ?: row
@@ -547,8 +575,32 @@ object AnimeStreamResolver {
         return video.qualities.keys.maxByOrNull { qualityRank(it) }
     }
 
-    private suspend fun fetchShikimoriTranslations(shikimoriId: Int): List<AnimeTranslation> = withContext(Dispatchers.IO) {
-        fetchShikimoriFlatTranslations(shikimoriId).map { row ->
+    /**
+     * A playlist id that resolves to a completely different Russian title means the library
+     * carries a wrong/stale Shikimori id — showing those episodes under this title is exactly
+     * the "episodes from another anime" symptom. The check is deliberately loose: only both-
+     * Cyrillic titles are compared, because Russian vs romaji translations have no overlap.
+     */
+    private fun titlesClearlyDifferent(apiTitle: String?, requestedTitle: String): Boolean {
+        if (apiTitle.isNullOrBlank() || requestedTitle.isBlank()) return false
+        fun words(value: String): Set<String> =
+            value.lowercase()
+                .replace(Regex("[^a-zа-яё0-9]+"), " ")
+                .split(' ')
+                .filter { it.length >= 3 }
+                .toSet()
+        val apiWords = words(apiTitle)
+        val requestedWords = words(requestedTitle)
+        if (apiWords.isEmpty() || requestedWords.isEmpty()) return false
+        val cyrillic = Regex("[а-яё]")
+        val bothRussian = apiWords.any { cyrillic.containsMatchIn(it) } &&
+            requestedWords.any { cyrillic.containsMatchIn(it) }
+        if (!bothRussian) return false
+        return apiWords.intersect(requestedWords).isEmpty()
+    }
+
+    private suspend fun fetchShikimoriTranslations(shikimoriId: Int, animeTitle: String): List<AnimeTranslation> = withContext(Dispatchers.IO) {
+        fetchShikimoriFlatTranslations(shikimoriId, animeTitle).map { row ->
             AnimeTranslation(
                 id = row.translationId,
                 title = row.title,
@@ -558,8 +610,8 @@ object AnimeStreamResolver {
         }
     }
 
-    private suspend fun fetchShikimoriEpisodes(shikimoriId: Int, translationId: String): List<AnimeEpisode> = withContext(Dispatchers.IO) {
-        fetchShikimoriFlatTranslations(shikimoriId)
+    private suspend fun fetchShikimoriEpisodes(shikimoriId: Int, animeTitle: String, translationId: String): List<AnimeEpisode> = withContext(Dispatchers.IO) {
+        fetchShikimoriFlatTranslations(shikimoriId, animeTitle)
             .firstOrNull { it.translationId == translationId }?.episodes ?: emptyList()
     }
 
@@ -575,7 +627,7 @@ object AnimeStreamResolver {
             ?.filter { it.source == AnimeSourceType.SHIKIMORI && it.translationId == translationId }
             ?.flatMap { it.episodes }
             ?.firstOrNull { it.number == episodeNumber }?.link?.takeIf { it.isNotBlank() }
-            ?: fetchShikimoriFlatTranslations(shikimoriId)
+            ?: fetchShikimoriFlatTranslations(shikimoriId, animeTitle)
                 .firstOrNull { it.translationId == translationId }
                 ?.episodes?.firstOrNull { it.number == episodeNumber }?.link?.takeIf { it.isNotBlank() }
         if (vkId == null) {
@@ -670,7 +722,7 @@ object AnimeStreamResolver {
     ): List<AnimeTranslation> = withContext(Dispatchers.IO) {
         when (sourceType) {
             AnimeSourceType.KODIK -> fetchKodikTranslations(shikimoriId, animeTitle)
-            AnimeSourceType.SHIKIMORI -> fetchShikimoriTranslations(shikimoriId)
+            AnimeSourceType.SHIKIMORI -> fetchShikimoriTranslations(shikimoriId, animeTitle)
             AnimeSourceType.ANILIBERTY -> fetchAniLibertyTranslations(shikimoriId, animeTitle)
             AnimeSourceType.ANILIB -> fetchAniLibTranslations(shikimoriId, animeTitle)
             AnimeSourceType.ANISTAR -> fetchAniStarTranslations(animeTitle)
@@ -680,7 +732,10 @@ object AnimeStreamResolver {
             AnimeSourceType.DDBB,
             AnimeSourceType.CUSTOM,
             AnimeSourceType.TURBO,
+            AnimeSourceType.ALLOHA,
+            AnimeSourceType.VIDEOHUB,
             AnimeSourceType.HDREZKA,
+            AnimeSourceType.RUTUBE,
             AnimeSourceType.VIDEOCDN,
             AnimeSourceType.COLLAPS,
             AnimeSourceType.VOIDBOOST,
@@ -688,7 +743,9 @@ object AnimeStreamResolver {
             AnimeSourceType.HENTAI_HENTAIDREAM,
             AnimeSourceType.HENTAI_HENTAIZ,
             AnimeSourceType.HENTAI_HANIME1,
-            AnimeSourceType.HENTAI_OPPAI -> emptyList()
+            AnimeSourceType.HENTAI_OPPAI,
+            AnimeSourceType.HENTAI_HENTFLIX,
+            AnimeSourceType.HENTAI_BESTHENTAI -> emptyList()
         }
     }
 
@@ -700,7 +757,7 @@ object AnimeStreamResolver {
     ): List<AnimeEpisode> = withContext(Dispatchers.IO) {
         when (sourceType) {
             AnimeSourceType.KODIK -> fetchKodikEpisodes(shikimoriId, animeTitle, translationId)
-            AnimeSourceType.SHIKIMORI -> fetchShikimoriEpisodes(shikimoriId, translationId)
+            AnimeSourceType.SHIKIMORI -> fetchShikimoriEpisodes(shikimoriId, animeTitle, translationId)
             AnimeSourceType.ANILIBERTY -> fetchAniLibertyEpisodes(shikimoriId, animeTitle, translationId)
             AnimeSourceType.ANILIB -> fetchAniLibEpisodes(shikimoriId, animeTitle, translationId)
             AnimeSourceType.ANISTAR -> fetchAniStarEpisodes(animeTitle)
@@ -710,7 +767,10 @@ object AnimeStreamResolver {
             AnimeSourceType.DDBB,
             AnimeSourceType.CUSTOM,
             AnimeSourceType.TURBO,
+            AnimeSourceType.ALLOHA,
+            AnimeSourceType.VIDEOHUB,
             AnimeSourceType.HDREZKA,
+            AnimeSourceType.RUTUBE,
             AnimeSourceType.VIDEOCDN,
             AnimeSourceType.COLLAPS,
             AnimeSourceType.VOIDBOOST,
@@ -718,7 +778,9 @@ object AnimeStreamResolver {
             AnimeSourceType.HENTAI_HENTAIDREAM,
             AnimeSourceType.HENTAI_HENTAIZ,
             AnimeSourceType.HENTAI_HANIME1,
-            AnimeSourceType.HENTAI_OPPAI -> emptyList()
+            AnimeSourceType.HENTAI_OPPAI,
+            AnimeSourceType.HENTAI_HENTFLIX,
+            AnimeSourceType.HENTAI_BESTHENTAI -> emptyList()
         }
     }
 
@@ -797,7 +859,10 @@ object AnimeStreamResolver {
             )
             AnimeSourceType.DDBB,
             AnimeSourceType.TURBO,
+            AnimeSourceType.ALLOHA,
+            AnimeSourceType.VIDEOHUB,
             AnimeSourceType.HDREZKA,
+            AnimeSourceType.RUTUBE,
             AnimeSourceType.VIDEOCDN,
             AnimeSourceType.COLLAPS,
             AnimeSourceType.VOIDBOOST,
@@ -806,7 +871,9 @@ object AnimeStreamResolver {
             AnimeSourceType.HENTAI_HENTAIDREAM,
             AnimeSourceType.HENTAI_HENTAIZ,
             AnimeSourceType.HENTAI_HANIME1,
-            AnimeSourceType.HENTAI_OPPAI -> null
+            AnimeSourceType.HENTAI_OPPAI,
+            AnimeSourceType.HENTAI_HENTFLIX,
+            AnimeSourceType.HENTAI_BESTHENTAI -> null
             AnimeSourceType.SMARTHARD -> resolveSmarthardStream(shikimoriId, translationId, episodeNumber)
         }
     }
@@ -1586,6 +1653,7 @@ object AnimeStreamResolver {
     }
 
     private fun parseKodikTokens(body: String): List<String> {
+        AnimeCoreNative.kodikTokens(body)?.let { return it }
         val root = JSONObject(body)
         val groups = listOf("stable", "unstable")
         return groups.flatMap { group ->
@@ -1596,6 +1664,7 @@ object AnimeStreamResolver {
     }
 
     private fun decodeKodikToken(value: String): String {
+        AnimeCoreNative.decodeKodikToken(value)?.let { return it }
         val half = value.length / 2
         val first = value.substring(0, half).reversed()
         val second = value.substring(half).reversed()
@@ -1627,6 +1696,7 @@ object AnimeStreamResolver {
     }
 
     private fun extractKodikEpisodes(item: JSONObject): List<AnimeEpisode> {
+        AnimeCoreNative.kodikEpisodes(item)?.let { return it }
         val episodes = mutableListOf<AnimeEpisode>()
         val seasons = item.optJSONObject("seasons")
         if (seasons != null) {
@@ -1815,6 +1885,7 @@ object AnimeStreamResolver {
     }
 
     private fun parseKodikLinks(body: String): Map<String, String> {
+        AnimeCoreNative.kodikLinks(body)?.let { return it }
         val extracted = extractM3u8Links(body)
         if (extracted.isNotEmpty()) return extracted
 
@@ -2205,6 +2276,7 @@ object AnimeStreamResolver {
     }
 
     private fun decodeKodikUrl(value: String): String {
+        AnimeCoreNative.decodeKodikUrl(value)?.let { return it }
         val clean = value.replace("\\/", "/")
         if (clean.endsWith(".m3u8")) {
             KLog.d(TAG, "[Kodik] decodeUrl: already m3u8, returning as-is")

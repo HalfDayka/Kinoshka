@@ -13,6 +13,7 @@
 /build/
 /shared/build/
 /desktopApp/build/
+/macrobenchmark/build/
 # Нативная libmpv для desktop-плеера (скачивается вручную, ~120МБ)
 /mpv/
 /captures/
@@ -33,6 +34,7 @@ local.properties
 
 # Local tooling and generated output
 /graphify-out/
+/rust/target/
 /.kino-backup/
 /.opencode/
 # AI-агенты и локальный тулинг: в репозиторий не коммитить (приватность)
@@ -50,3 +52,11 @@ local.properties
 shared/graphify-out/
 
 /kinoshka-plugins/
+# Local build and distribution artifacts
+/.tmp-build/
+/dist/
+/release-artifacts/
+/rust/build/
+/server/__pycache__/
+__pycache__/
+*.pyc

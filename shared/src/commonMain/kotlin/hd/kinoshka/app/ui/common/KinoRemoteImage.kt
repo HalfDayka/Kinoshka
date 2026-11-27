@@ -21,4 +21,6 @@ expect fun KinoRemoteImage(
     fallbackModel: Any? = null,
     /** Когда true — слоты загрузки/ошибки прозрачные (см. KinoshkaAsyncImage). */
     transparentWhileLoading: Boolean = false,
+    /** Вызывается, когда bitmap уже можно рисовать (для load-gated кроссфейдов). */
+    onLoaded: (() -> Unit)? = null,
 )

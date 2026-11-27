@@ -7,10 +7,26 @@ package hd.kinoshka.app.data.source
  * harvest возвращает null — ddbb-резолвер просто пропускает harvest-ветку.
  */
 object DdbbHarvestBridge {
-    data class Harvested(val url: String, val referer: String?)
+    data class Harvested(
+        val url: String,
+        val referer: String?,
+        val headers: Map<String, String> = emptyMap(),
+    )
 
-    var harvester: (suspend (embedUrl: String, pageReferer: String?, timeoutMs: Long) -> Harvested?)? = null
+    var harvester:
+        (suspend (
+            embedUrl: String,
+            pageReferer: String?,
+            timeoutMs: Long,
+            framed: Boolean,
+            wrapperBaseUrl: String?,
+        ) -> Harvested?)? = null
 
-    suspend fun harvest(embedUrl: String, pageReferer: String?, timeoutMs: Long): Harvested? =
-        harvester?.invoke(embedUrl, pageReferer, timeoutMs)
+    suspend fun harvest(
+        embedUrl: String,
+        pageReferer: String?,
+        timeoutMs: Long,
+        framed: Boolean = false,
+        wrapperBaseUrl: String? = null,
+    ): Harvested? = harvester?.invoke(embedUrl, pageReferer, timeoutMs, framed, wrapperBaseUrl)
 }

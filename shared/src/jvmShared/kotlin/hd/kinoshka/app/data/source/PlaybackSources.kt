@@ -41,14 +41,18 @@ object PlaybackSources {
     const val COLLAPS = "COLLAPS"
     const val VOIDBOOST = "VOIDBOOST"
     const val ALLOHA = "ALLOHA"
+    const val VIDEOHUB = "VIDEOHUB"
     const val VEOVEO = "VEOVEO"
     const val HDREZKA = "HDREZKA"
+    const val RUTUBE = "RUTUBE"
 
     const val HENTAI_ALLHENTAI = "HENTAI_ALLHENTAI"
     const val HENTAI_HENTAIDREAM = "HENTAI_HENTAIDREAM"
     const val HENTAI_HENTAIZ = "HENTAI_HENTAIZ"
     const val HENTAI_HANIME1 = "HENTAI_HANIME1"
     const val HENTAI_OPPAI = "HENTAI_OPPAI"
+    const val HENTAI_HENTFLIX = "HENTAI_HENTFLIX"
+    const val HENTAI_BESTHENTAI = "HENTAI_BESTHENTAI"
 
     val ALL: List<PlaybackSourceInfo> = listOf(
         PlaybackSourceInfo(
@@ -109,18 +113,23 @@ object PlaybackSources {
         ),
         PlaybackSourceInfo(
             ALLOHA, "Alloha",
-            "Alloha (ddbb): iframe-плеер, только веб-режим",
-            setOf(SourceCategory.FILMS)
+            "Alloha: каталог озвучек по Kinopoisk id, HLS/MP4 через встроенный плеер",
+            setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.ALLOHA
         ),
         PlaybackSourceInfo(
-            VEOVEO, "Veoveo",
-            "Veoveo (ddbb): iframe-плеер, только веб-режим",
-            setOf(SourceCategory.FILMS)
+            VIDEOHUB, "VideoHub",
+            "VideoHub: прямые MP4 по Kinopoisk id, озвучки и качества до 4К",
+            setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.VIDEOHUB
         ),
         PlaybackSourceInfo(
             HDREZKA, "HDRezka",
             "Прямые ссылки HDRezka: фильмы и сериалы, много озвучек",
             setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.HDREZKA
+        ),
+        PlaybackSourceInfo(
+            RUTUBE, "Rutube",
+            "Официальный Rutube: полные фильмы, HLS до 1080p, без токена и VPN",
+            setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.RUTUBE
         ),
         PlaybackSourceInfo(
             HENTAI_ALLHENTAI, "AllHentai",
@@ -146,18 +155,29 @@ object PlaybackSources {
             HENTAI_OPPAI, "Oppai.Stream",
             "Хентай-источник: MP4 720/1080p",
             setOf(SourceCategory.ADULT), needsVpn = true, animeSourceType = AnimeSourceType.HENTAI_OPPAI
+        ),
+        PlaybackSourceInfo(
+            HENTAI_HENTFLIX, "Hentflix",
+            "Хентай-источник: русская озвучка/сабы, HLS 720–1080p",
+            setOf(SourceCategory.ADULT), animeSourceType = AnimeSourceType.HENTAI_HENTFLIX
+        ),
+        PlaybackSourceInfo(
+            HENTAI_BESTHENTAI, "BestHentaiTube",
+            "Хентай-источник: английский каталог, HLS 720p+; нужен VPN",
+            setOf(SourceCategory.ADULT), needsVpn = true, animeSourceType = AnimeSourceType.HENTAI_BESTHENTAI
         )
     )
 
     /** Источники аниме-страницы выбора (порядок как в ANIME_PICKER_SOURCES). */
     val ANIME_IDS: List<String> = listOf(KODIK, SHIKIMORI, ANILIBERTY, ANILIB, ANISTAR, ANIXART)
 
-    /** Источники кино-страницы выбора: Kodik + все прямые. */
+    /** Источники кино-страницы выбора: только те, что умеют отдавать поток своему плееру. */
     val MOVIE_IDS: List<String> =
-        listOf(KODIK, HDREZKA, TURBO, VIDEOCDN, COLLAPS, VOIDBOOST, ALLOHA, VEOVEO)
+        listOf(KODIK, HDREZKA, RUTUBE, TURBO, VIDEOCDN, COLLAPS, VOIDBOOST, ALLOHA, VIDEOHUB)
 
     val ADULT_IDS: List<String> = listOf(
-        HENTAI_ALLHENTAI, HENTAI_HENTAIDREAM, HENTAI_HENTAIZ, HENTAI_HANIME1, HENTAI_OPPAI
+        HENTAI_ALLHENTAI, HENTAI_HENTAIDREAM, HENTAI_HENTAIZ, HENTAI_HANIME1, HENTAI_OPPAI,
+        HENTAI_HENTFLIX, HENTAI_BESTHENTAI
     )
 
     private val byId: Map<String, PlaybackSourceInfo> = ALL.associateBy { it.id }
@@ -226,8 +246,10 @@ object PlaybackSources {
         "collaps" -> COLLAPS
         "voidboost" -> VOIDBOOST
         "alloha" -> ALLOHA
+        "videohub" -> VIDEOHUB
         "veoveo" -> VEOVEO
         "hdrezka" -> HDREZKA
+        "rutube" -> RUTUBE
         "kodik" -> KODIK
         else -> null
     }
@@ -262,6 +284,8 @@ object PlaybackSources {
             // Collaps series tracks are keyed "collaps:0", "collaps:3", … (audio rendition).
             lower.startsWith("collaps:") -> AnimeSourceType.COLLAPS
             lower.startsWith("turbo|") -> AnimeSourceType.TURBO
+            lower.startsWith("alloha|") -> AnimeSourceType.ALLOHA
+            lower.startsWith("videohub|") -> AnimeSourceType.VIDEOHUB
             lower.startsWith("videocdn|") -> AnimeSourceType.VIDEOCDN
             lower.startsWith("voidboost|") -> AnimeSourceType.VOIDBOOST
             lower.startsWith("custom|") -> AnimeSourceType.CUSTOM

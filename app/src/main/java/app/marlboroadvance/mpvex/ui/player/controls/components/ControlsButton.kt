@@ -29,6 +29,7 @@ import app.marlboroadvance.mpvex.preferences.AppearancePreferences
 import app.marlboroadvance.mpvex.preferences.preference.collectAsState
 import app.marlboroadvance.mpvex.ui.player.controls.LocalPlayerButtonsClickEvent
 import app.marlboroadvance.mpvex.ui.theme.spacing
+import hd.kinoshka.app.ui.player.PlayerDesign
 import org.koin.compose.koinInject
 
 @Suppress("ModifierClickableOrder")
@@ -67,7 +68,7 @@ fun ControlsButton(
     color = when {
       focused -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
       hideBackground -> Color.Transparent
-      else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
+      else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = PlayerDesign.surfaceAlpha)
     },
     contentColor = if (focused) {
       MaterialTheme.colorScheme.onPrimaryContainer
@@ -89,7 +90,7 @@ fun ControlsButton(
       modifier =
         Modifier
           .padding(MaterialTheme.spacing.small)
-          .size(20.dp),
+          .size(PlayerDesign.controlIconSize),
     )
   }
 }

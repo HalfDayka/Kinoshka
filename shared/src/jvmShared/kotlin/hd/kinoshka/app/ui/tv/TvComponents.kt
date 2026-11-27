@@ -19,6 +19,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -42,8 +43,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -64,12 +68,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -98,7 +104,9 @@ import androidx.compose.ui.unit.sp
 import hd.kinoshka.app.data.local.UserFilmStatus
 import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
 import java.util.Locale
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * TV-тokens — Material 3 версия Lampa-тёмной эстетики.
@@ -280,35 +288,87 @@ fun TvAnimatedBackdrop(
     modifier: Modifier = Modifier,
 ) {
     val bg = MaterialTheme.colorScheme.background
-    Crossfade(
-        targetState = imageUrl,
-        animationSpec = tween(durationMillis = 400),
-        modifier = modifier,
-        label = "tvBackdrop",
-    ) { url ->
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (url != null) {
-                KinoshkaAsyncImage(
-                    model = url,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(36.dp),
-                )
+    var shownUrl by remember { mutableStateOf<String?>(null) }
+    var pendingUrl by remember { mutableStateOf<String?>(null) }
+    var loadedUrl by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(imageUrl) {
+        pendingUrl = imageUrl
+        if (imageUrl == null) {
+            shownUrl = null
+            loadedUrl = null
+        }
+    }
+
+    // New title is committed only after its bitmap is decodable (or the safety
+    // timeout fires). The old backdrop stays visible until then: no black flash
+    // between hovered titles and no double fade. 700мс — верхняя граница
+    // ожидания: на медленном диске/сети лучше показать старый постер, чем
+    // держать пустой фон.
+    LaunchedEffect(pendingUrl) {
+        val target = pendingUrl ?: return@LaunchedEffect
+        if (target == shownUrl) return@LaunchedEffect
+        if (loadedUrl != target) {
+            withTimeoutOrNull(700L) {
+                snapshotFlow { loadedUrl }.first { it == target }
             }
-            Box(
+        }
+        if (pendingUrl == target) shownUrl = target
+    }
+
+    Box(modifier = modifier) {
+        Crossfade(
+            targetState = shownUrl,
+            animationSpec = tween(durationMillis = 220),
+            label = "tvBackdrop",
+        ) { url ->
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (url != null) {
+                    KinoshkaAsyncImage(
+                        model = url,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        // Блюр всё равно скрывает детали: Low заметно дешевле на desktop.
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
+                        fadeDurationMs = 0,
+                        transparentWhileLoading = true,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(28.dp),
+                    )
+                }
+            }
+        }
+
+        // Warm-up loader: invisible, but decodes the next poster into the cache.
+        val preload = pendingUrl
+        if (preload != null && preload != shownUrl) {
+            KinoshkaAsyncImage(
+                model = preload,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                fadeDurationMs = 0,
+                transparentWhileLoading = true,
+                onLoaded = { loadedUrl = preload },
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to bg.copy(alpha = 0.55f),
-                            0.45f to bg.copy(alpha = 0.78f),
-                            1f to bg.copy(alpha = 0.97f),
-                        )
-                    )
+                    .graphicsLayer { alpha = 0f },
             )
         }
+
+        // Scrim is constant and outside the crossfade: no double darkening
+        // in the middle of a transition.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to bg.copy(alpha = 0.55f),
+                        0.45f to bg.copy(alpha = 0.78f),
+                        1f to bg.copy(alpha = 0.97f),
+                    )
+                )
+        )
     }
 }
 
@@ -548,19 +608,39 @@ fun TvHeroBanner(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val meta = buildString {
-                    metaText?.takeIf { it.isNotBlank() }?.let { append(it) }
-                    rating?.let {
-                        if (isNotEmpty()) append("  •  ")
-                        append("★ %.1f".format(Locale.US, it))
+                if (!metaText.isNullOrBlank() || rating != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        metaText?.takeIf { it.isNotBlank() }?.let {
+                            Text(
+                                text = it,
+                                color = cs.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        if (!metaText.isNullOrBlank() && rating != null) {
+                            Text(
+                                text = "•",
+                                color = cs.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        rating?.let {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFFFC94A),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "%.1f".format(Locale.US, it),
+                                color = cs.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
-                }
-                if (meta.isNotBlank()) {
-                    Text(
-                        text = meta,
-                        color = cs.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -766,6 +846,11 @@ fun TvTopBar(
     showSearch: Boolean = true,
     onAvatarClick: () -> Unit,
     showAvatar: Boolean = true,
+    /** Прямая точка входа в Настройки: на ТВ запасной путь через drawer находили не все. */
+    onSettingsClick: (() -> Unit)? = null,
+    /** ПК-оболочка: кнопка fullscreen. null — не показывать (Android/TV). */
+    isFullscreen: Boolean = false,
+    onFullscreenToggle: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     actions: @Composable RowScope.() -> Unit = {},
     /** Текстовое поле в фокусе (клавиатура открыта): корень отключает edge-навигацию. */
@@ -872,6 +957,44 @@ fun TvTopBar(
             }
         }
         actions()
+        if (onFullscreenToggle != null) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .tvFocusable(onClick = onFullscreenToggle, shape = RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(cs.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    contentDescription = if (isFullscreen) {
+                        "Выйти из полноэкранного режима"
+                    } else {
+                        "Полный экран"
+                    },
+                    tint = cs.onSurface,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        if (onSettingsClick != null) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .tvFocusable(onClick = onSettingsClick, shape = RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(cs.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = "Настройки",
+                    tint = cs.onSurface,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
         if (showAvatar) {
             Box(
                 modifier = Modifier
@@ -955,21 +1078,31 @@ fun TvScreenScaffold(
 }
 
 /**
- * Центрирует телефонный экран вторичной страницы на TV-фоне.
+ * Центрирует телефонный экран вторичной страницы на TV/ПК.
+ *
+ * Ширина — доля окна, а не фиксированные dp: после глобального масштаба
+ * плотности фиксированные 1040dp на 1080p занимали почти весь монитор,
+ * и страница снова выглядела растянутой. На компактных экранах (телефон
+ * в портрете сюда не попадает) контент занимает всю ширину.
  */
 @Composable
 fun TvSecondaryContainer(content: @Composable () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(cs.background),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val panelWidth = if (maxWidth >= 600.dp) {
+            (maxWidth * 0.62f).coerceAtMost(1280.dp)
+        } else {
+            maxWidth
+        }
         Box(
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(max = 1040.dp)
+                .widthIn(max = panelWidth)
                 .fillMaxWidth(),
         ) {
             content()

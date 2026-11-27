@@ -78,6 +78,13 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/*
+ * LEGACY: старый Lampa-подобный экран ПК. С 2026-11 основной интерфейс —
+ * общий Android TV HomeScreenTv (см. Main.kt); этот файл оставлен как
+ * референс для сравнения и не подключён к навигации. Не добавляйте сюда
+ * новые функции — переносите их в shared/jvmShared/ui/tv.
+ */
+
 /**
  * Пункты бокового меню ПК. Секции контента (isAction = false) переключают
  * содержимое главной страницы, action-пункты открывают отдельные экраны/листы.

@@ -66,7 +66,7 @@ class PlayerPreferences(
   // New: autoplay next video when current file ends
   val autoplayNextVideo = preferenceStore.getBoolean("autoplay_next_video", true)
 
-  val autoPiPOnNavigation = preferenceStore.getBoolean("auto_pip_on_navigation", false)
+  val autoPiPOnNavigation = preferenceStore.getBoolean("auto_pip_on_navigation", true)
 
   val keepScreenOnWhenPaused = preferenceStore.getBoolean("keep_screen_on_when_paused", false)
 
