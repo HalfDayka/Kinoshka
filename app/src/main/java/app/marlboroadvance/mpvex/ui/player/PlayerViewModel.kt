@@ -1782,6 +1782,7 @@ class PlayerViewModel(
   // ==================== Playlist Management ====================
 
   override fun hasPlaylistSupport(): Boolean {
+    if (_animeEpisodes.value.size > 1) return true
     val playlistModeEnabled = playerPreferences.playlistMode.get()
     return playlistModeEnabled && ((host as? PlayerActivity)?.playlist?.isNotEmpty() ?: false)
   }
@@ -2107,16 +2108,22 @@ class PlayerViewModel(
     }
   }
 
-  override fun hasNext(): Boolean = (host as? PlayerActivity)?.hasNext() ?: false
+  override fun hasNext(): Boolean =
+    if (_animeEpisodes.value.size > 1) episodeAtOffsetOrNull(1) != null
+    else (host as? PlayerActivity)?.hasNext() ?: false
 
-  override fun hasPrevious(): Boolean = (host as? PlayerActivity)?.hasPrevious() ?: false
+  override fun hasPrevious(): Boolean =
+    if (_animeEpisodes.value.size > 1) episodeAtOffsetOrNull(-1) != null
+    else (host as? PlayerActivity)?.hasPrevious() ?: false
 
   override fun playNext() {
-    (host as? PlayerActivity)?.playNext()
+    if (_animeEpisodes.value.size > 1) playNextEpisode()
+    else (host as? PlayerActivity)?.playNext()
   }
 
   override fun playPrevious() {
-    (host as? PlayerActivity)?.playPrevious()
+    if (_animeEpisodes.value.size > 1) playPreviousEpisode()
+    else (host as? PlayerActivity)?.playPrevious()
   }
 
   // ==================== Episode navigation (аниме/сериалы) ====================
@@ -2305,4 +2312,5 @@ fun <T> Flow<T>.collectAsState(
     property: KProperty<*>,
   ) = value
 }
+
 
