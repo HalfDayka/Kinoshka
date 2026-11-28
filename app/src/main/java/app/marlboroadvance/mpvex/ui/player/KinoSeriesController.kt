@@ -15,6 +15,12 @@ import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import hd.kinoshka.app.data.model.AnimeMediaStream
+import hd.kinoshka.app.data.model.MovieEpisodeRef
+import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
+import hd.kinoshka.app.data.playback.MovieNativeLauncher
+import hd.kinoshka.app.data.source.DdbbStreamResolver
+import hd.kinoshka.app.data.source.WebmasterStreamSources
 import kotlinx.serialization.json.Json
 
 /** Movie-series extras, season/episode/voiceover UI wiring and stream handoff. */
@@ -65,7 +71,7 @@ class KinoSeriesController(
     // Only dubs that actually carry the CURRENT episode: the catalog lists every dub of the
     // whole series, but each dub covers its own episode subset — offering the rest produced
     // "unavailable voiceover" picks.
-    val translations = activity.seriesTranslationsFor(context, context.currentEpisode)
+    val translations = seriesTranslationsFor(context, context.currentEpisode)
     // Preferred-start (ddbb only): highlight + usage record follow the remembered favorite
     // dub; kodik contexts can't attribute the resolved stream to a dub, so they keep first.
     val rememberedId = if (context.isDirectSource) activity.rememberedDubId(translations) else null
@@ -128,7 +134,7 @@ class KinoSeriesController(
         if (activeContext.isDirectSource) {
           // ddbb/turbo catalog: every candidate carries ready CDN urls — no HLS extraction.
           val requestedTrId = activity.featureViewModel.currentAnimeTranslationId.value
-          val picked = activity.pickDirectSeriesStream(activeContext, selected, requestedTrId, allowFallback = true)
+          val picked = pickDirectSeriesStream(activeContext, selected, requestedTrId, allowFallback = true)
           withContext(Dispatchers.Main) {
             if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
             if (picked != null) {
@@ -149,7 +155,7 @@ class KinoSeriesController(
                 selected.episodeNumber,
               )
               // Overlay clears on MPV_EVENT_FILE_LOADED, once the new file really buffers.
-              activity.applyMovieSeriesStream(
+              applyMovieSeriesStream(
                 stream, updatedContext,
                 UserStateStore(activity).getPreferredQuality(), trId,
                 // Следующая серия — новый файл: позицию прошлой серии не переносим.
@@ -194,7 +200,7 @@ class KinoSeriesController(
                 selected.seasonNumber,
                 selected.episodeNumber,
               )
-              activity.applyMovieSeriesStream(result.stream, updatedContext, UserStateStore(activity).getPreferredQuality())
+              applyMovieSeriesStream(result.stream, updatedContext, UserStateStore(activity).getPreferredQuality())
             } else {
               activity.finishStreamLoadIndicator()
               Toast.makeText(activity, "Не удалось открыть выбранную серию", Toast.LENGTH_SHORT).show()
@@ -209,7 +215,7 @@ class KinoSeriesController(
       if (trId == activity.featureViewModel.currentAnimeTranslationId.value) return@translationSelected
       activeContext.candidates.firstOrNull { it.translationId == trId }?.let { dub ->
         activity.recordPlaybackUsage(
-          activity.seriesTranslationsFor(activeContext, activeContext.currentEpisode)
+          seriesTranslationsFor(activeContext, activeContext.currentEpisode)
             .firstOrNull { it.translationId == trId }?.source
             ?: if (activeContext.isDirectSource) AnimeSourceType.DDBB else AnimeSourceType.KODIK,
           dub.translationTitle ?: trId,
@@ -224,7 +230,7 @@ class KinoSeriesController(
         if (activeContext.isDirectSource) {
           // Strict: the user tapped a SPECIFIC dub — silently playing another one's audio is
           // exactly the "several dubs sound the same" bug. Absent episode → toast, keep playing.
-          val picked = activity.pickDirectSeriesStream(activeContext, activeContext.currentEpisode, trId, allowFallback = false)
+          val picked = pickDirectSeriesStream(activeContext, activeContext.currentEpisode, trId, allowFallback = false)
           withContext(Dispatchers.Main) {
             if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
             if (picked != null) {
@@ -232,7 +238,7 @@ class KinoSeriesController(
               val updatedContext = activeContext.copy(audioTrackIndex = stream.audioTrackIndex)
               activity.movieSeriesContext = updatedContext
               activity.currentAnimeStream = stream
-              activity.applyMovieSeriesStream(
+              applyMovieSeriesStream(
                 stream, updatedContext,
                 UserStateStore(activity).getPreferredQuality(), trId,
                 preservePosition = true
@@ -252,7 +258,7 @@ class KinoSeriesController(
             if (result is MovieStreamResult.Success) {
               activity.movieSeriesContext = activeContext
               activity.currentAnimeStream = result.stream
-              activity.applyMovieSeriesStream(
+              applyMovieSeriesStream(
                 result.stream,
                 activeContext,
                 UserStateStore(activity).getPreferredQuality(),
@@ -302,13 +308,205 @@ class KinoSeriesController(
         return@qualitySelected
       }
       activity.pendingSeekPosition = MPVLib.getPropertyDouble("time-pos") ?: 0.0
-      // Tracked so a dead variant url auto-retries; the retry re-runs activity.applyMovieSeriesStream
+      // Tracked so a dead variant url auto-retries; the retry re-runs applyMovieSeriesStream
       // directly — it has no duplicate guard, unlike this callback (the first attempt already
       // updated currentAnimeQualityId, and a guarded re-issue used to no-op into a black screen).
-      activity.beginTrackedStreamLoad(retry = { activity.applyMovieSeriesStream(stream, activeContext, quality) })
-      activity.applyMovieSeriesStream(stream, activeContext, quality)
+      activity.beginTrackedStreamLoad(retry = { applyMovieSeriesStream(stream, activeContext, quality) })
+      applyMovieSeriesStream(stream, activeContext, quality)
     }
   }
 
+    fun refreshSeriesVoiceoverRows() {
+    val current = activity.movieSeriesContext ?: return
+    if (!current.isDirectSource) return
+    val fresh = hd.kinoshka.app.data.model.MovieSeriesContextStore.get(current.kinopoiskId) ?: return
+    if (fresh.candidates.size <= current.candidates.size) return
+    activity.movieSeriesContext = fresh
+    activity.featureViewModel.setAnimeData(
+      fresh.episodes.map { episode ->
+        AnimeEpisode(
+          number = episode.playerEpisodeKey,
+          title = episode.title?.takeIf(String::isNotBlank),
+          link = episode.playerUrl,
+          season = episode.seasonNumber
+        )
+      },
+      seriesTranslationsFor(fresh, fresh.currentEpisode),
+      activity.featureViewModel.currentAnimeEpisodeNumber.value,
+      activity.featureViewModel.currentAnimeTranslationId.value,
+      activity.featureViewModel.animeQualities.value,
+      activity.featureViewModel.currentAnimeQualityId.value
+    )
+    Log.i(TAG, "Late series merge: +${fresh.candidates.size - current.candidates.size} dubs joined the dropdown")
   }
+
+  suspend fun pickDirectSeriesStream(
+    context: MovieSeriesPlaybackContext,
+    episode: MovieEpisodeRef,
+    translationId: String?,
+    allowFallback: Boolean,
+  ): Pair<AnimeMediaStream, String>? {
+    val dubs = context.candidates.filter { !it.translationId.isNullOrBlank() }
+    if (dubs.isEmpty()) return null
+    val ordered = if (allowFallback) {
+      dubs.filter { it.translationId == translationId } + dubs.filter { it.translationId != translationId }
+    } else {
+      dubs.filter { it.translationId == translationId }
+    }
+    for (dub in ordered) {
+      val ref = dub.episodes.firstOrNull {
+        it.seasonNumber == episode.seasonNumber && it.episodeNumber == episode.episodeNumber
+      } ?: continue
+      val url = ref.playerUrl
+      if (url.isBlank()) continue
+      if (hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(url)) {
+        val stream = hd.kinoshka.app.data.source.VideoHubApi.resolveLazy(url)
+        if (stream != null) return stream to dub.translationId!!
+        continue
+      }
+      if (hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(url)) {
+        // A null first harvest usually means a cold WebView, not a dead episode: retry once
+        // with a fresh one before this dub is skipped.
+        val harvested = activity.resolveAllohaPlaybackStream(url)
+        if (harvested != null) return harvested to dub.translationId!!
+        continue
+      }
+      val catalogue = LinkedHashMap(DdbbStreamResolver.directQualities(context.kinopoiskId, url).orEmpty())
+      // Per-url headers: a merged direct catalog carries dubs from several providers whose
+      // urls need different headers (turbo requires its embed's Referer, VideoCDN none).
+      val headers = DdbbStreamResolver.directHeaders(context.kinopoiskId, url).ifEmpty { context.directHeaders }
+      // Collaps rows are per-audio-rendition dubs ("collaps:0", "collaps:1", …); carry the
+      // index so mpv selects the matching audio track, not always the first one.
+      val audioIndex = dub.translationId
+        ?.takeIf { it.startsWith("collaps:") }
+        ?.substringAfterLast(':')
+        ?.toIntOrNull()
+      // Same fast-start ladder as the picker: one video variant + one audio rendition per
+      // quality. Without it every episode switch fell back to the slow full master.
+      val qualities = if (audioIndex != null) {
+        WebmasterStreamSources.collapsQualityLadder(url, audioIndex, headers) ?: catalogue
+      } else {
+        catalogue
+      }
+      val bestKey = QUALITY_PREFERENCE_DESC.firstOrNull { qualities.containsKey(it) }
+      val stream = AnimeMediaStream(
+        // Original provider URL stays the fallback/cast target; Auto resolves the concrete
+        // rung (Collaps EDL) from the ladder.
+        url = url,
+        qualities = qualities,
+        headers = headers,
+        quality = bestKey ?: "Auto",
+        audioTrackIndex = audioIndex
+      )
+      return stream to dub.translationId!!
+    }
+    return null
+  }
+
+  fun seriesTranslationsFor(
+    context: MovieSeriesPlaybackContext,
+    episode: MovieEpisodeRef,
+  ): List<FlatTranslation> =
+    context.candidates
+      .filter { candidate ->
+        !candidate.translationId.isNullOrBlank() && candidate.episodes.any {
+          it.seasonNumber == episode.seasonNumber && it.episodeNumber == episode.episodeNumber
+        }
+      }
+      .map { dub ->
+        // DIRECT series catalogs carry the concrete provider per dub (Turbo/HDRezka/…,
+        // from the source-namespaced dubId) — a blanket DDBB put every dub under one
+        // chip, while hardcoding KODIK did the same for Kodik ("у сериалов вся озвучка Kodik").
+        // splitDubTrack also strips "(субтитры)"/Original markers into proper types.
+        val rawTitle = dub.translationTitle ?: dub.translationId.orEmpty()
+        val (dubTitle, kind) = MovieNativeLauncher.splitDubTrack(rawTitle)
+        // Бейдж качества в «Вариантах озвучки»: у direct-источника лучший рунг серии
+        // лежит в кэшированной лестнице turbo-каталога; у Kodik данных о качестве нет.
+        val best = if (context.isDirectSource) {
+          dub.episodes.firstOrNull {
+            it.seasonNumber == episode.seasonNumber && it.episodeNumber == episode.episodeNumber
+          }?.playerUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            val ladder = hd.kinoshka.app.data.source.VideoHubApi.cachedLadderFor(url)
+              ?: DdbbStreamResolver.directQualities(context.kinopoiskId, url)
+            ladder?.let { QUALITY_PREFERENCE_DESC.firstOrNull { rung -> it.containsKey(rung) } }
+          }
+        } else null
+        FlatTranslation(
+          source = if (context.isDirectSource)
+            hd.kinoshka.app.data.source.PlaybackSources.animeSourceTypeForDubId(dub.translationId.orEmpty())
+          else AnimeSourceType.KODIK,
+          translationId = dub.translationId ?: rawTitle,
+          title = if (rawTitle.isBlank()) "Озвучка" else dubTitle,
+          type = kind,
+          episodes = if (best == null) emptyList()
+          else listOf(AnimeEpisode(number = episode.playerEpisodeKey, maxQuality = best))
+        )
+      }
+
+  fun applyMovieSeriesStream(
+    stream: AnimeMediaStream,
+    context: MovieSeriesPlaybackContext,
+    requestedQuality: String,
+    translationId: String? = null,
+    preservePosition: Boolean = false,
+  ) {
+    if (preservePosition) {
+      MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { activity.pendingSeekPosition = it }
+    }
+    val effectiveQuality = requestedQuality.takeIf { it != "Auto" && stream.qualities.containsKey(it) } ?: "Auto"
+    // Same Auto guard as setQualityOnlyMovieExtras: a literal Auto entry can be an unplayable
+    // master URL — Auto resolves the best concrete rung (Collaps: a two-stream EDL).
+    val url = if (effectiveQuality == "Auto") activity.autoPlaybackUrl(stream)
+      else stream.qualities[effectiveQuality] ?: stream.url
+    val episode = context.currentEpisode
+    activity.pendingMovieFileName = "${context.displayTitle} • S${episode.seasonNumber}E${episode.episodeNumber}"
+    activity.pendingMovieMediaIdentifier = "ks_series_${context.kinopoiskId}_s${episode.seasonNumber}e${episode.episodeNumber}"
+    MPVLib.setPropertyString("media-title", activity.pendingMovieFileName)
+    activity.applyAnimeTransportOptions(false)
+    activity.applyHttpHeaders(stream.headers)
+    val uiEpisodes = context.episodes.map {
+      // NAMED args: AnimeEpisode's 4th positional is `id`, not `season` — passing seasonNumber
+      // positionally silently nulled every row's season and broke the episode-list filter.
+      AnimeEpisode(
+        number = it.playerEpisodeKey,
+        title = it.title?.takeIf { name -> name.isNotBlank() },
+        link = it.playerUrl,
+        season = it.seasonNumber
+      )
+    }
+    // Re-filter the dub list for the NEW episode (each dub covers its own episode subset) and
+    // keep the highlight on the dub that is actually playing.
+    val availableTranslations = seriesTranslationsFor(context, episode)
+    val highlightId = translationId
+      ?.takeIf { trId -> availableTranslations.any { it.translationId == trId } }
+      ?: availableTranslations.firstOrNull()?.translationId
+      ?: translationId
+      ?: activity.featureViewModel.currentAnimeTranslationId.value
+    activity.featureViewModel.setAnimeData(
+      uiEpisodes,
+      availableTranslations,
+      episode.playerEpisodeKey,
+      highlightId,
+      stream.qualities,
+      effectiveQuality,
+    )
+    activity.featureViewModel.setAnimeSeasons(
+      context.episodes.map { it.seasonNumber }.distinct().sorted(),
+      episode.seasonNumber,
+    )
+    activity.currentPlayingUrl = url
+    // Качество-меню и watchdog читают activity.currentAnimeStream — без обновления первое нажатие
+    // качества после запуска сериала молча игнорировалось (поле было null до первого
+    // переключения озвучки/серии), а авто-спуск рунга вообще не работал.
+    activity.currentAnimeStream = stream
+    // An EDL carries its chosen audio rendition already; an index into the old master would
+    // point at a track that no longer exists.
+    activity.pendingAudioTrackIndex = if (url.startsWith("edl://")) null
+      else context.audioTrackIndex ?: stream.audioTrackIndex
+    activity.updateAutoRungHint(stream.qualities, url)
+    activity.mpvLoadFile(url, "replace")
+  }
+
+
+}
 

@@ -108,5 +108,6 @@ registration, remote-control intent). `PlayerActivity` passes a lazy state snaps
 Quality ladder helpers and QOM quality switching live in `KinoQualityController`;
 source ladders, headers, lazy-link resolution, QOM voiceover loading and
 cross-source fallback live in `KinoSourceController`. Anime extras, catalog wiring and episode/voiceover/quality callbacks live in
-`KinoAnimeController`; movie-series extras and episode/voiceover/quality UI live
-in `KinoSeriesController`.
+`KinoAnimeController`; movie-series extras, episode/voiceover/quality UI and the
+series stream helpers (`seriesTranslationsFor`, `pickDirectSeriesStream`,
+`applyMovieSeriesStream`) live in `KinoSeriesController`.
