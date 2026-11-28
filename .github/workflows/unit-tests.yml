@@ -30,7 +30,8 @@ jobs:
       - name: Unit tests (Kotlin fallback, no Rust)
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest -Pkino.rust.skip=true --no-daemon --stacktrace
+          ./gradlew :app:testDebugUnitTest -Pkino.rust.skip=true -Pmpvox.rust.skip=true --no-daemon --stacktrace
+
 
 
 
