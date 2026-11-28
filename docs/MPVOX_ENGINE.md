@@ -107,5 +107,6 @@ registration, remote-control intent). `PlayerActivity` passes a lazy state snaps
 (intent, movie-series context, active stream, title). PENDING_MOVIE resolve/retry now lives in `KinoPendingMovieController`.
 Quality ladder helpers and QOM quality switching live in `KinoQualityController`;
 source ladders, headers, lazy-link resolution, QOM voiceover loading and
-cross-source fallback live in `KinoSourceController`. Anime extras, catalog wiring
-and episode/voiceover/quality callbacks live in `KinoAnimeController`.
+cross-source fallback live in `KinoSourceController`. Anime extras, catalog wiring and episode/voiceover/quality callbacks live in
+`KinoAnimeController`; movie-series extras and episode/voiceover/quality UI live
+in `KinoSeriesController`.

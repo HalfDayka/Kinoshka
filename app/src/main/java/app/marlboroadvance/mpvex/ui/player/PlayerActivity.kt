@@ -108,6 +108,16 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   private var playbackHooks: hd.kinoshka.app.player.KinoPlaybackHooks? = null
 
   /** Chromecast lifecycle; the latest activity state is read lazily. */
+  private val seriesController by lazy { KinoSeriesController(this) }
+
+  internal fun setupMovieSeriesControls(
+    context: MovieSeriesPlaybackContext,
+    currentQuality: String,
+    preferredTranslationId: String? = null,
+  ) {
+    seriesController.setupControls(context, currentQuality, preferredTranslationId)
+  }
+
   private val animeController by lazy { KinoAnimeController(this) }
 
   private val pendingMovieController by lazy { KinoPendingMovieController(this) }
@@ -185,7 +195,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
   /** Headers of the active stream; kept after load so auto-retry can re-create the proxy route. */
   internal var lastStreamHeaders: Map<String, String> = emptyMap()
-  private var movieSeriesContext: MovieSeriesPlaybackContext? = null
+  internal var movieSeriesContext: MovieSeriesPlaybackContext? = null
 
   // PENDING_MOVIE launches stay "pending" in the intent forever; once the background resolve
   // succeeds the activity effectively plays as QUALITY_ONLY_MOVIE or MOVIE_SERIES, and progress
@@ -451,7 +461,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     setupPipHelper()
 
     animeController.setExtras(intent.extras)
-    setMovieSeriesExtras(intent.extras)
+    seriesController.setExtras(intent.extras)
     setQualityOnlyMovieExtras(intent.extras)
     pendingMovieController.setExtras(intent.extras)
     startPlaybackProgressLoop()
@@ -1292,297 +1302,11 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * to the next dub/provider. Each boot is bounded: a dead embed must not hold the player's
    * spinner for the resolver's full internal retry budget.
    */
-  private fun setMovieSeriesExtras(extras: Bundle?) {
-    extras ?: return
-    // Preferred: in-process store (the full context is too large for an intent transaction);
-    // fallback: the legacy JSON extra for small contexts.
-    val context: MovieSeriesPlaybackContext = extras.getInt("movie_series_kp_id", 0)
-      .takeIf { it > 0 }
-      ?.let { hd.kinoshka.app.data.model.MovieSeriesContextStore.get(it) }
-      ?: run {
-        val contextJson = extras.getString("movie_series_context") ?: return
-        runCatching { Json.decodeFromString<MovieSeriesPlaybackContext>(contextJson) }
-          .onFailure { Log.e(TAG, "Failed to decode movie series context", it) }
-          .getOrNull() ?: return
-      }
-    movieSeriesContext = context
-    setupMovieSeriesControls(
-      context,
-      extras.getString("anime_current_quality") ?: "Auto",
-      extras.getString("anime_current_translation_id")
-    )
-  }
-
   /**
    * Seasons/episodes/dubs/quality dropdown wiring for MOVIE_SERIES playback. Shared by the
    * intent-extras path ([setMovieSeriesExtras]) and the PENDING_MOVIE background resolve —
    * without it the pending path renders populated dropdowns whose taps invoke null callbacks.
    */
-  internal fun setupMovieSeriesControls(
-    context: MovieSeriesPlaybackContext,
-    currentQuality: String,
-    preferredTranslationId: String? = null,
-  ) {
-    movieSeriesContext = context
-
-    val uiEpisodes = context.episodes.map { episode ->
-      AnimeEpisode(
-        number = episode.playerEpisodeKey,
-        // Row layout: title line is "Сезон N, серия N" (built in the dropdown), the t1 name
-        // rides in `title` and renders as the subtitle line.
-        title = episode.title?.takeIf { it.isNotBlank() },
-        link = episode.playerUrl,
-        season = episode.seasonNumber,
-      )
-    }
-    // Only dubs that actually carry the CURRENT episode: the catalog lists every dub of the
-    // whole series, but each dub covers its own episode subset — offering the rest produced
-    // "unavailable voiceover" picks.
-    val translations = seriesTranslationsFor(context, context.currentEpisode)
-    // Preferred-start (ddbb only): highlight + usage record follow the remembered favorite
-    // dub; kodik contexts can't attribute the resolved stream to a dub, so they keep first.
-    val rememberedId = if (context.isDirectSource) rememberedDubId(translations) else null
-    // The dub the user picked in the movie picker must win over the remembered favorite.
-    val requestedId = preferredTranslationId?.takeIf { id ->
-      translations.any { it.translationId == id }
-    }
-    val currentTranslationId = requestedId ?: rememberedId ?: translations.firstOrNull()?.translationId
-    // Launch-time renewal: record the dub that actually starts playback (picker choice or the
-    // remembered favorite), so the Continue card and the dub list can rank it next time.
-    val launchId = requestedId ?: rememberedId
-    launchId?.let { trId ->
-      context.candidates.firstOrNull { it.translationId == trId }?.let { dub ->
-        recordPlaybackUsage(
-          translations.firstOrNull { it.translationId == trId }?.source
-            ?: if (context.isDirectSource) AnimeSourceType.DDBB else AnimeSourceType.KODIK,
-          dub.translationTitle ?: trId,
-          dubMemoryMediaKey(context.kinopoiskId)
-        )
-      }
-    }
-
-    viewModel.setAnimeData(
-      uiEpisodes,
-      translations,
-      context.currentEpisode.playerEpisodeKey,
-      currentTranslationId,
-      currentAnimeStream?.qualities.orEmpty(),
-      currentQuality,
-    )
-
-    // Season dropdown: distinct seasons from the episode metadata; picking a season only
-    // re-filters the episode list (no playback change) until an episode is chosen.
-    val seasons = context.episodes.map { it.seasonNumber }.distinct().sorted()
-    viewModel.setAnimeSeasons(seasons, context.currentEpisode.seasonNumber)
-    // Галочки «просмотрено» в списке серий повторяют отметку из библиотечного «Прогресса просмотра».
-    libraryProfileKey()?.let { key ->
-      val profile = UserStateStore(this).getProfile(key)
-      viewModel.setWatchedSeriesProgress(profile?.watchedSeasons ?: 0, profile?.watchedEpisodes ?: 0)
-    }
-    viewModel.onAnimeSeasonSelected = seasonSelected@{ season ->
-      if (season == viewModel.currentAnimeSeason.value) return@seasonSelected
-      viewModel.setAnimeSeasons(seasons, season)
-    }
-    startAutoQualityWatchdog()
-
-    viewModel.onAnimeEpisodeSelected = episodeSelected@{ episodeKey ->
-      val activeContext = movieSeriesContext ?: return@episodeSelected
-      if (episodeKey == activeContext.currentEpisode.playerEpisodeKey) return@episodeSelected
-      // Same race as the anime path: a manual episode jump must cancel the pending auto-next.
-      cancelNextEpisodeCountdown()
-      val selected = activeContext.episodes.firstOrNull { it.playerEpisodeKey == episodeKey } ?: return@episodeSelected
-      // Commit the outgoing episode's watched state while its identifier still points at it.
-      flushOutgoingEpisodeProgress()
-      beginStreamLoadIndicator()
-      pendingSeekPosition = null
-      suppressAutoResumeOnce = true
-      val launchGen = nativeLaunchGeneration
-      lifecycleScope.launch(Dispatchers.IO) {
-        if (activeContext.isDirectSource) {
-          // ddbb/turbo catalog: every candidate carries ready CDN urls — no HLS extraction.
-          val requestedTrId = viewModel.currentAnimeTranslationId.value
-          val picked = pickDirectSeriesStream(activeContext, selected, requestedTrId, allowFallback = true)
-          withContext(Dispatchers.Main) {
-            if (launchGen != nativeLaunchGeneration || isFinishing || isDestroyed) return@withContext
-            if (picked != null) {
-              val (stream, trId) = picked
-              val updatedContext = activeContext.copy(
-                currentEpisode = selected.copy(playerUrl = stream.url),
-                audioTrackIndex = stream.audioTrackIndex ?: activeContext.audioTrackIndex
-              )
-              movieSeriesContext = updatedContext
-              currentAnimeStream = stream
-              viewModel.setAnimeSeasons(
-                updatedContext.episodes.map { it.seasonNumber }.distinct().sorted(),
-                selected.seasonNumber,
-              )
-              UserStateStore(this@PlayerActivity).updateSeriesProgress(
-                updatedContext.kinopoiskId,
-                selected.seasonNumber,
-                selected.episodeNumber,
-              )
-              // Overlay clears on MPV_EVENT_FILE_LOADED, once the new file really buffers.
-              applyMovieSeriesStream(
-                stream, updatedContext,
-                UserStateStore(this@PlayerActivity).getPreferredQuality(), trId,
-                // Следующая серия — новый файл: позицию прошлой серии не переносим.
-                // preservePosition нужен только смене озвучки/качества той же серии.
-                preservePosition = false
-              )
-              if (trId != requestedTrId) {
-                // The current dub doesn't cover this episode and another one was substituted —
-                // say so, otherwise the user hears a "wrong" voiceover with no explanation.
-                val fromName = activeContext.candidates
-                  .firstOrNull { it.translationId == requestedTrId }?.translationTitle ?: requestedTrId
-                val toName = activeContext.candidates
-                  .firstOrNull { it.translationId == trId }?.translationTitle ?: trId
-                Toast.makeText(
-                  this@PlayerActivity,
-                  "Озвучки «$fromName» нет для этой серии — включена «$toName»",
-                  Toast.LENGTH_LONG
-                ).show()
-              }
-            } else {
-              finishStreamLoadIndicator()
-              Toast.makeText(this@PlayerActivity, "Не удалось открыть выбранную серию", Toast.LENGTH_SHORT).show()
-            }
-          }
-        } else {
-          val result = MovieStreamResolver.resolveEpisode(
-            activeContext.request, selected, activeContext.candidates,
-            translationId = viewModel.currentAnimeTranslationId.value,
-          )
-          withContext(Dispatchers.Main) {
-            if (launchGen != nativeLaunchGeneration || isFinishing || isDestroyed) return@withContext
-            if (result is MovieStreamResult.Success) {
-              val updatedContext = activeContext.copy(currentEpisode = selected)
-              movieSeriesContext = updatedContext
-              currentAnimeStream = result.stream
-              viewModel.setAnimeSeasons(
-                updatedContext.episodes.map { it.seasonNumber }.distinct().sorted(),
-                selected.seasonNumber,
-              )
-              UserStateStore(this@PlayerActivity).updateSeriesProgress(
-                updatedContext.kinopoiskId,
-                selected.seasonNumber,
-                selected.episodeNumber,
-              )
-              applyMovieSeriesStream(result.stream, updatedContext, UserStateStore(this@PlayerActivity).getPreferredQuality())
-            } else {
-              finishStreamLoadIndicator()
-              Toast.makeText(this@PlayerActivity, "Не удалось открыть выбранную серию", Toast.LENGTH_SHORT).show()
-            }
-          }
-        }
-      }
-    }
-
-    viewModel.onAnimeTranslationSelected = translationSelected@{ trId ->
-      val activeContext = movieSeriesContext ?: return@translationSelected
-      if (trId == viewModel.currentAnimeTranslationId.value) return@translationSelected
-      activeContext.candidates.firstOrNull { it.translationId == trId }?.let { dub ->
-        recordPlaybackUsage(
-          seriesTranslationsFor(activeContext, activeContext.currentEpisode)
-            .firstOrNull { it.translationId == trId }?.source
-            ?: if (activeContext.isDirectSource) AnimeSourceType.DDBB else AnimeSourceType.KODIK,
-          dub.translationTitle ?: trId,
-          dubMemoryMediaKey(activeContext.kinopoiskId)
-        )
-      }
-      // Commit progress of the outgoing stream, then re-resolve the SAME episode under the new dub.
-      flushOutgoingEpisodeProgress()
-      beginStreamLoadIndicator()
-      val launchGen = nativeLaunchGeneration
-      lifecycleScope.launch(Dispatchers.IO) {
-        if (activeContext.isDirectSource) {
-          // Strict: the user tapped a SPECIFIC dub — silently playing another one's audio is
-          // exactly the "several dubs sound the same" bug. Absent episode → toast, keep playing.
-          val picked = pickDirectSeriesStream(activeContext, activeContext.currentEpisode, trId, allowFallback = false)
-          withContext(Dispatchers.Main) {
-            if (launchGen != nativeLaunchGeneration || isFinishing || isDestroyed) return@withContext
-            if (picked != null) {
-              val (stream, _) = picked
-              val updatedContext = activeContext.copy(audioTrackIndex = stream.audioTrackIndex)
-              movieSeriesContext = updatedContext
-              currentAnimeStream = stream
-              applyMovieSeriesStream(
-                stream, updatedContext,
-                UserStateStore(this@PlayerActivity).getPreferredQuality(), trId,
-                preservePosition = true
-              )
-            } else {
-              finishStreamLoadIndicator()
-              Toast.makeText(this@PlayerActivity, "Озвучка недоступна для этой серии", Toast.LENGTH_SHORT).show()
-            }
-          }
-        } else {
-          val result = MovieStreamResolver.resolveEpisode(
-            activeContext.request, activeContext.currentEpisode, activeContext.candidates,
-            translationId = trId,
-          )
-          withContext(Dispatchers.Main) {
-            if (launchGen != nativeLaunchGeneration || isFinishing || isDestroyed) return@withContext
-            if (result is MovieStreamResult.Success) {
-              movieSeriesContext = activeContext
-              currentAnimeStream = result.stream
-              applyMovieSeriesStream(
-                result.stream,
-                activeContext,
-                UserStateStore(this@PlayerActivity).getPreferredQuality(),
-                trId,
-                // Смена озвучки той же серии: остаёмся на текущей минуте.
-                preservePosition = true
-              )
-            } else {
-              finishStreamLoadIndicator()
-              Toast.makeText(this@PlayerActivity, "Озвучка недоступна для этой серии", Toast.LENGTH_SHORT).show()
-            }
-          }
-        }
-      }
-    }
-
-    viewModel.onAnimeQualitySelected = qualitySelected@{ quality ->
-      val activeContext = movieSeriesContext ?: return@qualitySelected
-      val stream = currentAnimeStream ?: return@qualitySelected
-      if (quality == viewModel.currentAnimeQualityId.value) return@qualitySelected
-      UserStateStore(this).setPreferredQuality(quality)
-      // Выбран уже играющий рунг (в т.ч. Auto·1080 → 1080): закрепляем выбор без перезагрузки.
-      if (quality != "Auto" && isQualityRungPlaying(stream, quality)) {
-        viewModel.setAnimeData(
-          viewModel.animeEpisodes.value,
-          viewModel.animeTranslations.value,
-          viewModel.currentAnimeEpisodeNumber.value,
-          viewModel.currentAnimeTranslationId.value,
-          stream.qualities,
-          quality,
-        )
-        return@qualitySelected
-      }
-      // Бесшовная смена (video-add + swap) — до общей перезагрузки.
-      val effectiveQuality = quality.takeIf { it != "Auto" && stream.qualities.containsKey(it) } ?: "Auto"
-      if (switchQualitySeamlessly(stream, effectiveQuality)) {
-        viewModel.setAnimeData(
-          viewModel.animeEpisodes.value,
-          viewModel.animeTranslations.value,
-          viewModel.currentAnimeEpisodeNumber.value,
-          viewModel.currentAnimeTranslationId.value,
-          stream.qualities,
-          effectiveQuality,
-        )
-        updateAutoRungHint(stream.qualities, currentPlayingUrl)
-        startAutoQualityWatchdog()
-        return@qualitySelected
-      }
-      pendingSeekPosition = MPVLib.getPropertyDouble("time-pos") ?: 0.0
-      // Tracked so a dead variant url auto-retries; the retry re-runs applyMovieSeriesStream
-      // directly — it has no duplicate guard, unlike this callback (the first attempt already
-      // updated currentAnimeQualityId, and a guarded re-issue used to no-op into a black screen).
-      beginTrackedStreamLoad(retry = { applyMovieSeriesStream(stream, activeContext, quality) })
-      applyMovieSeriesStream(stream, activeContext, quality)
-    }
-  }
-
   /**
    * Resolves a direct-source (ddbb/turbo) episode under [translationId]: picks that dub's own
    * CDN url from the context candidates. The concrete quality ladder rides along from the
@@ -3855,7 +3579,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
     // Per-title catalogs and dropdown wiring (same order as onCreate).
     animeController.setExtras(intent.extras)
-    setMovieSeriesExtras(intent.extras)
+    seriesController.setExtras(intent.extras)
     setQualityOnlyMovieExtras(intent.extras)
     pendingMovieController.setExtras(intent.extras)
 
@@ -4378,6 +4102,9 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
+
+
 
 
 
