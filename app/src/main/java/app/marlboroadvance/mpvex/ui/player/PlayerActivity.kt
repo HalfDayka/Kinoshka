@@ -108,6 +108,8 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   private var playbackHooks: hd.kinoshka.app.player.KinoPlaybackHooks? = null
 
   /** Chromecast lifecycle; the latest activity state is read lazily. */
+  private val animeController by lazy { KinoAnimeController(this) }
+
   private val pendingMovieController by lazy { KinoPendingMovieController(this) }
 
   private val castController by lazy {
@@ -175,14 +177,14 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // Collaps exposes several audio renditions inside one HLS master; the chosen dub carries
   // its zero-based index and we apply it once mpv has built the track list.
   private var pendingAudioTrackIndex: Int? = null
-  private var currentAnimeSourceType: AnimeSourceType = AnimeSourceType.KODIK
+  internal var currentAnimeSourceType: AnimeSourceType = AnimeSourceType.KODIK
   internal var currentAnimeStream: AnimeMediaStream? = null
 
   /** Headers of the stream about to be loaded; used by the Rust HLS proxy. */
   private var pendingHttpHeaders: Map<String, String> = emptyMap()
 
   /** Headers of the active stream; kept after load so auto-retry can re-create the proxy route. */
-  private var lastStreamHeaders: Map<String, String> = emptyMap()
+  internal var lastStreamHeaders: Map<String, String> = emptyMap()
   private var movieSeriesContext: MovieSeriesPlaybackContext? = null
 
   // PENDING_MOVIE launches stay "pending" in the intent forever; once the background resolve
@@ -211,11 +213,11 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   private var resumePromptDismissJob: kotlinx.coroutines.Job? = null
   // Episode switches are not resumes: even if a stale/wrong position was saved for the next
   // episode, it must start from zero.
-  private var suppressAutoResumeOnce = false
+  internal var suppressAutoResumeOnce = false
 
   // Auto-quality watchdog: while the quality selector sits on "Auto", poll mpv's demuxer cache;
   // sustained stalls step the stream down the quality ladder (best-first) preserving position.
-  private var qualityWatchdogJob: kotlinx.coroutines.Job? = null
+  internal var qualityWatchdogJob: kotlinx.coroutines.Job? = null
   internal var currentPlayingUrl: String? = null
 
   /** PENDING controller access to the shared player fields. */
@@ -448,7 +450,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     setupPlayerControls()
     setupPipHelper()
 
-    setAnimeExtras(intent.extras)
+    animeController.setExtras(intent.extras)
     setMovieSeriesExtras(intent.extras)
     setQualityOnlyMovieExtras(intent.extras)
     pendingMovieController.setExtras(intent.extras)
@@ -947,333 +949,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     addSubtitlesFromExtras(extras)
   }
 
-  private fun setAnimeExtras(extras: Bundle?) {
-    if (extras == null) return
-    val episodesJson = extras.getString("anime_episodes")
-    val translationsJson = extras.getString("anime_translations")
-    val qualitiesJson = extras.getString("anime_qualities")
-    val currentEp = extras.getInt("anime_current_episode", -1).takeIf { it != -1 }
-    val currentTr = extras.getString("anime_current_translation_id")
-    val currentQ = extras.getString("anime_current_quality") ?: "Auto"
-    val shikimoriId = extras.getInt("anime_shikimori_id", 0)
-    val kpId = extras.getInt("movie_kinopoisk_id", 0)
-    val animeTitle = extras.getString("anime_title", "")
-    currentAnimeSourceType = try {
-      AnimeSourceType.valueOf(extras.getString("anime_source_type") ?: AnimeSourceType.KODIK.name)
-    } catch (e: Exception) {
-      AnimeSourceType.KODIK
-    }
-
-    // Preferred: in-process store (long catalogs skip Intent JSON to avoid
-    // TransactionTooLargeException); fallback: the legacy JSON extras for short titles.
-    val stored = hd.kinoshka.app.data.model.AnimeCatalogStore.get(shikimoriId, kpId)
-    val episodes = if (stored != null && (stored.episodes.isNotEmpty() || stored.translations.isNotEmpty())) {
-      stored.episodes
-    } else if (!episodesJson.isNullOrEmpty()) {
-      try { Json.decodeFromString<List<AnimeEpisode>>(episodesJson) } catch (e: Exception) { emptyList() }
-    } else emptyList()
-
-    val translations = if (stored != null && (stored.episodes.isNotEmpty() || stored.translations.isNotEmpty())) {
-      stored.translations
-    } else if (!translationsJson.isNullOrEmpty()) {
-      try { Json.decodeFromString<List<FlatTranslation>>(translationsJson) } catch (e: Exception) { emptyList() }
-    } else emptyList()
-
-    val qualities = if (!qualitiesJson.isNullOrEmpty()) {
-      try { Json.decodeFromString<Map<String, String>>(qualitiesJson) } catch (e: Exception) { emptyMap() }
-    } else emptyMap()
-
-    val initialUrl = extras.getString("anime_auto_url") ?: extras.getString("uri") ?: intent.dataString
-    if (!initialUrl.isNullOrBlank()) {
-      currentAnimeStream = AnimeMediaStream(
-        url = initialUrl,
-        qualities = qualities,
-        headers = headersFromExtras(extras),
-        quality = currentQ,
-      )
-    }
-
-    if (episodes.isNotEmpty() || translations.isNotEmpty()) {
-      // Seasons are a movie-series-only concept; clear stale state from a previous singleTask reuse.
-      viewModel.setAnimeSeasons(emptyList(), null)
-      viewModel.onAnimeSeasonSelected = null
-      // The anime path re-resolves streams on quality change — the URL watchdog is movie-only.
-      qualityWatchdogJob?.cancel()
-      viewModel.setAnimeData(episodes, translations, currentEp, currentTr, qualities, currentQ)
-      val userStateStore = UserStateStore(this)
-      libraryProfileKey()?.let { key ->
-        viewModel.setWatchedEpisodesCount(userStateStore.getProfile(key)?.watchedEpisodes ?: 0)
-      }
-
-      viewModel.onAnimeEpisodeSelected = episodeSelected@{ epNum ->
-        if (epNum == viewModel.currentAnimeEpisodeNumber.value) {
-          Log.d(TAG, "Ignoring duplicate anime episode selection: $epNum")
-          return@episodeSelected
-        }
-        // Manual next/previous (including the player's SkipNext button) must disarm the
-        // end-of-episode countdown; otherwise it fires later and advances one more episode.
-        cancelNextEpisodeCountdown()
-        // The outgoing file keeps its media identifier only until applyAnimeStream swaps it, so
-        // record whether it was watched through before starting the next episode.
-        flushOutgoingEpisodeProgress()
-        // A new episode starts at 0; a leftover voiceover/quality resume must not leak into it.
-        pendingSeekPosition = null
-        suppressAutoResumeOnce = true
-        val shikimoriId = extras.getInt("anime_shikimori_id", 0)
-        val animeTitle = extras.getString("anime_title", "")
-        val srcType = currentAnimeSourceType
-        val trId = viewModel.currentAnimeTranslationId.value ?: currentTr ?: ""
-        val userStateStore = UserStateStore(this)
-        val prefQuality = userStateStore.getPreferredQuality()
-        val launchGen = nativeLaunchGeneration
-
-        // Feed/prepared catalogs already carry direct episode links. Use them before
-        // hitting the resolver, so MPVEX's episode selector works for hentai and
-        // other sources with pre-resolved URLs.
-        val liveTranslations = viewModel.animeTranslations.value.ifEmpty { translations }
-        val liveEpisodes = episodes.ifEmpty {
-          liveTranslations.flatMap { it.episodes }.distinctBy { it.number }
-        }
-        val directEpisode = liveTranslations
-          .firstOrNull { it.translationId == trId }
-          ?.episodes
-          ?.firstOrNull { it.number == epNum }
-        val directUrl = directEpisode?.link?.takeIf(::isDirectPlayableLink)
-        if (directUrl != null) {
-          val directStream = AnimeMediaStream(
-            url = directUrl,
-            qualities = directEpisode.maxQuality
-              ?.let { linkedMapOf(it to directUrl) }
-              ?: emptyMap(),
-            headers = lastStreamHeaders,
-          )
-          fun applyDirect() {
-            applyAnimeStream(
-              directStream, srcType, prefQuality, animeTitle, epNum, trId,
-              liveEpisodes, liveTranslations,
-            )
-          }
-          beginTrackedStreamLoad(retry = { applyDirect() })
-          applyDirect()
-          return@episodeSelected
-        }
-
-        fun resolveAndApply() {
-          lifecycleScope.launch(Dispatchers.IO) {
-            // Local-first: скачанная серия играет из офлайн-библиотеки без сети и резолва.
-            val stream = hd.kinoshka.app.data.download.EpisodeDownloadManager
-              .findLocal(shikimoriId, extras.getInt("movie_kinopoisk_id", 0), srcType.name, trId, epNum)
-              ?.toAnimeMediaStream()
-              ?: AnimeStreamResolver.resolveStream(shikimoriId, animeTitle, srcType, trId, epNum, extras.getInt("movie_kinopoisk_id", 0))
-            withContext(Dispatchers.Main) {
-              if (launchGen != nativeLaunchGeneration || isFinishing || isDestroyed) return@withContext
-              if (stream != null) {
-                applyAnimeStream(stream, srcType, prefQuality, animeTitle, epNum, trId, episodes, translations)
-              } else {
-                finishStreamLoadIndicator()
-              }
-            }
-          }
-        }
-
-        // Tracked load: если mpv признаёт ссылку мёртвой (END_FILE reason=error), авто-retry
-        // резолвит серию заново БЕЗ кэшей — переигранный из кэша подписанный url (okcdn 400
-        // на второй серии) иначе не вылечить.
-        beginTrackedStreamLoad(retry = {
-          AnimeStreamResolver.evictEpisodeResolveCache(shikimoriId, animeTitle, srcType, trId, epNum)
-          if (srcType == AnimeSourceType.SHIKIMORI) {
-            episodes.firstOrNull { it.number == epNum }?.link
-              ?.takeIf { it.isNotBlank() }
-              ?.let { ShikimoriVideoApi.evictResolveCache(it) }
-          }
-          resolveAndApply()
-        })
-        viewModel.setAnimeData(episodes, translations, epNum, trId, viewModel.animeQualities.value, viewModel.currentAnimeQualityId.value)
-        resolveAndApply()
-      }
-
-      viewModel.onAnimeTranslationSelected = translationSelected@{ trId ->
-        if (trId == viewModel.currentAnimeTranslationId.value) {
-          Log.d(TAG, "Ignoring duplicate anime translation selection: $trId")
-          return@translationSelected
-        }
-        val shikimoriId = extras.getInt("anime_shikimori_id", 0)
-        val animeTitle = extras.getString("anime_title", "")
-        val selectedTranslation = viewModel.animeTranslations.value.firstOrNull { it.translationId == trId }
-        selectedTranslation?.let { recordPlaybackUsage(it.source, it.title, dubMemoryMediaKey()) }
-        val srcType = selectedTranslation?.source ?: currentAnimeSourceType
-        val epNum = viewModel.currentAnimeEpisodeNumber.value ?: currentEp ?: 1
-        val userStateStore = UserStateStore(this)
-        val prefQuality = userStateStore.getPreferredQuality()
-        val launchGen = nativeLaunchGeneration
-
-        val liveTranslations = viewModel.animeTranslations.value.ifEmpty { translations }
-        val liveEpisodes = episodes.ifEmpty {
-          liveTranslations.flatMap { it.episodes }.distinctBy { it.number }
-        }
-        val directEpisode = selectedTranslation
-          ?.episodes
-          ?.firstOrNull { it.number == epNum }
-        val directUrl = directEpisode?.link?.takeIf(::isDirectPlayableLink)
-        if (directUrl != null) {
-          val directStream = AnimeMediaStream(
-            url = directUrl,
-            qualities = directEpisode.maxQuality
-              ?.let { linkedMapOf(it to directUrl) }
-              ?: emptyMap(),
-            headers = lastStreamHeaders,
-          )
-          fun applyDirect() {
-            applyAnimeStream(
-              directStream, srcType, prefQuality, animeTitle, epNum, trId,
-              liveEpisodes, liveTranslations,
-            )
-          }
-          beginTrackedStreamLoad(retry = { applyDirect() })
-          applyDirect()
-          return@translationSelected
-        }
-
-        fun resolveAndApply() {
-          lifecycleScope.launch(Dispatchers.IO) {
-            // Local-first: скачанная серия играет из офлайн-библиотеки без сети и резолва.
-            val stream = hd.kinoshka.app.data.download.EpisodeDownloadManager
-              .findLocal(shikimoriId, extras.getInt("movie_kinopoisk_id", 0), srcType.name, trId, epNum)
-              ?.toAnimeMediaStream()
-              ?: AnimeStreamResolver.resolveStream(shikimoriId, animeTitle, srcType, trId, epNum, extras.getInt("movie_kinopoisk_id", 0))
-            withContext(Dispatchers.Main) {
-              if (launchGen != nativeLaunchGeneration || isFinishing || isDestroyed) return@withContext
-              if (stream != null) {
-                // Voiceover switch keeps the current watch position (same episode, same time).
-                MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { pendingSeekPosition = it }
-                applyAnimeStream(stream, srcType, prefQuality, animeTitle, epNum, trId, episodes, translations)
-              } else {
-                finishStreamLoadIndicator()
-              }
-            }
-          }
-        }
-
-        // Tracked load с эвикцией кэшей на retry — как у переключения серии (Shikimori:
-        // озвучка сменилась, vkId той же серии другой, честнее сбросить весь кэш резолва).
-        beginTrackedStreamLoad(retry = {
-          AnimeStreamResolver.evictEpisodeResolveCache(shikimoriId, animeTitle, srcType, trId, epNum)
-          if (srcType == AnimeSourceType.SHIKIMORI) {
-            ShikimoriVideoApi.evictResolveCache(null)
-          }
-          resolveAndApply()
-        })
-        viewModel.setAnimeData(episodes, translations, epNum, trId, viewModel.animeQualities.value, viewModel.currentAnimeQualityId.value)
-        resolveAndApply()
-      }
-
-      viewModel.onAnimeQualitySelected = qualitySelected@{ qId ->
-        if (qId == viewModel.currentAnimeQualityId.value) {
-          Log.d(TAG, "Ignoring duplicate anime quality selection: $qId")
-          return@qualitySelected
-        }
-        // Выбран уже играющий рунг (в т.ч. Auto·1080 → 1080): закрепляем выбор без перезагрузки.
-        val activeStream = currentAnimeStream
-        if (qId != "Auto" && activeStream != null && isQualityRungPlaying(activeStream, qId)) {
-          UserStateStore(this).setPreferredQuality(qId)
-          viewModel.setAnimeData(episodes, translations, viewModel.currentAnimeEpisodeNumber.value, viewModel.currentAnimeTranslationId.value, activeStream.qualities, qId)
-          return@qualitySelected
-        }
-        beginStreamLoadIndicator()
-        UserStateStore(this).setPreferredQuality(qId)
-
-        val animeTitle = extras.getString("anime_title", "")
-        val trId = viewModel.currentAnimeTranslationId.value ?: currentTr ?: ""
-        val epNum = viewModel.currentAnimeEpisodeNumber.value ?: currentEp ?: 1
-
-        if (qId == "Auto") {
-          // Auto поверх текущего стрима: играющий рунг НЕ перезагружается — включается только
-          // watchdog (ступени вниз с сохранением позиции). Резолв нужен лишь стриму без лестницы.
-          val activeStreamNow = currentAnimeStream
-          if (activeStreamNow != null && orderedConcreteQualities(activeStreamNow.qualities).isNotEmpty()) {
-            finishStreamLoadIndicator()
-            viewModel.setAnimeData(episodes, translations, epNum, trId, activeStreamNow.qualities, "Auto")
-            updateAutoRungHint(activeStreamNow.qualities, currentPlayingUrl)
-            startAutoQualityWatchdog()
-          } else {
-            val shikimoriId = extras.getInt("anime_shikimori_id", 0)
-            val srcType = currentAnimeSourceType
-
-            lifecycleScope.launch(Dispatchers.IO) {
-              // Local-first: скачанная серия играет из офлайн-библиотеки без сети и резолва.
-              val stream = hd.kinoshka.app.data.download.EpisodeDownloadManager
-                .findLocal(shikimoriId, extras.getInt("movie_kinopoisk_id", 0), srcType.name, trId, epNum)
-                ?.toAnimeMediaStream()
-                ?: AnimeStreamResolver.resolveStream(shikimoriId, animeTitle, srcType, trId, epNum, extras.getInt("movie_kinopoisk_id", 0))
-              withContext(Dispatchers.Main) {
-                if (stream != null) {
-                  pendingSeekPosition = MPVLib.getPropertyDouble("time-pos") ?: 0.0
-                  applyAnimeStream(stream, srcType, "Auto", animeTitle, epNum, trId, episodes, translations)
-                } else {
-                  finishStreamLoadIndicator()
-                }
-              }
-            }
-          }
-        } else {
-          val stream = currentAnimeStream
-          if (stream != null && stream.qualities.containsKey(qId)) {
-            // Бесшовная смена (video-add + swap) вместо полной перезагрузки; оверлей гасим —
-            // он не нужен, видео не прерывается.
-            finishStreamLoadIndicator()
-            viewModel.setAnimeData(episodes, translations, epNum, trId, stream.qualities, qId)
-            currentAnimeStream = stream
-            updateAutoRungHint(stream.qualities, stream.qualities[qId])
-            if (!switchQualitySeamlessly(stream, qId)) {
-              pendingSeekPosition = MPVLib.getPropertyDouble("time-pos") ?: 0.0
-              applyAnimeStream(stream, currentAnimeSourceType, qId, animeTitle, epNum, trId, episodes, translations)
-            }
-          } else {
-            finishStreamLoadIndicator()
-          }
-        }
-      }
-    } else if (shikimoriId > 0 &&
-      extras.getString("playback_mode", NativePlaybackMode.ANIME.name) == NativePlaybackMode.ANIME.name
-    ) {
-      // Store miss + no JSON: process died after a large-catalog launch (JSON skipped
-      // to avoid TransactionTooLarge). Playback continues from currentAnimeStream, but the
-      // episode/dub dropdown would stay empty — re-fetch the current source's catalog.
-      val srcType = currentAnimeSourceType
-      val title = animeTitle
-      val trId = currentTr
-      val launchGen = nativeLaunchGeneration
-      lifecycleScope.launch(Dispatchers.IO) {
-        val fetched = runCatching {
-          if (srcType == AnimeSourceType.CUSTOM) {
-            // fetchSourceMedia не знает своих: у CUSTOM нет построчного фетча.
-            // Достаём конкретный источник по неймспейсу translationId и тянем его строки.
-            val customId = trId?.let { AnimeStreamResolver.customIdOfTranslation(it) }
-            val custom = customId?.let { id ->
-              AnimeStreamResolver.customSourceProvider?.invoke()?.firstOrNull { it.id == id }
-            }
-            if (custom != null) {
-              AnimeStreamResolver.fetchCustomAnimeTranslations(custom, shikimoriId, title, kpId)
-            } else emptyList()
-          } else {
-            AnimeStreamResolver.fetchSourceMedia(shikimoriId, title, srcType)
-          }
-        }.getOrDefault(emptyList())
-        if (fetched.isEmpty()) return@launch
-        hd.kinoshka.app.data.model.AnimeCatalogStore.put(shikimoriId, kpId, emptyList(), fetched)
-        withContext(Dispatchers.Main) {
-          if (isFinishing || isDestroyed) return@withContext
-          if (launchGen != nativeLaunchGeneration) return@withContext
-          val eps = fetched.firstOrNull { it.translationId == currentTr }?.episodes
-            ?: fetched.firstOrNull()?.episodes.orEmpty()
-          viewModel.setAnimeSeasons(emptyList(), null)
-          viewModel.onAnimeSeasonSelected = null
-          viewModel.setAnimeData(eps, fetched, currentEp, currentTr, qualities, currentQ)
-        }
-      }
-    }
-  }
-
   private fun setQualityOnlyMovieExtras(extras: Bundle?) {
     if (extras?.getString("playback_mode") != NativePlaybackMode.QUALITY_ONLY_MOVIE.name) return
     val stream = currentAnimeStream ?: return
@@ -1424,7 +1099,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
   internal fun autoPlaybackUrl(stream: AnimeMediaStream): String = qualityController.autoPlaybackUrl(stream)
 
-  private fun orderedConcreteQualities(qualities: Map<String, String>): List<Pair<String, String>> =
+  internal fun orderedConcreteQualities(qualities: Map<String, String>): List<Pair<String, String>> =
     qualityController.orderedConcreteQualities(qualities)
 
   internal fun updateAutoRungHint(qualities: Map<String, String>, playingUrl: String?) {
@@ -1434,7 +1109,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   private fun qualityUrlFor(stream: AnimeMediaStream, quality: String): String? =
     qualityController.qualityUrlFor(stream, quality)
 
-  private fun isQualityRungPlaying(stream: AnimeMediaStream, quality: String): Boolean =
+  internal fun isQualityRungPlaying(stream: AnimeMediaStream, quality: String): Boolean =
     qualityController.isQualityRungPlaying(stream, quality)
 
   /**
@@ -2208,14 +1883,14 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   }
 
   /** Prepared episode links that MPV can open directly (not provider embed pages). */
-  private fun isDirectPlayableLink(url: String): Boolean {
+  internal fun isDirectPlayableLink(url: String): Boolean {
     val lower = url.trim().lowercase()
     if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
     return lower.contains(".mp4") || lower.contains(".m3u8") ||
       lower.contains(".webm") || lower.contains(".mkv") || lower.contains("/hls/")
   }
 
-  private fun applyAnimeStream(
+  internal fun applyAnimeStream(
     stream: AnimeMediaStream,
     sourceType: AnimeSourceType,
     requestedQuality: String,
@@ -2558,7 +2233,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     MPVLib.setPropertyString("http-header-fields", headersString)
   }
 
-  private fun headersFromExtras(extras: Bundle): Map<String, String> {
+  internal fun headersFromExtras(extras: Bundle): Map<String, String> {
     val values = extras.getStringArray("headers") ?: return emptyMap()
     return values.asSequence()
       .chunked(2)
@@ -3596,7 +3271,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * аниме — оба id всегда лежат в intent (MpvExPlayerScreen пишет их для всех режимов). null —
    * тайтл без стабильного id, per-title память для него молча отключена.
    */
-  private fun dubMemoryMediaKey(kinopoiskIdOverride: Int = 0): String? {
+  internal fun dubMemoryMediaKey(kinopoiskIdOverride: Int = 0): String? {
     kinopoiskIdOverride.takeIf { it > 0 }?.let { return "kp:$it" }
     intent.getIntExtra("movie_kinopoisk_id", 0).takeIf { it > 0 }?.let { return "kp:$it" }
     return intent.getIntExtra("anime_shikimori_id", 0).takeIf { it > 0 }?.let { "sh:$it" }
@@ -3608,7 +3283,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * [mediaKey] the dub also becomes the title's own favorite (per-title memory), which from
    * now on always outranks the global memory for THIS title.
    */
-  private fun recordPlaybackUsage(
+  internal fun recordPlaybackUsage(
     source: hd.kinoshka.app.data.model.AnimeSourceType,
     dubTitle: String,
     mediaKey: String? = null,
@@ -3704,7 +3379,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * through even when mpv has already reset `time-pos` to 0 (the old implementation then saved
    * `hasBeenWatched=false` and binge-watching stopped marking episodes as watched).
    */
-  private fun flushOutgoingEpisodeProgress(forceWatched: Boolean = false) {
+  internal fun flushOutgoingEpisodeProgress(forceWatched: Boolean = false) {
     if (mediaIdentifier.isBlank()) return
     val pos = viewModel.pos ?: 0
     val duration = viewModel.duration ?: 0
@@ -4179,7 +3854,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     setHttpHeadersFromExtras(intent.extras)
 
     // Per-title catalogs and dropdown wiring (same order as onCreate).
-    setAnimeExtras(intent.extras)
+    animeController.setExtras(intent.extras)
     setMovieSeriesExtras(intent.extras)
     setQualityOnlyMovieExtras(intent.extras)
     pendingMovieController.setExtras(intent.extras)
@@ -4703,6 +4378,10 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
+
+
+
 
 
 
