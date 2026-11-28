@@ -442,8 +442,7 @@ fn parse_kind(item: &Map<String, Value>, material: Option<&Map<String, Value>>) 
     let content_type = first_string(item, material, &["type", "content_type", "type_name"])
         .unwrap_or_default()
         .to_lowercase()
-        .replace('-', "_")
-        .replace(' ', "_");
+        .replace(['-', ' '], "_");
     let serial_flag = first_string(item, material, &["serial"])
         .map(|value| value.to_lowercase())
         .map(|value| matches!(value.as_str(), "true" | "1" | "yes"))
@@ -517,7 +516,7 @@ fn uri_has_host(url: &str) -> bool {
     };
 
     let authority_end = after_scheme
-        .find(|ch| matches!(ch, '/' | '?' | '#'))
+        .find(['/', '?', '#'])
         .unwrap_or(after_scheme.len());
     let authority = &after_scheme[..authority_end];
     if authority.is_empty() {
@@ -1737,7 +1736,7 @@ mod tests {
                 "seasons":{"1":{"episodes":{"2":"https://p.example/s1e2","1":"https://p.example/s1e1"}}}
             }]}"#,
         );
-        let encoded = candidates_to_json(&[candidate.clone()]);
+        let encoded = candidates_to_json(std::slice::from_ref(&candidate));
         let decoded = rank_typed(r#"{"kind":"unknown"}"#, &encoded);
         assert_eq!(decoded.len(), 1);
         assert_eq!(decoded[0], candidate);
