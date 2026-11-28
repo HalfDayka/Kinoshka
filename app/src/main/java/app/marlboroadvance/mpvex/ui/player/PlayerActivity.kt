@@ -171,7 +171,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // onActivityPreDestroyed, so lifecycleScope is already cancelled when onDestroy's join
   // runs and the final save dies with JobCancellationException, losing the resume position.
   private val playbackStateSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-  private var pendingSeekPosition: Double? = null // Track position to seek back to after quality change
+  internal var pendingSeekPosition: Double? = null // Track position to seek back to after quality change
   // Collaps exposes several audio renditions inside one HLS master; the chosen dub carries
   // its zero-based index and we apply it once mpv has built the track list.
   private var pendingAudioTrackIndex: Int? = null
@@ -228,6 +228,9 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   internal val pendingMovieViewModel: PlayerViewModel
     get() = viewModel
 
+  internal val featureViewModel: PlayerViewModel
+    get() = viewModel
+
   internal var pendingMovieMediaIdentifier: String
     get() = mediaIdentifier
     set(value) {
@@ -245,7 +248,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // PLAYING. The launch-time stream (currentAnimeStream) belongs to whichever voiceover won
   // startup — reading its ladder on a quality switch used to reload the ORIGINAL dub and
   // silently reset the user's voiceover choice.
-  private var qomActiveStream: AnimeMediaStream? = null
+  internal var qomActiveStream: AnimeMediaStream? = null
 
   // Failed-loadfile recovery: mpv reports dead urls via MPV_EVENT_END_FILE(reason=error) while
   // the loading overlay is up. The action re-does the load (fresh resolve); after the retry
@@ -271,7 +274,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // validates only the master URL while mpv chokes on its sub-playlists/segments, and the
   // lazy voiceover re-resolve replays the same direct URL verbatim — without a genuinely
   // fresh resolve the chain ends on an error card while a live token exists.
-  private var qomFreshResolveAttempts = 0
+  internal var qomFreshResolveAttempts = 0
 
   // Segment-skip guard: when the HLS demuxer gives up on dead segments (vpn tunnel flapping,
   // live log kp=5437614 segments 379-387), mpv jumps playback FORWARD past the skipped content.
@@ -1360,6 +1363,53 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   }
 
   /** Body of a QOM quality switch; safe to re-run verbatim from the failed-load retry path. */
+  private val sourceController by lazy { KinoSourceController(this) }
+
+  private fun voiceoverLadderFor(resolvedUrl: String): Map<String, String> =
+    sourceController.voiceoverLadderFor(resolvedUrl)
+
+  private fun isPreparedQomRow(track: FlatTranslation): Boolean =
+    sourceController.isPreparedQomRow(track)
+
+  private fun voiceoverHeadersFor(track: FlatTranslation): Map<String, String> =
+    sourceController.voiceoverHeadersFor(track)
+
+  private suspend fun resolveVoiceoverLink(link: String): String? =
+    sourceController.resolveVoiceoverLink(link)
+
+  private suspend fun resolveAllohaPlaybackStream(link: String): AnimeMediaStream? =
+    sourceController.resolveAllohaPlaybackStream(link)
+
+  private fun tryAlternativeQomSource(): Boolean = sourceController.tryAlternativeQomSource()
+
+  private fun retryQomSingleDubFreshResolve(slowStart: Boolean): Boolean =
+    sourceController.retryQomSingleDubFreshResolve(slowStart)
+
+  internal fun refreshQomVoiceoverRows(merged: List<FlatTranslation>) {
+    sourceController.refreshQomVoiceoverRows(merged)
+  }
+
+  private val qualityController by lazy { KinoQualityController(this) }
+
+  private fun isPlayableStreamUrl(url: String): Boolean = qualityController.isPlayableStreamUrl(url)
+
+  private fun autoQualityRungUrl(stream: AnimeMediaStream): String = qualityController.autoQualityRungUrl(stream)
+
+  internal fun autoPlaybackUrl(stream: AnimeMediaStream): String = qualityController.autoPlaybackUrl(stream)
+
+  private fun orderedConcreteQualities(qualities: Map<String, String>): List<Pair<String, String>> =
+    qualityController.orderedConcreteQualities(qualities)
+
+  internal fun updateAutoRungHint(qualities: Map<String, String>, playingUrl: String?) {
+    qualityController.updateAutoRungHint(qualities, playingUrl)
+  }
+
+  private fun qualityUrlFor(stream: AnimeMediaStream, quality: String): String? =
+    qualityController.qualityUrlFor(stream, quality)
+
+  private fun isQualityRungPlaying(stream: AnimeMediaStream, quality: String): Boolean =
+    qualityController.isQualityRungPlaying(stream, quality)
+
   private fun performQomQualitySwitch(quality: String) {
     val activeStream = qomActiveStream ?: currentAnimeStream ?: return
     // Выбран уже играющий рунг (в т.ч. Auto·1080 → 1080): закрепляем выбор без перезагрузки.
@@ -1397,7 +1447,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * the new dub (so later quality switches keep the chosen voiceover), and a failed loadfile is
    * retried once with a fresh resolve before the error card shows.
    */
-  private fun loadQomVoiceover(
+  internal fun loadQomVoiceover(
     track: FlatTranslation,
     rawLink: String,
     translations: List<FlatTranslation>,
@@ -1459,10 +1509,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   }
 
   /** Quality ladder of an already-resolved voiceover url from the session turbo catalog. */
-  private fun voiceoverLadderFor(resolvedUrl: String): Map<String, String> =
-    hd.kinoshka.app.data.source.VideoHubApi.cachedLadderFor(resolvedUrl)
-      ?: DdbbStreamResolver.cachedLadderFor(resolvedUrl).orEmpty()
-
   /**
    * One parallel health-probe round over the prepared voiceover rows (2-byte Range GET per
    * stream url; the whole round costs a single probe timeout, not per-row attempts). Returns
@@ -1496,12 +1542,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     return alive
   }
 
-  private fun isPreparedQomRow(track: FlatTranslation): Boolean {
-    val kpId = intent.getIntExtra("movie_kinopoisk_id", 0)
-    if (kpId <= 0) return false
-    return hd.kinoshka.app.data.model.MovieVoiceoverStreamStore.get(kpId)[track.translationId] != null
-  }
-
   /**
    * Automatic cross-source recovery for a QOM movie: the active dub's stream keeps failing or
    * stalling, so try another dub row — a DIFFERENT provider first (another row of the same
@@ -1509,119 +1549,17 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * round and the first alive one loads; only when nothing answers does the error card take
    * over. Returns true when a fallback attempt is underway (synchronously or in-flight).
    */
-  private fun tryAlternativeQomSource(): Boolean {
-    if (effectiveNativePlaybackMode != NativePlaybackMode.QUALITY_ONLY_MOVIE) return false
-    val translations = viewModel.animeTranslations.value
-    if (translations.size < 2) return false
-    val currentId = viewModel.currentAnimeTranslationId.value
-    val failedSource = translations.firstOrNull { it.translationId == currentId }?.source
-    currentId?.let { autoFallbackTriedIds.add(it) }
-    // A mid-playback stall keeps the watch position; a failed load has none to keep.
-    MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { pendingSeekPosition = it }
-    val candidates = translations
-      .filter { track ->
-        track.translationId != currentId &&
-          !track.episodes.firstOrNull()?.link.isNullOrBlank() &&
-          autoFallbackTriedIds.add(track.translationId)
-      }
-      .sortedByDescending { it.source != failedSource }
-    if (candidates.isEmpty()) return false
-    lifecycleScope.launch {
-      val aliveIds = probePreparedRowIds(candidates)
-      if (isFinishing || isDestroyed) return@launch
-      val track = candidates.firstOrNull { it.translationId in aliveIds }
-        // No prepared row answered: an unprobed (lazy) row is still worth one mpv attempt.
-        ?: candidates.firstOrNull { !isPreparedQomRow(it) }
-      if (track == null) {
-        Log.w(TAG, "Cross-source fallback: all ${candidates.size} alternatives probe-dead")
-        AppDiagnostics.event("cross-source fallback: all ${candidates.size} alternatives probe-dead")
-        finishStreamLoadIndicator()
-        showStreamLoadError(streamLoadErrorMessage(slowStart = false))
-        return@launch
-      }
-      Log.i(TAG, "Cross-source fallback: ${failedSource?.name ?: "current"} failed → ${track.source} «${track.title}»")
-      AppDiagnostics.event("cross-source fallback → ${track.source} «${track.title}»")
-      val kpId = intent.getIntExtra("movie_kinopoisk_id", 0)
-      val prepared = if (kpId > 0) hd.kinoshka.app.data.model.MovieVoiceoverStreamStore.get(kpId)[track.translationId] else null
-      if (prepared != null) {
-        loadPreparedQomVoiceover(track, prepared, translations)
-      } else {
-        loadQomVoiceover(track, track.episodes.firstOrNull()?.link.orEmpty(), translations, fromAutoFallback = true)
-      }
-    }
-    return true
-  }
-
   /**
    * Single-dub QOM recovery: no second row exists for [tryAlternativeQomSource], so a dead
    * direct token (live: Collaps HLS whose master probes alive while mpv chokes on its
    * sub-playlists) is re-resolved from scratch once per chain. Returns true when a fresh
    * resolve attempt is underway; the error card is shown only when it yields nothing new.
    */
-  private fun retryQomSingleDubFreshResolve(slowStart: Boolean): Boolean {
-    if (effectiveNativePlaybackMode != NativePlaybackMode.QUALITY_ONLY_MOVIE) return false
-    val kpId = intent.getIntExtra("movie_kinopoisk_id", 0).takeIf { it > 0 } ?: return false
-    if (qomFreshResolveAttempts >= 1) return false
-    val translations = viewModel.animeTranslations.value
-    if (translations.size != 1) return false
-    val track = translations.firstOrNull() ?: return false
-    qomFreshResolveAttempts += 1
-    MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { pendingSeekPosition = it }
-    Log.i(TAG, "Single-dub QOM recovery: fresh ddbb re-resolve for kp=$kpId")
-    AppDiagnostics.event("single-dub fresh re-resolve kp=$kpId")
-    lifecycleScope.launch(Dispatchers.IO) {
-      DdbbStreamResolver.evictResolveCache(kpId)
-      val fresh = runCatching { DdbbStreamResolver.resolveMovieStream(kpId) }.getOrNull()
-      withContext(Dispatchers.Main) {
-        if (isFinishing || isDestroyed) return@withContext
-        val url = fresh?.url?.takeIf { it.isNotBlank() }
-        if (url == null || url == currentPlayingUrl) {
-          Log.w(TAG, "Single-dub fresh re-resolve yielded nothing new")
-          finishStreamLoadIndicator()
-          showStreamLoadError(streamLoadErrorMessage(slowStart = slowStart))
-          return@withContext
-        }
-        val ladder = fresh.qualities.ifEmpty { mapOf("Auto" to url) }
-        val stream = AnimeMediaStream(url = url, qualities = ladder, headers = fresh.headers)
-        val playUrl = autoPlaybackUrl(stream)
-        qomActiveStream = stream
-        currentAnimeStream = stream
-        currentPlayingUrl = playUrl
-        applyHttpHeaders(fresh.headers)
-        viewModel.setAnimeData(emptyList(), translations, null, track.translationId, ladder, "Auto")
-        updateAutoRungHint(ladder, playUrl)
-        startAutoQualityWatchdog()
-        beginTrackedStreamLoad(retry = {
-          applyHttpHeaders(fresh.headers)
-          mpvLoadFile(playUrl, "replace")
-        })
-        mpvLoadFile(playUrl, "replace")
-      }
-    }
-    return true
-  }
-
   /**
    * Late voiceover merge: the losing provider answered after playback already started. Only
    * GROWS the dropdown (never reshuffles rows mid-playback) and keeps the current dub and
    * quality; the QOM selection callback reads the live list, so new rows are switchable at once.
    */
-  internal fun refreshQomVoiceoverRows(merged: List<FlatTranslation>) {
-    if (effectiveNativePlaybackMode != NativePlaybackMode.QUALITY_ONLY_MOVIE) return
-    val current = viewModel.animeTranslations.value
-    val added = merged.size - current.size
-    if (added <= 0) return
-    viewModel.setAnimeData(
-      emptyList(),
-      merged,
-      null,
-      viewModel.currentAnimeTranslationId.value,
-      qomActiveStream?.qualities ?: currentAnimeStream?.qualities ?: emptyMap(),
-      viewModel.currentAnimeQualityId.value
-    )
-    Log.i(TAG, "Late voiceover merge: +$added rows joined the dropdown after playback started")
-  }
-
   /**
    * Late webmaster sources for a DIRECT series: the launcher rebuilt the context around the
    * episode actually playing and refreshed the store — swap it in and re-render the dub list.
@@ -1728,50 +1666,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * direct turbo/ddbb urls need their embed Referer (the launch stream's headers only match the
    * provider that won startup — cross-provider switches used to 403 silently).
    */
-  private fun voiceoverHeadersFor(track: FlatTranslation): Map<String, String> {
-    val link = track.episodes.firstOrNull()?.link.orEmpty()
-    if (hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(link)) {
-      return hd.kinoshka.app.data.source.VideoHubApi.headers()
-    }
-    if (hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(link)) {
-      DdbbStreamResolver.allohaHeadersFor(link).takeIf { it.isNotEmpty() }?.let { return it }
-    }
-    val looksKodik = listOf("kodik", "vsh.my", "kdkonl", "aniqit", "kodi.my", "obrut.show", "/seria/", "/video/")
-      .any { link.contains(it, ignoreCase = true) }
-    if (looksKodik) return AnimeStreamResolver.kodikPlaybackHeaders()
-    intent.getIntExtra("movie_kinopoisk_id", 0)
-      .takeIf { it > 0 }
-      ?.let { kpId -> DdbbStreamResolver.directHeaders(kpId).takeIf { it.isNotEmpty() } }
-      ?.let { return it }
-    return currentAnimeStream?.headers ?: AnimeStreamResolver.kodikPlaybackHeaders()
-  }
-
   /** True for URLs mpv can open directly: HTTP(S) streams and mpv EDL (separate video/audio). */
-  private fun isPlayableStreamUrl(url: String): Boolean =
-    url.startsWith("http") || url.startsWith("edl://")
-
-  /**
-   * "Auto" must mean the BEST CONCRETE rung of the active ladder, never the stream's raw
-   * base url and never a literal "Auto"/master entry (turbo masters are links mpv cannot
-   * open; turbo bases are raw signed tokens that intermittently 404 — live log kp=5457758).
-   */
-  private fun autoQualityRungUrl(stream: AnimeMediaStream): String =
-    QUALITY_PREFERENCE_DESC.firstNotNullOfOrNull { q -> stream.qualities[q]?.takeIf(::isPlayableStreamUrl) }
-      ?: stream.url
-
-  /**
-   * Start URL for "Auto": providers whose ladder uses an mpv EDL (Collaps) need the concrete
-   * composite rung; everyone else keeps the resolver's verified [AnimeMediaStream.url].
-   */
-  private fun autoPlaybackUrl(stream: AnimeMediaStream): String =
-    if (stream.qualities.values.any { it.startsWith("edl://") }) autoQualityRungUrl(stream)
-    else stream.url
-
-  /**
-   * PENDING_MOVIE: the player opened before any stream existed. Pull the resolve request from
-   * the process-local store, run the Kodik↔ddbb race under the loading overlay, then re-apply
-   * this activity as QUALITY_ONLY_MOVIE or MOVIE_SERIES. Failure shows a retryable error card.
-   */
   internal fun loadPreparedQomVoiceover(
     track: FlatTranslation,
     stream: AnimeMediaStream,
@@ -1817,55 +1712,12 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * player page used to fail the loadfile silently (END-FILE error was never handled), leaving
    * the user with a dead spinner that looked like an endless hang.
    */
-  private suspend fun resolveVoiceoverLink(link: String): String? {
-    // Alloha player pages cannot be extracted over HTTP at all — they need a booted WebView,
-    // which does not fit the 12 s Kodik budget. Handled before it, with its own bounded
-    // two-attempt policy (second attempt is cache-busting).
-    if (hd.kinoshka.app.data.source.AllohaApi.isAllohaIframe(link)) {
-      return resolveAllohaPlaybackStream(link)?.url
-    }
-    return kotlinx.coroutines.withTimeoutOrNull(VOICEOVER_RESOLVE_TIMEOUT_MS) {
-      // Direct media files play as-is; Kodik player pages need HLS extraction.
-      // UTN streams (ddbb turbo) are extensionless HLS playlists that mpv handles
-      // directly via its lavf HLS demuxer — re-resolving them as Kodik corrupts
-      // the token (binary � in log) and 404s.
-      if (hd.kinoshka.app.data.source.VideoHubApi.isLazyLink(link)) {
-        return@withTimeoutOrNull hd.kinoshka.app.data.source.VideoHubApi.resolveLazy(link)?.url
-      }
-      if (link.contains(".mp4") || link.contains(".m3u8") || link.contains(".webm") || link.contains("/stream/UTN")) return@withTimeoutOrNull link
-      val looksKodik = listOf("kodik", "vsh.my", "kdkonl", "aniqit", "kodi.my", "obrut.show", "/seria/", "/video/").any { link.contains(it, ignoreCase = true) }
-      if (!looksKodik) return@withTimeoutOrNull link
-      val qualities = runCatching {
-        AnimeStreamResolver.resolveKodikHls(AnimeStreamResolver.absoluteKodikUrl(link))
-      }.getOrDefault(emptyMap())
-      QUALITY_PREFERENCE_DESC.firstOrNull { qualities.containsKey(it) }?.let { qualities[it] }
-        ?: qualities.values.firstOrNull()
-      // Extraction produced nothing playable — a raw player-page link is NOT a fallback.
-    }
-  }
-
   /**
    * Alloha embed → playable stream. The first harvest can come back empty on a cold WebView
    * (anti-bot handshake), so it gets one force-refreshing retry before the caller falls through
    * to the next dub/provider. Each boot is bounded: a dead embed must not hold the player's
    * spinner for the resolver's full internal retry budget.
    */
-  private suspend fun resolveAllohaPlaybackStream(link: String): AnimeMediaStream? {
-    val first = kotlinx.coroutines.withTimeoutOrNull(ALLOHA_HARVEST_ATTEMPT_TIMEOUT_MS) {
-      hd.kinoshka.app.data.source.DdbbStreamResolver.resolveAllohaIframe(link)
-    }
-    if (first != null) return first
-    Log.w(TAG, "Alloha harvest empty, retrying with a fresh WebView")
-    AppDiagnostics.event("alloha harvest retry (forceRefresh)")
-    return kotlinx.coroutines.withTimeoutOrNull(ALLOHA_HARVEST_RETRY_TIMEOUT_MS) {
-      hd.kinoshka.app.data.source.DdbbStreamResolver.resolveAllohaIframe(
-        link,
-        timeoutMs = ALLOHA_HARVEST_ATTEMPT_TIMEOUT_MS,
-        forceRefresh = true,
-      )
-    }
-  }
-
   private fun setMovieSeriesExtras(extras: Bundle?) {
     extras ?: return
     // Preferred: in-process store (the full context is too large for an intent transaction);
@@ -2524,22 +2376,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   }
 
   /** Concrete qualities of [stream] sorted best-first (Auto excluded). */
-  private fun orderedConcreteQualities(qualities: Map<String, String>): List<Pair<String, String>> =
-    qualities.entries
-      .filter { it.key != "Auto" }
-      .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
-      .map { it.key to it.value }
-
-  /**
-   * Remembers which concrete rung "Auto" is currently serving (url → ladder key). The quality
-   * pill shows "Auto · 1080p" immediately — before mpv reports video-params, which used to leave
-   * a bare "Auto" with no indication of what had been picked.
-   */
-  private fun updateAutoRungHint(qualities: Map<String, String>, playingUrl: String?) {
-    val rung = playingUrl?.let { url -> qualities.entries.firstOrNull { it.value == url }?.key }
-    viewModel.setAutoQualityRungHint(rung)
-  }
-
   // ==================== Бесшовная смена качества (как на YouTube) ====================
   //
   // Новый рунг добавляется ВТОРОЙ видео-дорожкой ("video-add <url> cached"): mpv сразу
@@ -2614,33 +2450,9 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
   /** Url рунга [quality] у [stream] ("Auto" = лучший конкретный рунг); null — играть нечего.
    *  Рунг-мусор (пусто/"null" из JSON-null источника) не играется — берётся текущий url стрима. */
-  private fun qualityUrlFor(stream: AnimeMediaStream, quality: String): String? = when {
-    quality == "Auto" -> autoQualityRungUrl(stream).takeIf { it.isNotBlank() }
-    else -> stream.qualities[quality]?.takeIf(::isPlayableStreamUrl) ?: stream.url.takeIf { it.isNotBlank() }
-  }
-
-  /**
-   * Играет ли сейчас рунг [quality] ("Auto" = лучший конкретный рунг). Сравнение по пути URL без
-   * query: у повторных ресолвов того же рунга меняется только CDN-токен в query, а путь один —
-   * и повторный выбор играющего качества не должен ничего перезагружать (жалоба: Auto играет
-   * 720, выбор 720 в меню рестартовал видео как полноценную перезагрузку).
-   */
-  private fun isQualityRungPlaying(stream: AnimeMediaStream, quality: String): Boolean {
-    val targetUrl = qualityUrlFor(stream, quality) ?: return false
-    val targetPath = targetUrl.substringBefore('?')
-    currentPlayingUrl?.let { playing ->
-      if (playing == targetUrl || playing.substringBefore('?') == targetPath) return true
-    }
-    // Учёт мог устареть (свежий ресолв с другим хэшем в пути, гонка с перезагрузкой) — спрашиваем
-    // сам mpv: выбранный внешний видео-трек или путь открытого файла. Совпадение пути означает,
-    // что этот же рунг уже играет и video-add лишь перезапустил бы видео.
-    val playingNow = mpvPlayingUrl() ?: return false
-    return playingNow.substringBefore('?') == targetPath
-  }
-
   /** Что mpv играет прямо сейчас: external-filename выбранного видео-трека, иначе "path"
    *  главного файла (только http — локальные файлы к лестнице качеств не относятся). */
-  private fun mpvPlayingUrl(): String? {
+  internal fun mpvPlayingUrl(): String? {
     // EDL is the actual loaded path; its selected track's filename is only the inner video
     // playlist and would never match the EDL rung in the quality ladder.
     runCatching { MPVLib.getPropertyString("path") }.getOrNull()
@@ -2766,7 +2578,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * step one rung down the ladder (position preserved via pendingSeekPosition). A concrete user
    * choice disables the watchdog until Auto is picked again.
    */
-  private fun startAutoQualityWatchdog() {
+  internal fun startAutoQualityWatchdog() {
     qualityWatchdogJob?.cancel()
     autoStallStrikes = 0
     qualityWatchdogJob = lifecycleScope.launch {
@@ -5001,6 +4813,11 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
+
+
+
+
 
 
 
