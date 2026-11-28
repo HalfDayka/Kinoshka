@@ -46,7 +46,7 @@ import app.marlboroadvance.mpvex.preferences.preference.minusAssign
 import app.marlboroadvance.mpvex.preferences.preference.plusAssign
 import app.marlboroadvance.mpvex.ui.player.Decoder.Companion.getDecoderFromValue
 import app.marlboroadvance.mpvex.ui.player.Panels
-import app.marlboroadvance.mpvex.ui.player.KinoPlayerControlsPreferences
+import app.marlboroadvance.mpvex.ui.player.controls.DefaultPlayerControlsPreferences
 import app.marlboroadvance.mpvex.ui.player.PlayerActivity
 import app.marlboroadvance.mpvex.ui.player.PlayerViewModel
 import app.marlboroadvance.mpvex.ui.player.Sheets
@@ -83,7 +83,7 @@ fun KinoPlayerControls(
   val playerPreferences = koinInject<PlayerPreferences>()
   val audioPreferences = koinInject<AudioPreferences>()
   val controlsPreferences = remember {
-    KinoPlayerControlsPreferences(
+    DefaultPlayerControlsPreferences(
       appearancePreferences = appearancePreferences,
       playerPreferences = playerPreferences,
       audioPreferences = audioPreferences,
@@ -403,3 +403,4 @@ private fun PendingResolveOverlay(
 }
 
 private const val SKIP_DURATION_TOLERANCE_SEC = 2
+
