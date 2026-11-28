@@ -13,6 +13,8 @@ try {
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/BaseMediaPlaybackService.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/CoreMediaPlaybackServiceHost.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/CorePlayerViewModel.kt",
+        "app/src/main/java/app/marlboroadvance/mpvex/ui/player/PlayerObserver.kt",
+        "app/src/main/java/app/marlboroadvance/mpvex/ui/player/PlayerObserverHost.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/MPVView.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/PlayerView.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/RustMpvView.kt",

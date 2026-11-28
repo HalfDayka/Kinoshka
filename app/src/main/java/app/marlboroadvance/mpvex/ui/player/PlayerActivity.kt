@@ -85,7 +85,7 @@ import java.io.File
  * @see BaseMediaPlaybackService for background playback functionality
  */
 @Suppress("TooManyFunctions", "LargeClass")
-class PlayerActivity : CorePlayerActivity() {
+class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   override val playbackServiceHost: app.mpvox.player.api.MediaPlaybackServiceHost by lazy {
     CoreMediaPlaybackServiceHost(this, KinoMediaPlaybackService::class.java)
   }
@@ -3381,7 +3381,7 @@ class PlayerActivity : CorePlayerActivity() {
    * @param value The new Long value
    */
   @Suppress("UnusedParameter")
-  internal fun onObserverEvent(
+  override fun onObserverEvent(
     property: String,
     value: Long,
   ) {
@@ -3423,7 +3423,7 @@ class PlayerActivity : CorePlayerActivity() {
    * @param property The property name that changed
    * @param value The new Boolean value
    */
-  internal fun onObserverEvent(
+  override fun onObserverEvent(
     property: String,
     value: Boolean,
   ) {
@@ -3584,7 +3584,7 @@ class PlayerActivity : CorePlayerActivity() {
    * @param property The property name that changed
    * @param value The new MPVNode value
    */
-  internal fun onObserverEvent(
+  override fun onObserverEvent(
     property: String,
     value: MPVNode,
   ) {
@@ -3600,7 +3600,7 @@ class PlayerActivity : CorePlayerActivity() {
    * @param property The property name that changed
    * @param value The new Double value
    */
-  internal fun onObserverEvent(
+  override fun onObserverEvent(
     property: String,
     value: Double,
   ) {
@@ -3635,7 +3635,7 @@ class PlayerActivity : CorePlayerActivity() {
    * @param property The property name that changed
    * @param value The new String value
    */
-  internal fun onObserverEvent(
+  override fun onObserverEvent(
     property: String,
     value: String,
   ) {
@@ -3648,7 +3648,7 @@ class PlayerActivity : CorePlayerActivity() {
    *
    * @param property The property name that changed
    */
-  internal fun onObserverEvent(property: String) {
+  override fun onObserverEvent(property: String) {
     // Currently no properties use this signature
   }
 
@@ -3660,9 +3660,9 @@ class PlayerActivity : CorePlayerActivity() {
    * @param eventId The MPV event ID
    * @param data Event payload node (reason of END_FILE, etc.)
    */
-  internal fun event(
+  override fun event(
     eventId: Int,
-    data: MPVNode? = null,
+    data: MPVNode?,
   ) {
     when (eventId) {
       MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED -> {
@@ -5432,3 +5432,5 @@ class PlayerActivity : CorePlayerActivity() {
     const val TAG = "mpvex"
   }
 }
+
+
