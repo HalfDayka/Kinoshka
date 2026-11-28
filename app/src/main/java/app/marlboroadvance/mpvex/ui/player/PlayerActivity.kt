@@ -108,6 +108,8 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   private var playbackHooks: hd.kinoshka.app.player.KinoPlaybackHooks? = null
 
   /** Chromecast lifecycle; the latest activity state is read lazily. */
+  private val pendingMovieController by lazy { KinoPendingMovieController(this) }
+
   private val castController by lazy {
     KinoCastController(this, viewModel) {
       KinoCastController.State(
@@ -174,7 +176,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // its zero-based index and we apply it once mpv has built the track list.
   private var pendingAudioTrackIndex: Int? = null
   private var currentAnimeSourceType: AnimeSourceType = AnimeSourceType.KODIK
-  private var currentAnimeStream: AnimeMediaStream? = null
+  internal var currentAnimeStream: AnimeMediaStream? = null
 
   /** Headers of the stream about to be loaded; used by the Rust HLS proxy. */
   private var pendingHttpHeaders: Map<String, String> = emptyMap()
@@ -186,7 +188,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // PENDING_MOVIE launches stay "pending" in the intent forever; once the background resolve
   // succeeds the activity effectively plays as QUALITY_ONLY_MOVIE or MOVIE_SERIES, and progress
   // commits must follow the resolved mode rather than the launch marker.
-  private var effectiveNativePlaybackMode: NativePlaybackMode? = null
+  internal var effectiveNativePlaybackMode: NativePlaybackMode? = null
 
   // Stream-loading overlay lifecycle: episode/dub switches resolve almost instantly for direct
   // sources, so clearing the flag right after `loadfile` flashed the indicator for ~50ms while
@@ -198,10 +200,10 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // холодная гонка каталогов легитимно длится >15 c (лог kp=685246: resolve 15.19 c против
   // окна 15.00 c — карточка «Повторить» выскочила за 300 мс до успешного хэндоффа). Хэндофф
   // сам перевооружает окно через beginTrackedStreamLoad, Failed — показывает карточку.
-  private var pendingResolveInFlight = false
+  internal var pendingResolveInFlight = false
   // PENDING_MOVIE from the movie picker: the dub the user tapped must win over remembered
   // memory in both the QOM and MOVIE_SERIES launch branches.
-  private var pendingPickerTranslationId: String? = null
+  internal var pendingPickerTranslationId: String? = null
   private var nextEpisodeCountdownJob: kotlinx.coroutines.Job? = null
   // Initial resume is a prompt, not an automatic seek: remember which files already showed
   // it (a quality-switch reload must not resurrect the pill) and when to hide it.
@@ -214,7 +216,23 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // Auto-quality watchdog: while the quality selector sits on "Auto", poll mpv's demuxer cache;
   // sustained stalls step the stream down the quality ladder (best-first) preserving position.
   private var qualityWatchdogJob: kotlinx.coroutines.Job? = null
-  private var currentPlayingUrl: String? = null
+  internal var currentPlayingUrl: String? = null
+
+  /** PENDING controller access to the shared player fields. */
+  internal var pendingMovieFileName: String
+    get() = fileName
+    set(value) {
+      fileName = value
+    }
+
+  internal val pendingMovieViewModel: PlayerViewModel
+    get() = viewModel
+
+  internal var pendingMovieMediaIdentifier: String
+    get() = mediaIdentifier
+    set(value) {
+      mediaIdentifier = value
+    }
   private var autoStallStrikes = 0
 
   // Бесшовная смена качества (video-add + swap): url рунга, ожидающего закрепления. Любая
@@ -242,11 +260,11 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // (mpv END_FILE errors) or stalling (slow-start timeouts), the fallback walks the remaining
   // dub rows — a DIFFERENT provider first, since another row of the same dead CDN rarely
   // behaves better. Manual picks clear the memory; a chain never revisits a row it tried.
-  private val autoFallbackTriedIds = java.util.concurrent.CopyOnWriteArraySet<String>()
+  internal val autoFallbackTriedIds = java.util.concurrent.CopyOnWriteArraySet<String>()
 
   // One automatic Auto-rung step-down per recovery chain: once a stepped rung also times out,
   // a lower rung of the same dead CDN is no longer the best move — switch sources instead.
-  private var autoSlowStartStepped = false
+  internal var autoSlowStartStepped = false
 
   // One fresh ddbb re-resolve per recovery chain for single-dub QOM movies (live: Collaps
   // winner with a dead HLS token, no second dub to fall back to). The launch-time probe
@@ -269,7 +287,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // singleTask) инкрементирует счётчик. Асинхронные хэндоффы предыдущего тайтла
   // (PENDING-резолв, ленивый резолв озвучки, докачка каталога) сверяют поколение перед
   // применением — устаревший результат не должен перезаписывать уже открытый новый тайтл.
-  private var nativeLaunchGeneration = 0
+  internal var nativeLaunchGeneration = 0
 
   /**
    * Thermal and performance monitoring
@@ -430,7 +448,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     setAnimeExtras(intent.extras)
     setMovieSeriesExtras(intent.extras)
     setQualityOnlyMovieExtras(intent.extras)
-    setPendingMovieExtras(intent.extras)
+    pendingMovieController.setExtras(intent.extras)
     startPlaybackProgressLoop()
     castController.setup()
 
@@ -759,7 +777,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * and does nothing with it, so every load goes through here — the core is rebuilt first
    * when it died while the activity is still alive.
    */
-  private fun mpvLoadFile(vararg args: String) {
+  internal fun mpvLoadFile(vararg args: String) {
     // Полная загрузка файла сбрасывает незавершённое бесшовное переключение качества; сам
     // video-add идёт мимо этой функции прямым MPVLib.command.
     pendingSeamlessQualityUrl = null
@@ -1281,7 +1299,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * intent-extras path ([setQualityOnlyMovieExtras]) and the PENDING_MOVIE background resolve,
    * so both launch paths stay behaviourally identical.
    */
-  private fun applyQualityOnlyMovieSetup(
+  internal fun applyQualityOnlyMovieSetup(
     stream: AnimeMediaStream,
     translations: List<FlatTranslation>,
     selectedTranslationId: String?,
@@ -1455,7 +1473,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * таймаута на каждую мёртвую; теперь все дорожки просматриваются разом, играет первая
    * живая, а тотальный «все мертвы» сразу показывает карточку ошибки с подсказкой про VPN.
    */
-  private suspend fun probePreparedRowIds(translations: List<FlatTranslation>): Set<String> {
+  internal suspend fun probePreparedRowIds(translations: List<FlatTranslation>): Set<String> {
     val kpId = intent.getIntExtra("movie_kinopoisk_id", 0)
     if (kpId <= 0) return emptySet()
     val store = hd.kinoshka.app.data.model.MovieVoiceoverStreamStore.get(kpId)
@@ -1588,7 +1606,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * GROWS the dropdown (never reshuffles rows mid-playback) and keeps the current dub and
    * quality; the QOM selection callback reads the live list, so new rows are switchable at once.
    */
-  private fun refreshQomVoiceoverRows(merged: List<FlatTranslation>) {
+  internal fun refreshQomVoiceoverRows(merged: List<FlatTranslation>) {
     if (effectiveNativePlaybackMode != NativePlaybackMode.QUALITY_ONLY_MOVIE) return
     val current = viewModel.animeTranslations.value
     val added = merged.size - current.size
@@ -1610,7 +1628,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * The playing stream and highlight stay untouched; rows only ever JOIN (the shrink guard
    * keeps a partial late batch from emptying the dropdown).
    */
-  private fun refreshSeriesVoiceoverRows() {
+  internal fun refreshSeriesVoiceoverRows() {
     val current = movieSeriesContext ?: return
     if (!current.isDirectSource) return
     val fresh = hd.kinoshka.app.data.model.MovieSeriesContextStore.get(current.kinopoiskId) ?: return
@@ -1639,7 +1657,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * global memory favorite, else the merged list's head — deterministic instead of "whatever won
    * this race".
    */
-  private fun preferredTranslationId(translations: List<FlatTranslation>): String? {
+  internal fun preferredTranslationId(translations: List<FlatTranslation>): String? {
     if (translations.isEmpty()) return null
     return rememberedDubId(translations) ?: translations.firstOrNull()?.translationId
   }
@@ -1654,7 +1672,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * 3) else null — "no memory" keeps today's default pick. Expired marks (месяц без включения)
    *    уже вычищены из памяти при чтении и ни в каком виде не участвуют.
    */
-  private fun rememberedDubId(translations: List<FlatTranslation>): String? {
+  internal fun rememberedDubId(translations: List<FlatTranslation>): String? {
     if (translations.isEmpty()) return null
     val usage = UserStateStore(this).getPlaybackUsage()
     dubMemoryMediaKey()?.let { mediaKey ->
@@ -1678,7 +1696,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * (prepared ladder plays at once; unresolved rows lazy-extract). Returns true when it issued
    * its own loadfile — the caller must skip its default loadfile then.
    */
-  private fun startQomOnRememberedDub(
+  internal fun startQomOnRememberedDub(
     translations: List<FlatTranslation>,
   ): Boolean {
     val rememberedId = rememberedDubId(translations) ?: return false
@@ -1754,224 +1772,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * the process-local store, run the Kodik↔ddbb race under the loading overlay, then re-apply
    * this activity as QUALITY_ONLY_MOVIE or MOVIE_SERIES. Failure shows a retryable error card.
    */
-  private fun setPendingMovieExtras(extras: Bundle?) {
-    if (extras == null || extras.getString("playback_mode") != NativePlaybackMode.PENDING_MOVIE.name) return
-    val kpId = extras.getInt("movie_kinopoisk_id", 0)
-    val launch = PendingMovieRequestStore.get(kpId)
-    if (launch == null) {
-      // Store entry lost (process death or stale launch): nothing to resolve in-process.
-      Log.w(TAG, "PENDING_MOVIE without a stored request for kpId=$kpId")
-      viewModel.setPendingResolveError("Не удалось получить данные фильма для поиска потока")
-      return
-    }
-    PendingMovieRequestStore.remove(kpId)
-    // Manual retry is an explicit "give me fresh tokens" (vpn toggled, CDN hiccup): it must
-    // grant a FULL auto-retry budget again. Without the reset the budget stayed exhausted from
-    // the pre-retry failures, so the next END_FILE error skipped straight to source-hopping on
-    // stale prepared urls instead of re-resolving (live log kp=5437614: «Повторить» → вечная
-    // загрузка).
-    viewModel.onPendingRetry = {
-      resetStreamLoadRetries()
-      retryPendingResolve(launch, isRetry = true)
-    }
-    pendingResolveInFlight = true
-    beginStreamLoadIndicator()
-    resolvePendingLaunch(launch)
-  }
-
-  private fun retryPendingResolve(launch: PendingMovieRequestStore.PendingMovieLaunch, isRetry: Boolean = true) {
-    pendingResolveInFlight = true
-    beginStreamLoadIndicator()
-    resolvePendingLaunch(launch, isRetry)
-  }
-
-  private fun resolvePendingLaunch(launch: PendingMovieRequestStore.PendingMovieLaunch, isRetry: Boolean = false) {
-    // Profile decides which S/E to resume; read once per attempt on the main thread (prefs IO).
-    val profile = libraryProfileKey()?.let { key -> UserStateStore(this).getProfile(key) }
-    val resolveStartMs = System.currentTimeMillis()
-    val launchGen = nativeLaunchGeneration
-    lifecycleScope.launch(Dispatchers.IO) {
-      // An mpv-reported dead stream must not be re-served from the ddbb 3-minute memo: bust it
-      // so the retry actually re-extracts fresh CDN urls instead of failing identically.
-      if (isRetry) launch.request.kinopoiskId?.takeIf { it > 0 }?.let { DdbbStreamResolver.evictResolveCache(it) }
-      // The movie picker already knows the exact source/dub/episode the user tapped: run that
-      // extraction here instead of racing providers again. A null result means the picker row
-      // died upstream, so the player shows its retryable error card.
-      //
-      // A retry must NOT replay the picker's captured url: direct CDN tokens die with time (and
-      // the picker snapshot has no fresh parse), so the same dead route would fail identically.
-      // Retries fall back to the provider race, which re-extracts current urls; the chosen dub
-      // may change, but playback recovers instead of burning the retry budget on a stale token.
-      val pickSelection = launch.resolveSelection
-      if (pickSelection != null && isRetry) {
-        Log.i(TAG, "PENDING_MOVIE retry: replacing the picker snapshot with a fresh provider race")
-      }
-      val picked = if (isRetry) null else pickSelection?.invoke()
-      pendingPickerTranslationId = picked?.currentTranslationId
-      val payload = when {
-        picked != null -> {
-          val context = picked.seriesContext
-          if (context != null && picked.episode != null) {
-            MovieNativeLauncher.NativeLaunchPayload.MovieSeries(context, picked.stream)
-          } else {
-            MovieNativeLauncher.NativeLaunchPayload.QualityOnlyMovie(
-              picked.stream,
-              picked.translations,
-              picked.preparedStreams
-            )
-          }
-        }
-        pickSelection != null && !isRetry -> MovieNativeLauncher.NativeLaunchPayload.Failed(
-          MoviePlaybackFailure.STREAM_EXTRACTION_FAILED
-        )
-        else -> MovieNativeLauncher.resolve(launch.request, profile, UserStateStore(this@PlayerActivity)) { merged ->
-          // Late voiceover merge: the losing provider answered after playback already started.
-          // The callback fires on the launcher's IO scope - hop to the main thread for state.
-          lifecycleScope.launch(Dispatchers.Main) {
-            if (isFinishing || isDestroyed) return@launch
-            if (launchGen != nativeLaunchGeneration) return@launch
-            if (effectiveNativePlaybackMode == NativePlaybackMode.MOVIE_SERIES) refreshSeriesVoiceoverRows()
-            else refreshQomVoiceoverRows(merged)
-          }
-        }
-      }
-      Log.i(TAG, "PENDING_MOVIE resolve done in ${System.currentTimeMillis() - resolveStartMs}ms (${payload.javaClass.simpleName})")
-      AppDiagnostics.event("resolve done in ${System.currentTimeMillis() - resolveStartMs}ms → ${payload.javaClass.simpleName}")
-      withContext(Dispatchers.Main) {
-        Log.i(TAG, "PENDING_MOVIE main-thread handoff at +${System.currentTimeMillis() - resolveStartMs}")
-        if (isFinishing || isDestroyed) return@withContext
-        if (launchGen != nativeLaunchGeneration) {
-          Log.i(TAG, "PENDING_MOVIE handoff dropped: a newer title already opened")
-          return@withContext
-        }
-        // Resolve завершён: спящий 15-секундный таймер запуска снова считается slow-start'ом
-        // реальной загрузки (успешные пути перевооружают своё окно, Failed гасит оверлей).
-        pendingResolveInFlight = false
-        when (payload) {
-          is MovieNativeLauncher.NativeLaunchPayload.QualityOnlyMovie -> {
-            // The QOM quality-switch closure reads the field, not the parameter.
-            currentAnimeStream = payload.stream
-            effectiveNativePlaybackMode = NativePlaybackMode.QUALITY_ONLY_MOVIE
-            // Fresh payload: the automatic cross-source recovery chain starts over.
-            autoFallbackTriedIds.clear()
-            autoSlowStartStepped = false
-            // Same handoff the blocking launch path performs: prepared per-dub ladders let
-            // voiceover switches play instantly instead of re-resolving.
-            launch.request.kinopoiskId?.takeIf { it > 0 }?.let { kpId ->
-              hd.kinoshka.app.data.model.MovieVoiceoverStreamStore.put(kpId, payload.preparedStreams)
-            }
-            applyQualityOnlyMovieSetup(
-              payload.stream,
-              payload.translations,
-              pendingPickerTranslationId ?: preferredTranslationId(payload.translations),
-              UserStateStore(this@PlayerActivity).getPreferredQuality()
-            )
-            fileName = launch.displayTitle
-            applyHttpHeaders(payload.stream.headers)
-            val resolvedUrl = currentPlayingUrl
-            if (resolvedUrl.isNullOrBlank()) return@withContext
-            mediaIdentifier = stableKinoshkaIdentifier()
-              ?: getMediaIdentifierFromUri(Uri.parse(resolvedUrl), fileName)
-            MPVLib.setPropertyString("media-title", fileName)
-            // Retry = the previous attempt proved some tokens dead. Before loading anything,
-            // probe EVERY prepared row at once and start on the first alive one: a dead
-            // preferred row must not burn another loadfile (a failed load can even terminate
-            // the whole mpv core) while an alive row exists; nothing alive at all → error card
-            // immediately instead of a 15s-per-row walk.
-            if (isRetry) {
-              val desiredId = pendingPickerTranslationId
-                ?: rememberedDubId(payload.translations)
-                ?: payload.translations.firstOrNull()?.translationId
-              if (desiredId != null) {
-                val desiredStream = launch.request.kinopoiskId?.takeIf { kp -> kp > 0 }
-                  ?.let { kp -> hd.kinoshka.app.data.model.MovieVoiceoverStreamStore.get(kp)[desiredId] }
-                if (desiredStream != null) {
-                  val aliveIds = probePreparedRowIds(payload.translations)
-                  if (desiredId !in aliveIds) {
-                    val fallbackTrack = payload.translations.firstOrNull { it.translationId in aliveIds }
-                    val prepared = fallbackTrack?.let {
-                      launch.request.kinopoiskId?.takeIf { kp -> kp > 0 }
-                        ?.let { kp -> hd.kinoshka.app.data.model.MovieVoiceoverStreamStore.get(kp)[it.translationId] }
-                    }
-                    if (fallbackTrack != null && prepared != null) {
-                      Log.i(TAG, "Retry probe: preferred row $desiredId is dead → starting on «${fallbackTrack.title}»")
-                      loadPreparedQomVoiceover(fallbackTrack, prepared, payload.translations)
-                      return@withContext
-                    }
-                    if (aliveIds.isEmpty()) {
-                      // Всё проверяемое мертво: кормить mpv ещё одним мёртвым url нельзя —
-                      // провал loadfile способен завершить всё ядро. Карточка ошибки сразу.
-                      finishStreamLoadIndicator()
-                      showStreamLoadError(streamLoadErrorMessage(slowStart = false))
-                      return@withContext
-                    }
-                  }
-                }
-              }
-            }
-            // Favorite-dub start: play the remembered dub right away (its own tracked load);
-            // only fall through to the winner's default url when nothing is remembered.
-            // A picker handoff already chose the dub, so its stream must not be replaced by
-            // an older memory entry.
-            if (pendingPickerTranslationId == null && startQomOnRememberedDub(payload.translations)) return@withContext
-            // Tracked: a dead CDN url auto re-resolves instead of ending in a black screen.
-            beginTrackedStreamLoad(retry = { retryPendingResolve(launch, isRetry = true) })
-            mpvLoadFile(resolvedUrl, "replace")
-          }
-          is MovieNativeLauncher.NativeLaunchPayload.MovieSeries -> {
-            effectiveNativePlaybackMode = NativePlaybackMode.MOVIE_SERIES
-            setupMovieSeriesControls(
-              payload.context,
-              UserStateStore(this@PlayerActivity).getPreferredQuality(),
-              pendingPickerTranslationId,
-            )
-            UserStateStore(this@PlayerActivity).updateSeriesProgress(
-              payload.context.kinopoiskId,
-              payload.context.currentEpisode.seasonNumber,
-              payload.context.currentEpisode.episodeNumber
-            )
-            // Favorite-dub start for DIRECT (ddbb/turbo) catalogs: each candidate carries its
-            // own urls, so the remembered dub's episode link can be swapped in for free. When
-            // the favorite doesn't cover this episode the picker substitutes another dub (and
-            // applyMovieSeriesStream re-points the highlight to whatever really plays).
-            // A picker handoff already chose the dub (and resolved its url), so keep it.
-            var seriesStream = payload.stream
-            var seriesContext = payload.context
-            var seriesTrId: String? = pendingPickerTranslationId
-            if (pendingPickerTranslationId == null && payload.context.isDirectSource) {
-              val rememberedId = rememberedDubId(seriesTranslationsFor(payload.context, payload.context.currentEpisode))
-              if (rememberedId != null) {
-                withContext(Dispatchers.IO) {
-                  pickDirectSeriesStream(payload.context, payload.context.currentEpisode, rememberedId, allowFallback = true)
-                }?.let { picked ->
-                  seriesStream = picked.first
-                  seriesTrId = picked.second
-                  seriesContext = payload.context.copy(
-                    currentEpisode = payload.context.currentEpisode.copy(playerUrl = picked.first.url)
-                  )
-                }
-              }
-            }
-            // applyMovieSeriesStream issues loadfile itself; the overlay clears on FILE_LOADED.
-            // The auto-retry escalates to a FULL fresh resolve, never a replay of this payload:
-            // turbo tokens are minted per-network, so after a VPN toggle (or plain expiry) every
-            // url in the captured catalog dies with the same 404 while a re-resolve recovers
-            // (live log kp=460586: memo-hit tokens from another network → 3×404 → error card).
-            beginTrackedStreamLoad(retry = { retryPendingResolve(launch, isRetry = true) })
-            applyMovieSeriesStream(seriesStream, seriesContext, UserStateStore(this@PlayerActivity).getPreferredQuality(), seriesTrId)
-          }
-          is MovieNativeLauncher.NativeLaunchPayload.Failed -> {
-            finishStreamLoadIndicator()
-            Log.w(TAG, "PENDING_MOVIE resolve failed: ${payload.reason}")
-            AppDiagnostics.event("resolve failed: ${payload.reason}")
-            viewModel.setPendingResolveError(payload.reason.userMessage())
-          }
-        }
-      }
-    }
-  }
-
-  private fun loadPreparedQomVoiceover(
+  internal fun loadPreparedQomVoiceover(
     track: FlatTranslation,
     stream: AnimeMediaStream,
     translations: List<FlatTranslation>,
@@ -1995,12 +1796,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     mpvLoadFile(currentPlayingUrl!!, "replace")
   }
 
-  /**
-   * END_FILE-error retry for a prepared QOM voiceover: its ladder urls can be dead (dated CDN
-   * tokens). Replaying the SAME prepared stream just burned the retry budget on an identical
-   * 404 — evict the memoized ddbb data for this title, drop the prepared row and re-extract
-   * the dub's raw link lazily for a genuinely fresh url.
-   */
   private fun retryQomVoiceoverLoad(track: FlatTranslation, translations: List<FlatTranslation>) {
     intent.getIntExtra("movie_kinopoisk_id", 0).takeIf { it > 0 }?.let { kpId ->
       DdbbStreamResolver.evictResolveCache(kpId)
@@ -2097,7 +1892,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * intent-extras path ([setMovieSeriesExtras]) and the PENDING_MOVIE background resolve —
    * without it the pending path renders populated dropdowns whose taps invoke null callbacks.
    */
-  private fun setupMovieSeriesControls(
+  internal fun setupMovieSeriesControls(
     context: MovieSeriesPlaybackContext,
     currentQuality: String,
     preferredTranslationId: String? = null,
@@ -2372,7 +2167,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * On an explicit DUB switch a fallback would play a DIFFERENT voiceover than the one the user
    * tapped — the "several dubs sound the same" bug — so it is disabled there.
    */
-  private suspend fun pickDirectSeriesStream(
+  internal suspend fun pickDirectSeriesStream(
     context: MovieSeriesPlaybackContext,
     episode: MovieEpisodeRef,
     translationId: String?,
@@ -2436,7 +2231,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   }
 
   /** Shows the stream-loading overlay until the switched file actually loads in mpv. */
-  private fun beginStreamLoadIndicator() {
+  internal fun beginStreamLoadIndicator() {
     // A plain (untracked) switch must not inherit the PREVIOUS tracked load's retry action:
     // a stale action firing on an unrelated END_FILE error reloaded an old target out of
     // nowhere. Tracked loads re-arm it right after this call.
@@ -2526,7 +2321,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * url must not end in a black screen). The retry BUDGET is NOT reset here — an automatic
    * retry re-arms through the same path and must not loop forever; manual retries reset it.
    */
-  private fun beginTrackedStreamLoad(retry: () -> Unit) {
+  internal fun beginTrackedStreamLoad(retry: () -> Unit) {
     viewModel.setPendingResolveError(null)
     beginStreamLoadIndicator()
     // Arm AFTER beginStreamLoadIndicator: that call now clears any stale action first.
@@ -2535,14 +2330,14 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   }
 
   /** Manual «Повторить» (error card / new launch): grant a full auto-retry budget again. */
-  private fun resetStreamLoadRetries() {
+  internal fun resetStreamLoadRetries() {
     streamLoadRetries = 0
     autoSlowStartStepped = false
     qomFreshResolveAttempts = 0
   }
 
   /** Clears the stream-loading overlay (file loaded, or switch failed). */
-  private fun finishStreamLoadIndicator() {
+  internal fun finishStreamLoadIndicator() {
     if (!pendingStreamLoadIndicator) {
       viewModel.setLoadingStream(false)
       return
@@ -2557,7 +2352,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * series, but each dub covers only its own episode subset — the rest can't play this episode
    * and must not appear in the dropdown.
    */
-  private fun seriesTranslationsFor(
+  internal fun seriesTranslationsFor(
     context: MovieSeriesPlaybackContext,
     episode: MovieEpisodeRef,
   ): List<FlatTranslation> =
@@ -2597,7 +2392,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
         )
       }
 
-  private fun applyMovieSeriesStream(
+  internal fun applyMovieSeriesStream(
     stream: AnimeMediaStream,
     context: MovieSeriesPlaybackContext,
     requestedQuality: String,
@@ -3048,7 +2843,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     }
   }
 
-  private fun applyHttpHeaders(headers: Map<String, String>) {
+  internal fun applyHttpHeaders(headers: Map<String, String>) {
     pendingHttpHeaders = headers
     lastStreamHeaders = headers
     headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.let {
@@ -3537,12 +3332,12 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * card points at the VPN explicitly instead of offering switches that will fail the same way.
    */
   /** Error card + diagnostic event: the exact text the user saw must land in the report. */
-  private fun showStreamLoadError(message: String) {
+  internal fun showStreamLoadError(message: String) {
     AppDiagnostics.event("error card: ${message.take(140)}")
     viewModel.setPendingResolveError(message)
   }
 
-  private fun streamLoadErrorMessage(slowStart: Boolean): String {
+  internal fun streamLoadErrorMessage(slowStart: Boolean): String {
     val base = if (slowStart) "Поток не удаётся загрузить: сеть или CDN слишком медленные."
       else "Не удалось открыть видеопоток."
     val singleSource = viewModel.animeTranslations.value.map { it.source }.distinct().size <= 1
@@ -4087,7 +3882,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * shikimori mapping and their profiles live under the raw Kinopoisk id — without this fallback
    * every such title silently lost episode sync, library status and resume progress.
    */
-  private fun libraryProfileKey(): Int? {
+  internal fun libraryProfileKey(): Int? {
     val shikimoriId = intent.getIntExtra("anime_shikimori_id", 0)
     if (shikimoriId > 0) return shikimoriId + hd.kinoshka.app.data.model.ANIME_ID_OFFSET
     val kinopoiskId = intent.getIntExtra("movie_kinopoisk_id", 0)
@@ -4176,7 +3971,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * orphaned every saved position on the very next launch. Key by title/episode identity instead.
    * Null for non-Kinoshka playback — callers keep the legacy uri/fileName behaviour.
    */
-  private fun stableKinoshkaIdentifier(episodeOverride: Int? = null): String? {
+  internal fun stableKinoshkaIdentifier(episodeOverride: Int? = null): String? {
     // Effective mode (not the raw intent): PENDING_MOVIE resolves into QOM/MOVIE_SERIES and must
     // key identifiers by the resolved kind, or resume positions would rotate with the stream urls.
     return when (currentNativePlaybackMode()) {
@@ -4685,7 +4480,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     setAnimeExtras(intent.extras)
     setMovieSeriesExtras(intent.extras)
     setQualityOnlyMovieExtras(intent.extras)
-    setPendingMovieExtras(intent.extras)
+    pendingMovieController.setExtras(intent.extras)
 
     // Identity of the new title (after the extras: series identifiers need the new context).
     fileName = getFileName(intent)
@@ -5059,7 +4854,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * For local/offline files, uses fileName (display name or path).
    * For network URIs (http/https/rtmp/etc.), uses a hash of the URI string to distinguish different streams.
    */
-  private fun getMediaIdentifierFromUri(uri: Uri, fileName: String): String {
+  internal fun getMediaIdentifierFromUri(uri: Uri, fileName: String): String {
     return if (uri.scheme?.startsWith("http") == true || uri.scheme == "rtmp" || uri.scheme == "ftp" || uri.scheme == "rtsp" || uri.scheme == "mms") {
       "${fileName}_${uri.toString().hashCode()}"
     } else {
@@ -5206,6 +5001,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
 
 
 

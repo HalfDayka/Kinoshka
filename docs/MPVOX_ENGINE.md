@@ -104,5 +104,6 @@ A pre-integration copy is at `C:\Temp\opencode\kino-before-engine`:
 
 Chromecast lifecycle lives in `KinoCastController` (session start/end, relay
 registration, remote-control intent). `PlayerActivity` passes a lazy state snapshot
-(intent, movie-series context, active stream, title). PENDING, source resolution and
-anime selection remain in the activity and are the next extraction slice.
+(intent, movie-series context, active stream, title). PENDING_MOVIE resolve/retry now lives in `KinoPendingMovieController`.
+Source resolution and anime selection remain in the activity and are the next
+extraction slice.
