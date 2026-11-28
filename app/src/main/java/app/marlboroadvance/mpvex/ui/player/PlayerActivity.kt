@@ -175,6 +175,35 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * Repository for managing playback state.
    */
   private val playbackStateRepository: PlaybackStateRepository by inject()
+  private val playbackStateStore by lazy { KinoPlaybackStateStore(playbackStateRepository) }
+  private val playbackStateBridge by lazy {
+    MpvLibPlaybackStateBridge(
+      player = player,
+      fallbackPositionMs = { (viewModel.pos ?: 0) * 1000L },
+      fallbackDurationMs = { (viewModel.duration ?: 0) * 1000L },
+      externalSubtitles = { viewModel.externalSubtitles },
+    )
+  }
+  private val playbackStateController by lazy {
+    app.marlboroadvance.mpvex.ui.player.state.PlaybackStateController(
+      store = playbackStateStore,
+      source = playbackStateBridge,
+      applier = playbackStateBridge,
+      host =
+        object : app.marlboroadvance.mpvex.ui.player.state.PlaybackStateHost {
+          override val mediaId: String get() = mediaIdentifier
+          override val mediaTitle: String get() = fileName
+          override fun watchedThresholdPercent(): Int = browserPreferences.watchedThreshold.get()
+          override fun savePositionOnQuit(): Boolean = playerPreferences.savePositionOnQuit.get()
+          override fun resumeMode(): app.marlboroadvance.mpvex.ui.player.state.ResumeMode =
+            app.marlboroadvance.mpvex.ui.player.state.ResumeMode.AUTO
+          override fun onResumeOffer(offer: app.marlboroadvance.mpvex.ui.player.state.ResumeOffer) = Unit
+          override fun onWatchedCommitted(mediaId: String, snapshot: app.mpvox.player.api.PlaybackSnapshot) {
+            commitTitleLevelProgress(finalWatched = true)
+          }
+        },
+    )
+  }
 
   /**
    * Repository for managing playlists.
@@ -2423,68 +2452,9 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    */
   private fun saveVideoPlaybackState(mediaTitle: String, forceWatched: Boolean = false) {
     if (mediaIdentifier.isBlank()) return
-
-    // Cancel any previous pending save operation
     savePlaybackStateJob?.cancel()
-
-    // Snapshot everything that depends on live mpv state synchronously. Callers switch files
-    // immediately after this returns (episode change, playlist navigation), and reading
-    // MPVLib inside the async block raced with loadfile, saving positions of the new file
-    // under the old identifier.
-    val snapshotPos = viewModel.pos ?: 0
-    val snapshotDuration = viewModel.duration ?: 0
-    val snapshotSpeed = runCatching { MPVLib.getPropertyDouble("speed") }.getOrNull() ?: DEFAULT_PLAYBACK_SPEED
-    val snapshotZoom = runCatching { MPVLib.getPropertyDouble("video-zoom")?.toFloat() }.getOrNull() ?: 0f
-    val snapshotSid = player.sid
-    val snapshotSecondarySid = player.secondarySid
-    val snapshotSubDelay = ((runCatching { MPVLib.getPropertyDouble("sub-delay") }.getOrNull() ?: 0.0) * MILLISECONDS_TO_SECONDS).toInt()
-    val snapshotSubSpeed = runCatching { MPVLib.getPropertyDouble("sub-speed") }.getOrNull() ?: DEFAULT_SUB_SPEED
-    val snapshotAid = player.aid
-    val snapshotAudioDelay =
-      (
-        (runCatching { MPVLib.getPropertyDouble("audio-delay") }.getOrNull() ?: 0.0) * MILLISECONDS_TO_SECONDS
-        ).toInt()
-    val snapshotExternalSubs = viewModel.externalSubtitles.joinToString("|")
-    val oldIdentifier = mediaIdentifier
-
-    // Launch new save job and track it
-    savePlaybackStateJob = playbackStateSaveScope.launch {
-      runCatching {
-        val oldState = playbackStateRepository.getVideoDataByTitle(oldIdentifier)
-        Log.d(TAG, "Saving playback state for: $mediaTitle (identifier: $oldIdentifier)")
-
-        val lastPosition = calculateSavePosition(oldState)
-        val duration = snapshotDuration
-        val timeRemaining = if (duration > lastPosition) duration - lastPosition else 0
-
-        val finalWatchedState = forceWatched ||
-          computeWatchedState(snapshotPos, duration, lastPosition, oldState?.hasBeenWatched == true)
-
-        playbackStateRepository.upsert(
-          PlaybackStateEntity(
-            mediaTitle = oldIdentifier,
-            lastPosition = lastPosition,
-            playbackSpeed = snapshotSpeed,
-            videoZoom = snapshotZoom,
-            sid = snapshotSid,
-            secondarySid = snapshotSecondarySid,
-            subDelay = snapshotSubDelay,
-            subSpeed = snapshotSubSpeed,
-            aid = snapshotAid,
-            audioDelay = snapshotAudioDelay,
-            timeRemaining = timeRemaining,
-            externalSubtitles = snapshotExternalSubs,
-            hasBeenWatched = finalWatchedState,
-          ),
-        )
-
-        if (finalWatchedState) {
-          commitTitleLevelProgress(finalWatched = true)
-        }
-      }.onFailure { e ->
-        Log.e(TAG, "Error saving playback state", e)
-      }
-    }
+    // The controller captures the MPV snapshot synchronously, then saves on its own scope.
+    savePlaybackStateJob = playbackStateController.saveAsync(forceWatched)
   }
 
   /**
