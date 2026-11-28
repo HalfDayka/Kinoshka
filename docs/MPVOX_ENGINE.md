@@ -2,7 +2,7 @@
 
 Kinoshka now uses the shared Kotlin bridge from MPVox:
 
-- `app.mpvox:mpv-engine:0.1.0` (classes-only AAR, `mavenLocal()`):
+- `app.mpvox:mpv-engine:0.1.1` (classes-only AAR, `mavenLocal()`):
   `AndroidRustCore` (mpv JNI), `KinoMpvLib`, `RustMpvSession`.
 - Kinoshka keeps its **own full** `libkino_core.so` built from `rust/`. It
   contains both symbol families:
@@ -12,12 +12,12 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   `KinoSourceNative.install()`; `KinoApplication.onCreate()` calls it.
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
-- MPVox also publishes `app.mpvox:player-api:0.1.4` (`PlaybackHooks`,
-  `PlaybackOption`, `onOptionsMenuOpen`), `app.mpvox:player-ui:0.1.16`
+- MPVox also publishes `app.mpvox:player-api:0.1.6` (`PlaybackHooks`,
+  `PlaybackOption`, `onOptionsMenuOpen`), `app.mpvox:player-ui:0.1.21`
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
   `PlaybackOptionsRow`, `ResumePlaybackOverlay`, `SharedPlayerActivity`,
   `BasePlayerViewModel`, all player preferences and shared theme enums) and
-  `app.mpvox:player-core:0.5.0` (`MpvOptionSetup`, `MPVView`/`RustMpvView`,
+  `app.mpvox:player-core:0.6.5` (`MpvOptionSetup`, `MPVView`/`RustMpvView`,
   `MPVPipHelper`, `TrackSelector`, `PlayerEnums`, shared `Anime4KManager`,
   its shader assets, `CorePlayerActivity`, `BaseMediaPlaybackService`,
   `CoreMediaPlaybackServiceHost`, `CorePlayerViewModel`, shared intent/HTTP/subtitle helpers and
@@ -100,7 +100,7 @@ on JDK 21 with the Android SDK and the repository-scoped `GITHUB_TOKEN`
 (`packages: write`). Ordinary pushes never publish. Each module's version is
 the one in its own `build.gradle.kts`, so bump the modules that changed, tag the
 commit, then update the versions in `app/build.gradle.kts`. GitHub Packages
-rejects republishing an existing version.
+rejects republishing an existing version, so the manual workflow has a `module` input (`all` or a single module) for partial releases. A single module can be published without touching the others.
 
 To resolve the published artifacts instead of the checkout:
 
