@@ -142,28 +142,29 @@ fun GestureHandler(
   var lastSeekRegion by remember { mutableStateOf<String?>(null) }
   var lastSeekTime by remember { mutableStateOf<Long?>(null) }
 
-  // Auto-reset tap count on timeout and execute single tap if no double tap detected
+  fun performSingleTap(region: String) {
+    val isCenterTap = region == "center"
+    if (useSingleTapForCenter && isCenterTap) {
+      viewModel.handleCenterSingleTap()
+    } else {
+      if (panelShown != Panels.None && !allowGesturesInPanels) {
+        viewModel.panelShown.update { Panels.None }
+      }
+      if (controlsShown) {
+        viewModel.hideControls()
+      } else {
+        viewModel.showControls()
+      }
+    }
+  }
+
+  // Auto-reset tap count on timeout and execute a pending single tap.
   LaunchedEffect(tapCount, longPressTriggeredDuringTouch) {
-    if (tapCount == 1 && pendingSingleTapRegion != null) {
+    if (tapCount == 1) {
       delay(doubleTapTimeout)
-      // Timeout occurred, execute single tap action only if not double-tap seeking and not triggered by long press
-      if (tapCount == 1 && pendingSingleTapRegion != null && !isDoubleTapSeeking && !longPressTriggeredDuringTouch) {
-        val region = pendingSingleTapRegion!!
-        val isCenterTap = region == "center"
-        if (useSingleTapForCenter && isCenterTap) {
-          viewModel.handleCenterSingleTap()
-        } else {
-          if (panelShown != Panels.None && !allowGesturesInPanels) {
-            viewModel.panelShown.update { Panels.None }
-          }
-          // Single tap is confirmed only after the double-tap window: a double tap
-          // must never reveal/hide the interface, not even for one frame.
-          if (controlsShown) {
-            viewModel.hideControls()
-          } else {
-            viewModel.showControls()
-          }
-        }
+      val region = pendingSingleTapRegion
+      if (region != null && tapCount == 1 && !isDoubleTapSeeking && !longPressTriggeredDuringTouch) {
+        performSingleTap(region)
         pendingSingleTapRegion = null
       }
       tapCount = 0
@@ -195,14 +196,16 @@ fun GestureHandler(
           val downPosition = down.position
           val downTime = System.currentTimeMillis()
 
-          // Calculate regions
-          val seekAreaFraction = doubleTapSeekAreaWidth / 100f
-          val leftBoundary = size.width * seekAreaFraction
-          val rightBoundary = size.width * (1f - seekAreaFraction)
-          val region = when {
-            downPosition.x > rightBoundary -> "right"
-            downPosition.x < leftBoundary -> "left"
-            else -> "center"
+          // Calculate regions through the shared policy.
+          val tapRegion = TapGesturePolicy.regionFor(
+            x = downPosition.x,
+            width = size.width.toFloat(),
+            seekAreaPercent = doubleTapSeekAreaWidth,
+          )
+          val region = when (tapRegion) {
+            TapRegion.LEFT -> "left"
+            TapRegion.CENTER -> "center"
+            TapRegion.RIGHT -> "right"
           }
 
           val positionDelta = sqrt(
@@ -335,10 +338,26 @@ fun GestureHandler(
                   lastTapTime = downTime
                   lastTapPosition = downPosition
                   lastTapRegion = region
-                  pendingSingleTapRegion = region
                   wasConsumedByTapGesture = true
                   pointer.consume()
-                  // Don't execute single tap action yet - wait to see if second tap comes
+
+                  val canToggleImmediately =
+                    TapGesturePolicy.canToggleControlsImmediately(
+                      region = tapRegion,
+                      useSingleTapForCenter = useSingleTapForCenter,
+                      leftAction = gesturePreferences.leftSingleActionGesture.get(),
+                      centerAction = gesturePreferences.centerSingleActionGesture.get(),
+                      rightAction = gesturePreferences.rightSingleActionGesture.get(),
+                    )
+                  if (canToggleImmediately) {
+                    // This zone cannot start a seek: act on finger-up instead of
+                    // waiting for the whole double-tap window.
+                    pendingSingleTapRegion = null
+                    performSingleTap(region)
+                  } else {
+                    // A double tap here may seek; wait so the UI never flashes.
+                    pendingSingleTapRegion = region
+                  }
                 }
               }
               break
