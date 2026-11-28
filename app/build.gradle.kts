@@ -265,8 +265,8 @@ dependencies {
 
     implementation(project(":shared"))
     // Shared libmpv/JNI engine and player UI contracts from MPVox (mavenLocal).
-    implementation("app.mpvox:mpv-engine:0.1.0")
-    implementation("app.mpvox:player-api:0.1.5")
+    implementation("app.mpvox:mpv-engine:0.1.1")
+    implementation("app.mpvox:player-api:0.1.6")
     implementation("app.mpvox:player-ui:0.1.20")
     implementation("app.mpvox:player-core:0.6.1")
     implementation(composeBom)
@@ -378,6 +378,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile>().configureEa
         )
     }
 }
+
 
 
 
