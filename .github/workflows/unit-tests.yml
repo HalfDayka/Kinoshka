@@ -10,13 +10,20 @@ jobs:
   android-unit:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      MPVOX_CHECKOUT: mpvox
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: HalfDayka/MPVox
+          path: mpvox
+          token: ${{ secrets.MPVOX_REPO_TOKEN }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - name: Install Android SDK
         run: sdkmanager "platforms;android-37" "build-tools;36.1.0"
       - uses: gradle/actions/setup-gradle@v4

@@ -27,13 +27,20 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      MPVOX_CHECKOUT: mpvox
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: HalfDayka/MPVox
+          path: mpvox
+          token: ${{ secrets.MPVOX_REPO_TOKEN }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Linux AWT dependencies
         if: runner.os == 'Linux'

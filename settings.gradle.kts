@@ -42,7 +42,11 @@ include(":adminApp")
 // the published mavenLocal artifacts instead of the working tree.
 val useMpvoxCheckout =
     (providers.gradleProperty("kino.useMpvoxCheckout").orNull ?: "true").toBoolean()
-val mpvoxCheckout = file("../MPVox")
+val mpvoxCheckoutPath =
+    providers.gradleProperty("kino.mpvoxCheckout").orNull
+        ?: System.getenv("MPVOX_CHECKOUT")
+        ?: "../MPVox"
+val mpvoxCheckout = file(mpvoxCheckoutPath)
 if (useMpvoxCheckout && mpvoxCheckout.isDirectory) {
     includeBuild(mpvoxCheckout) {
         dependencySubstitution {
