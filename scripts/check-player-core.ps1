@@ -15,6 +15,7 @@ try {
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/CorePlayerViewModel.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/PlayerObserver.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/PlayerObserverHost.kt",
+        "app/src/main/java/app/marlboroadvance/mpvex/utils/media/HttpUtils.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/MPVView.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/PlayerView.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/RustMpvView.kt",

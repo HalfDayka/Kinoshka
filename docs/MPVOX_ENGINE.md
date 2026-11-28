@@ -17,10 +17,10 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
   `PlaybackOptionsRow`, `ResumePlaybackOverlay`, `SharedPlayerActivity`,
   `BasePlayerViewModel`, all player preferences and shared theme enums) and
-  `app.mpvox:player-core:0.3.0` (`MpvOptionSetup`, `MPVView`/`RustMpvView`,
+  `app.mpvox:player-core:0.5.0` (`MpvOptionSetup`, `MPVView`/`RustMpvView`,
   `MPVPipHelper`, `TrackSelector`, `PlayerEnums`, shared `Anime4KManager`,
   its shader assets, `CorePlayerActivity`, `BaseMediaPlaybackService`,
-  `CoreMediaPlaybackServiceHost`, `CorePlayerViewModel` and
+  `CoreMediaPlaybackServiceHost`, `CorePlayerViewModel`, shared intent/HTTP/subtitle helpers and
   `player_layout.xml`).
 - Kinoshka uses the shared `PlayerControls` and the shared option row.
   `KinoPlayerControls` supplies the original Kino rows: season/episode and
@@ -97,3 +97,5 @@ the API changes, and update the dependencies in `app/build.gradle.kts`.
 A pre-integration copy is at `C:\Temp\opencode\kino-before-engine`:
 `AndroidRustCore.kt`, `app-player/` (`KinoMpvLib`, `RustMpvSession`),
 `rust-src/jni_bridge.rs`, and the Gradle/ProGuard files.
+
+

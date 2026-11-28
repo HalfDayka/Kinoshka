@@ -3213,23 +3213,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    *
    * @param extras Bundle containing subtitle URIs
    */
-  private fun addSubtitlesFromExtras(extras: Bundle) {
-    if (!extras.containsKey("subs")) return
-
-    val subList = Utils.getParcelableArray<Uri>(extras, "subs")
-    val subsToEnable = Utils.getParcelableArray<Uri>(extras, "subs.enable")
-
-    lifecycleScope.launch(Dispatchers.Default) {
-      for (suburi in subList) {
-        val subfile = suburi.resolveUri(this@PlayerActivity) ?: continue
-        val flag = if (subsToEnable.any { it == suburi }) "select" else "auto"
-
-        Log.v(TAG, "Adding subtitles from intent extras: $subfile")
-        MPVLib.command("sub-add", subfile, flag)
-      }
-    }
-  }
-
   /**
    * Sets HTTP headers from intent extras for network playback.
    *
@@ -3288,28 +3271,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    *
    * @param uri The URI to extract referer from and set headers for
    */
-  private fun setHttpHeadersForUri(uri: Uri) {
-    if (!HttpUtils.isNetworkStream(uri)) return
-
-    val headerMap = mutableMapOf<String, String>()
-
-    // Automatically extract and set referer domain from the URI
-    HttpUtils.extractRefererDomain(uri)?.let { referer ->
-      headerMap["Referer"] = referer
-      Log.d(TAG, "Auto-detected Referer for playlist item: $referer")
-    }
-
-    // Set all headers in MPV
-    if (headerMap.isNotEmpty()) {
-      val headersString = headerMap
-        .map { "${it.key}: ${it.value.replace(",", "\\,")}" }
-        .joinToString(",")
-
-      MPVLib.setPropertyString("http-header-fields", headersString)
-      Log.d(TAG, "Set HTTP headers for playlist item: $headersString")
-    }
-  }
-
   /**
    * Parses the file path from the intent.
    *
@@ -3321,7 +3282,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * @param intent The intent containing the file URI
    * @return The resolved file path, or null if not found
    */
-  private fun parsePathFromIntent(intent: Intent): String? =
+  protected override fun parsePathFromIntent(intent: Intent): String? =
     when (intent.action) {
       Intent.ACTION_VIEW -> intent.data?.resolveUri(this)
       Intent.ACTION_SEND -> parsePathFromSendIntent(intent)
@@ -3336,41 +3297,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * @param intent The SEND intent
    * @return The resolved file path, or null if not found
    */
-  private fun parsePathFromSendIntent(intent: Intent): String? =
-    if (intent.hasExtra(Intent.EXTRA_STREAM)) {
-      val uri = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-      } else {
-        @Suppress("DEPRECATION")
-        intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-      }
-      uri?.resolveUri(this@PlayerActivity)
-    } else {
-      intent.getStringExtra(Intent.EXTRA_TEXT)?.let { text ->
-        val uri = text.trim().toUri()
-        if (uri.isHierarchical && !uri.isRelative) {
-          uri.resolveUri(this)
-        } else {
-          null
-        }
-      }
-    }
-
-  /**
-   * Converts the intent URI to a playable URI string for MPV.
-   *
-   * @param intent The intent containing the file URI
-   * @return A playable URI string, or null if unable to resolve
-   */
-  private fun getPlayableUri(intent: Intent): String? {
-    val uri = parsePathFromIntent(intent) ?: return null
-    return if (uri.startsWith("content://")) {
-      uri.toUri().openContentFd(this)
-    } else {
-      uri
-    }
-  }
-
   // ==================== MPV Event Observers ====================
 
   /**
@@ -3447,23 +3373,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    *
    * @param isPaused true if playback is paused, false if playing
    */
-  private fun handlePauseStateChange(isPaused: Boolean) {
-    if (isPaused) {
-      // Only clear keep-screen-on if the preference is NOT enabled
-      if (!playerPreferences.keepScreenOnWhenPaused.get()) {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-      }
-    } else {
-      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-    updateMediaSessionPlaybackState(!isPaused)
-    runCatching {
-      if (isInPictureInPictureMode) {
-        pipHelper.updatePictureInPictureParams()
-      }
-    }.onFailure { /* Silently ignore PiP update failures */ }
-  }
-
   /**
    * Handles end-of-file event by playing next in playlist if available, otherwise finishing activity if configured.
    *
@@ -5432,5 +5341,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
 
 
