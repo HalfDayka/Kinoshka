@@ -31,6 +31,7 @@ import app.marlboroadvance.mpvex.domain.anime4k.clearShaderChainRuntime
 import app.marlboroadvance.mpvex.ui.player.controls.KinoPlayerControls
 import app.marlboroadvance.mpvex.ui.theme.MpvexTheme
 import app.marlboroadvance.mpvex.utils.history.RecentlyPlayedOps
+import app.mpvox.player.api.RecentlyPlayedEntry
 import app.marlboroadvance.mpvex.utils.media.HttpUtils
 import app.marlboroadvance.mpvex.utils.media.SubtitleOps
 import app.marlboroadvance.mpvex.utils.storage.FileTypeUtils
@@ -108,6 +109,8 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   private var playbackHooks: hd.kinoshka.app.player.KinoPlaybackHooks? = null
 
   /** Chromecast lifecycle; the latest activity state is read lazily. */
+  private val recentlyPlayedStore = KinoRecentlyPlayedStore()
+
   private val seriesController by lazy { KinoSeriesController(this) }
 
   internal fun refreshSeriesVoiceoverRows() {
@@ -2379,13 +2382,13 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
           // Update metadata without thumbnail
           runCatching {
-            RecentlyPlayedOps.updateVideoMetadata(
-              filePath,
-              fileName,
-              updatedDuration,
-              updatedFileSize,
-              updatedWidth,
-              updatedHeight,
+            recentlyPlayedStore.updateMetadata(
+              mediaId = filePath,
+              title = fileName,
+              durationMs = updatedDuration,
+              fileSize = updatedFileSize,
+              width = updatedWidth,
+              height = updatedHeight,
             )
             Log.d(
               TAG,
@@ -2980,15 +2983,19 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
         MPVLib.getPropertyInt("height") ?: MPVLib.getPropertyInt("video-params/h") ?: 0
       }.getOrDefault(0)
 
-      RecentlyPlayedOps.addRecentlyPlayed(
-        filePath = filePath,
-        fileName = fileName,
-        videoTitle = videoTitle,
-        duration = duration,
-        fileSize = fileSize,
-        width = width,
-        height = height,
-        launchSource = launchSource,
+      recentlyPlayedStore.record(
+        RecentlyPlayedEntry(
+          mediaId = filePath,
+          uri = filePath,
+          filePath = filePath,
+          fileName = fileName,
+          title = videoTitle,
+          durationMs = duration,
+          fileSize = fileSize,
+          width = width,
+          height = height,
+          launchSource = launchSource,
+        ),
       )
 
       Log.d(TAG, "Saved recently played: $filePath")
@@ -3531,16 +3538,20 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
         MPVLib.getPropertyInt("height") ?: MPVLib.getPropertyInt("video-params/h") ?: 0
       }.getOrDefault(0)
 
-      RecentlyPlayedOps.addRecentlyPlayed(
-        filePath = filePath,
-        fileName = name,
-        videoTitle = videoTitle,
-        duration = duration,
-        fileSize = fileSize,
-        width = width,
-        height = height,
-        launchSource = "playlist",
-        playlistId = playlistId,
+      recentlyPlayedStore.record(
+        RecentlyPlayedEntry(
+          mediaId = filePath,
+          uri = filePath,
+          filePath = filePath,
+          fileName = name,
+          title = videoTitle,
+          durationMs = duration,
+          fileSize = fileSize,
+          width = width,
+          height = height,
+          launchSource = "playlist",
+          playlistId = playlistId,
+        ),
       )
 
       Log.d(TAG, "Saved recently played (playlist): $filePath")
@@ -3742,6 +3753,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
 
 
 

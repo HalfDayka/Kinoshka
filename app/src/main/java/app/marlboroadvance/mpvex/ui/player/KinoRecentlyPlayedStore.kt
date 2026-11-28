@@ -9,7 +9,8 @@ class KinoRecentlyPlayedStore : RecentlyPlayedStore {
   override suspend fun record(entry: RecentlyPlayedEntry) {
     RecentlyPlayedOps.addRecentlyPlayed(
       filePath = entry.filePath,
-      fileName = entry.title?.takeIf { it.isNotBlank() }
+      fileName = entry.fileName?.takeIf { it.isNotBlank() }
+        ?: entry.title?.takeIf { it.isNotBlank() }
         ?: entry.filePath.substringAfterLast('/'),
       videoTitle = entry.title,
       duration = entry.durationMs,
