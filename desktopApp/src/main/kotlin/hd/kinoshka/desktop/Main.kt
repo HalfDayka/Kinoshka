@@ -816,7 +816,7 @@ fun main(args: Array<String>) = application {
                             },
                             // Desktop must select episode/voiceover/source explicitly: the old
                             // fallback resolved the first stream and opened the player immediately.
-                            animeSelectionScreen = { shikimoriId, kinopoiskId, animeTitle, imdbId, onDismiss, onStreamSelected ->
+                            animeSelectionScreen = { shikimoriId, kinopoiskId, animeTitle, imdbId, _isMovie, _expectedEpisodes, onDismiss, onStreamSelected ->
                                 AnimePlaybackSelectionSheet(
                                     shikimoriId = shikimoriId,
                                     animeTitle = animeTitle,
