@@ -13,6 +13,9 @@ try {
         $gradleArgs += @("--init-script", $init)
     }
 
+    & (Join-Path $PSScriptRoot "check-player-core.ps1")
+    if ($LASTEXITCODE -ne 0) { throw "player-core ownership check failed" }
+
     if (-not $SkipTests) {
         Write-Host "== Unit tests =="
         & .\gradlew.bat ":app:testDebugUnitTest" ":desktopApp:test" @gradleArgs
