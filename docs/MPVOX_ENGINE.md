@@ -99,3 +99,10 @@ A pre-integration copy is at `C:\Temp\opencode\kino-before-engine`:
 `rust-src/jni_bridge.rs`, and the Gradle/ProGuard files.
 
 
+
+## Cast extraction
+
+Chromecast lifecycle lives in `KinoCastController` (session start/end, relay
+registration, remote-control intent). `PlayerActivity` passes a lazy state snapshot
+(intent, movie-series context, active stream, title). PENDING, source resolution and
+anime selection remain in the activity and are the next extraction slice.

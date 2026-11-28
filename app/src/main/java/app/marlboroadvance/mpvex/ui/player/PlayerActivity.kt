@@ -107,6 +107,18 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   /** Catalog-specific hooks exposed to the shared player UI. */
   private var playbackHooks: hd.kinoshka.app.player.KinoPlaybackHooks? = null
 
+  /** Chromecast lifecycle; the latest activity state is read lazily. */
+  private val castController by lazy {
+    KinoCastController(this, viewModel) {
+      KinoCastController.State(
+        intent = intent,
+        movieSeriesContext = movieSeriesContext,
+        stream = qomActiveStream ?: currentAnimeStream,
+        title = getTitleForControls(),
+      )
+    }
+  }
+
   // ==================== Dependency Injection ====================
 
   /**
@@ -420,7 +432,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     setQualityOnlyMovieExtras(intent.extras)
     setPendingMovieExtras(intent.extras)
     startPlaybackProgressLoop()
-    setupCast()
+    castController.setup()
 
     playlistId = intent.getIntExtra("playlist_id", -1).takeIf { it != -1 }
     playlistIndex = intent.getIntExtra("playlist_index", 0)
@@ -602,7 +614,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
       cleanupMPV()
       cleanupAudio()
-      cleanupCast()
+      castController.cleanup()
 
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val powerManager = getSystemService(POWER_SERVICE) as? PowerManager
@@ -837,159 +849,12 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
   // ==================== Chromecast ====================
 
-  private fun setupCast() {
-    // На Android TV Cast не используется: не инициализируем SDK и relay.
-    if (hd.kinoshka.app.util.isTvDevice(this)) return
-    hd.kinoshka.app.data.cast.CastPlayback.init(
-      this,
-      this,
-      onSessionStarted = { onCastSessionStarted() },
-      onSessionEnded = { onCastSessionEnded() },
-      // Resume тоже переливает текущий поток: плеер синхронизирует ТВ с локальной позицией.
-      onSessionResumed = { onCastSessionStarted() }
-    )
-    // ТВ выбрано заранее (кнопка каста на странице тайтла → потом Play):
-    // как только появится активный стрим — льём на ТВ без повторного тапа.
-    if (hd.kinoshka.app.data.cast.CastPlayback.isCasting) {
-      lifecycleScope.launch {
-        repeat(60) {
-          if (qomActiveStream ?: currentAnimeStream != null) {
-            onCastSessionStarted()
-            return@launch
-          }
-          kotlinx.coroutines.delay(500)
-        }
-      }
-    }
-  }
-
-  private fun cleanupCast() {
-    // Реле гасим только когда сессии нет вообще. hasSession проверяем ДО release
-    // (release чужого слушателя не трогает, менеджер не nullит — см. CastPlayback).
-    // Пульт живёт в отдельной activity и льёт через это же реле.
-    val keepRelay = hd.kinoshka.app.data.cast.CastPlayback.hasSession()
-    hd.kinoshka.app.data.cast.CastPlayback.release(this)
-    if (!keepRelay) {
-      hd.kinoshka.app.data.cast.CastRelayServer.stopInstance()
-    }
-  }
-
   /**
    * Каст подключён: льём текущий поток на ТВ с текущей позиции, плеер закрываем —
    * дальше управляет вертикальная страница пульта.
    */
-  private fun onCastSessionStarted() {
-    castCurrentStream()
-    // Фильмы/сериалы едут в пульт тем же аниме-набором (эпизоды с сезонами,
-    // озвучки, лестница): QOM и series-режимы уже лежат в anime-полях модели.
-    val filmKpId = intent.getIntExtra("movie_kinopoisk_id", 0)
-      .takeIf { it > 0 } ?: movieSeriesContext?.kinopoiskId ?: 0
-    val remote = android.content.Intent(this, hd.kinoshka.app.ui.player.CastRemoteActivity::class.java).apply {
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_MODE,
-        if (filmKpId > 0) "film" else "anime"
-      )
-      putExtra(hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_FILM_KP_ID, filmKpId)
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_FILM_IS_SERIES,
-        movieSeriesContext != null
-      )
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_FILM_DIRECT,
-        movieSeriesContext?.isDirectSource == true
-      )
-      if (filmKpId > 0) {
-        putExtra(
-          hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_FILM_EPISODES,
-          runCatching {
-            Json.encodeToString(viewModel.animeEpisodes.value.orEmpty())
-          }.getOrDefault("[]")
-        )
-        putExtra(
-          hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_FILM_TRANSLATIONS,
-          runCatching {
-            Json.encodeToString(viewModel.animeTranslations.value.orEmpty())
-          }.getOrDefault("[]")
-        )
-        // Исходный интент плеера — для «В плеер» (перезапуск с позиции ТВ).
-        putExtra(hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_PLAYER_INTENT, intent)
-      }
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_SHIKIMORI_ID,
-        intent.getIntExtra("anime_shikimori_id", 0)
-      )
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_ANIME_TITLE,
-        intent.getStringExtra("anime_title").orEmpty()
-      )
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_EPISODE,
-        viewModel.currentAnimeEpisodeNumber.value ?: intent.getIntExtra("anime_current_episode", 1)
-      )
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_TRANSLATION_ID,
-        viewModel.currentAnimeTranslationId.value
-      )
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_QUALITY,
-        viewModel.currentAnimeQualityId.value
-      )
-      // Лестница рангов: пульт показывает качество сразу, не дожидаясь резолва.
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_ANIME_QUALITIES,
-        runCatching {
-          Json.encodeToString((qomActiveStream ?: currentAnimeStream)?.qualities.orEmpty())
-        }.getOrDefault("{}")
-      )
-      putExtra(
-        hd.kinoshka.app.ui.player.CastRemoteActivity.EXTRA_DISPLAY_TITLE,
-        getTitleForControls().takeIf { it.isNotBlank() } ?: "Видео"
-      )
-    }
-    startActivity(remote)
-    Toast.makeText(this, "Трансляция на ТВ", Toast.LENGTH_SHORT).show()
-    finish()
-  }
-
   /** Льёт (qomActiveStream ?: currentAnimeStream) на ТВ с текущей позиции. */
-  private fun castCurrentStream() {
-    val stream = qomActiveStream ?: currentAnimeStream ?: run {
-      Log.w(TAG, "cast: no active stream")
-      return
-    }
-    // Выбранный рунг качества (Auto → мастер с ABR, иначе пиннинг ранга).
-    val qId = viewModel.currentAnimeQualityId.value
-      ?.takeIf { it != "Auto" && stream.qualities.containsKey(it) }
-    val relay = hd.kinoshka.app.data.cast.CastRelayServer.getInstance()
-      .register(this, stream.url, stream.headers, stream.qualities, qId)
-    if (relay == null) {
-      Toast.makeText(this, "Каст: подключите телефон к Wi-Fi", Toast.LENGTH_SHORT).show()
-      return
-    }
-    val pos = (viewModel.pos ?: 0).toLong()
-    val duration = viewModel.duration?.toLong()
-    hd.kinoshka.app.data.cast.CastPlayback.load(
-      relay,
-      getTitleForControls().takeIf { it.isNotBlank() } ?: "Видео",
-      pos,
-      duration
-    )
-    Log.i(TAG, "cast load @ $pos sec (local paused)")
-  }
-
   /** Каст завершён: реле гасим, локальный плеер продолжает с позиции ТВ. */
-  private fun onCastSessionEnded() {
-    hd.kinoshka.app.data.cast.CastRelayServer.getInstance().unregisterAll()
-    if (!hd.kinoshka.app.data.cast.CastPlayback.hasSession()) {
-      hd.kinoshka.app.data.cast.CastRelayServer.stopInstance()
-    }
-    lifecycleScope.launch {
-      val pos = hd.kinoshka.app.data.cast.CastPlayback.lastPositionSec()
-      if (pos > 0) viewModel.seekTo(pos.toInt())
-      viewModel.unpause()
-    }
-  }
-
   /**
    * Syncs ALL MPV assets from the user's configured MPV directory to internal storage.
    * Handles: mpv.conf, input.conf, scripts/, script-opts/, shaders/, fonts/
@@ -5341,6 +5206,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
 
 
 
