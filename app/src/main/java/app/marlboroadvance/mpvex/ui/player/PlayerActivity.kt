@@ -44,6 +44,7 @@ import hd.kinoshka.app.data.download.toAnimeMediaStream
 import hd.kinoshka.app.data.local.ShikimoriAuthStore
 import hd.kinoshka.app.data.local.UserFilmStatus
 import hd.kinoshka.app.data.local.UserStateStore
+import hd.kinoshka.app.data.local.WatchedProgressPolicy
 import hd.kinoshka.app.data.model.AnimeEpisode
 import hd.kinoshka.app.data.model.AnimeMediaStream
 import hd.kinoshka.app.data.model.AnimeSourceType
@@ -2256,8 +2257,13 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
           episodeWatched = true,
         )
         hd.kinoshka.app.data.cloud.CloudBackupManager.onLibraryChanged(this@PlayerActivity)
-        // Диалог «Выберите серию» должен увидеть новую галочку без перезапуска плеера.
-        viewModel.setWatchedSeriesProgress(episode.seasonNumber, episode.episodeNumber)
+        // The high-water mark is monotonic. Rewatching an earlier episode must not
+        // lower the progress shown in the picker, the library or the details header.
+        val profile = store.getProfile(context.kinopoiskId)
+        viewModel.setWatchedSeriesProgress(
+          WatchedProgressPolicy.effectiveSeasons(episode.seasonNumber, profile?.watchedSeasons),
+          WatchedProgressPolicy.effectiveEpisodes(episode.episodeNumber, profile?.watchedEpisodes),
+        )
       }
 
       NativePlaybackMode.QUALITY_ONLY_MOVIE -> {
@@ -2283,7 +2289,14 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
           episodeNum = currentEp,
           totalEpisodes = totalEps
         )
-        viewModel.setWatchedEpisodesCount(currentEp)
+        // updateWatchedEpisodeByKey keeps the high-water mark monotonic; reflect that
+        // stored value in the UI instead of the raw (possibly earlier) rewatched episode.
+        val effectiveEpisodes =
+          WatchedProgressPolicy.effectiveEpisodes(
+            currentEp,
+            store.getProfile(profileKey)?.watchedEpisodes,
+          )
+        viewModel.setWatchedEpisodesCount(effectiveEpisodes)
 
         // Shikimori sync (only meaningful when the title actually maps to a Shikimori entry)
         val shikimoriId = intent.getIntExtra("anime_shikimori_id", 0)
@@ -2297,6 +2310,9 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
               val api = ApiClient.shikimoriApi(this@PlayerActivity.cacheDir)
               val rates = runCatching { api.getUserAnimeRates(authState.userId) }.getOrNull()
               val existingRate = rates?.firstOrNull { it.targetId == shikimoriId }
+              // Never send a lower episode count than the site already has: a rewatch
+              // of an earlier episode must not roll Shikimori progress backwards.
+              val syncedEpisodes = maxOf(effectiveEpisodes, existingRate?.episodes ?: 0)
               // Статус — из только что записанного локального профиля (единый источник
               // правды): прямое сравнение «10 из 10 вышедших» ложно завершало онгоинги
               // 10/12 и здесь тоже — и на сайт улетал completed.
@@ -2316,7 +2332,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
                   val updateRequest = hd.kinoshka.app.data.model.UserRateUpdateRequest(
                     userRate = hd.kinoshka.app.data.model.UserRateUpdateData(
                       status = newStatus,
-                      episodes = currentEp,
+                      episodes = syncedEpisodes,
                       rewatches = localProfile?.watchedSeasons
                     )
                   )
@@ -2330,7 +2346,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
                       targetId = shikimoriId,
                       targetType = "Anime",
                       status = newStatus,
-                      episodes = currentEp,
+                      episodes = syncedEpisodes,
                       rewatches = localProfile?.watchedSeasons
                     )
                   )
@@ -3380,6 +3396,8 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
+
 
 
 

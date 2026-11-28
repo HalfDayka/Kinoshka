@@ -27,6 +27,13 @@ object ShikimoriVideoApi {
     private const val PUBLISHER_ID = "3058"
     private const val AGGREGATOR = "mali"
 
+    /**
+     * cdnvideohub checks this referer for /sv/video. It is only an HTTP header
+     * value, not a request to the site, so a blocked mirror does not matter.
+     * Keep the primary working host from the app's Shikimori mirror list.
+     */
+    const val REFERER = "https://shikimori.io/"
+
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
 
@@ -225,6 +232,8 @@ object ShikimoriVideoApi {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
+            // cdnvideohub now rejects /sv/video without a Shikimori referer (403 forbidden).
+            .header("Referer", REFERER)
             .header("Accept", "application/json")
             .build()
         client.newCall(request).execute().use { response ->
@@ -237,3 +246,4 @@ object ShikimoriVideoApi {
         }
     }.getOrNull()
 }
+

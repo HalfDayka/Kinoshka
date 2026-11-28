@@ -648,7 +648,10 @@ object AnimeStreamResolver {
             url = url,
             qualities = video.qualities,
             quality = video.qualities.entries.firstOrNull { it.value == url }?.key ?: "Auto",
-            headers = mapOf("User-Agent" to USER_AGENT)
+            headers = mapOf(
+                "User-Agent" to USER_AGENT,
+                "Referer" to ShikimoriVideoApi.REFERER,
+            )
         )
     }
 
@@ -3279,3 +3282,4 @@ object AnimeStreamResolver {
         }.getOrDefault(emptyList())
     }
 }
+
