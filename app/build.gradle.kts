@@ -26,8 +26,8 @@ android {
         applicationId = "hd.kinoshka.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 84
-        versionName = "1.2.1-beta.11"
+        versionCode = 85
+        versionName = "1.2.1-beta.12"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -267,7 +267,7 @@ dependencies {
     // Shared libmpv/JNI engine and player UI contracts from MPVox (mavenLocal).
     implementation("app.mpvox:mpv-engine:0.1.1")
     implementation("app.mpvox:player-api:0.1.6")
-    implementation("app.mpvox:player-ui:0.1.22")
+    implementation("app.mpvox:player-ui:0.1.23")
     implementation("app.mpvox:player-core:0.6.6")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
@@ -378,6 +378,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile>().configureEa
         )
     }
 }
+
 
 
 

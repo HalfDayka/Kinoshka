@@ -117,6 +117,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.rememberCoroutineScope
@@ -470,6 +472,9 @@ fun DetailsScreen(
         mutableStateOf<Map<String, HentaiSourceState>>(emptyMap())
     }
     val customHentaiJobs = remember(filmId) { mutableMapOf<String, kotlinx.coroutines.Job>() }
+    // Every provider runs in parallel; large hentai pages can exhaust memory/CPU on
+    // a phone and take the app down. Cap the concurrent provider probes.
+    val hentaiResolveSlots = remember(filmId) { Semaphore(3) }
     var adultCustoms by remember(filmId) {
         mutableStateOf<List<hd.kinoshka.app.data.source.CustomSource>?>(null)
     }
@@ -993,7 +998,8 @@ fun DetailsScreen(
                                 hentaiSources = hentaiSources + (provider to HentaiSourceState.Loading)
                                 hentaiJobs[provider] = scope.launch {
                                     val state = try {
-                                        val stream = HentaiStreamResolver.resolveFor(
+                                        val stream = hentaiResolveSlots.withPermit {
+                                            HentaiStreamResolver.resolveFor(
                                             provider,
                                             item.nameOriginal ?: item.nameEn,
                                             item.nameRu,
@@ -1002,11 +1008,12 @@ fun DetailsScreen(
                                                 it >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET
                                             }?.minus(hd.kinoshka.app.data.model.ANIME_ID_OFFSET) ?: 0
                                         )
+                                        }
                                         if (stream != null) HentaiSourceState.Ready(stream)
                                         else HentaiSourceState.Failed("Ничего не найдено")
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
-                                    } catch (e: Exception) {
+                                    } catch (e: Throwable) {
                                         KLog.w("DetailsScreen", "Hentai ${provider.name} failed", e)
                                         HentaiSourceState.Failed(
                                             when (e) {
@@ -1027,16 +1034,18 @@ fun DetailsScreen(
                                 customHentaiSources = customHentaiSources + (custom.id to HentaiSourceState.Loading)
                                 customHentaiJobs[custom.id] = scope.launch {
                                     val state = try {
-                                        val stream = hd.kinoshka.app.data.source.HentaiStreamResolver.fetchCustomHentai(
+                                        val stream = hentaiResolveSlots.withPermit {
+                                            hd.kinoshka.app.data.source.HentaiStreamResolver.fetchCustomHentai(
                                             custom,
                                             item.kinopoiskId,
                                             item.imdbId
                                         )
+                                        }
                                         if (stream != null) HentaiSourceState.Ready(stream)
                                         else HentaiSourceState.Failed("Ничего не найдено")
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
-                                    } catch (e: Exception) {
+                                    } catch (e: Throwable) {
                                         KLog.w("DetailsScreen", "Hentai custom ${custom.id} failed", e)
                                         HentaiSourceState.Failed(
                                             when (e) {
@@ -7001,3 +7010,4 @@ private fun TvMetaColumn(label: String, value: String, highlighted: Boolean) {
         )
     }
 }
+

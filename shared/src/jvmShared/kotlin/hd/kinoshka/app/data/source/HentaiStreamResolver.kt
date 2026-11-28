@@ -337,9 +337,10 @@ object HentaiStreamResolver {
             }
             if (winner != null) {
                 val (provider, stream) = winner
-                seriesBackup[backupKey(provider, originalTitle, russianTitle)] = stream
-                KLog.i(TAG, "inline: ${provider.name} -> ${stream.url.take(140)}")
-                return@withContext stream
+                val playable = playableHentaiStream(stream) ?: return@withContext null
+                seriesBackup[backupKey(provider, originalTitle, russianTitle)] = playable
+                KLog.i(TAG, "inline: ${provider.name} -> ${playable.url.take(140)}")
+                return@withContext playable
             }
             KLog.i(TAG, "inline: no direct stream for $queries")
             null
@@ -381,8 +382,32 @@ object HentaiStreamResolver {
             HentaiProvider.HENTFLIX -> resolveViaHentflix(queries)
             HentaiProvider.BESTHENTAI -> resolveViaBestHentai(queries)
         }
-        if (stream != null) seriesBackup[backupKey(provider, originalTitle, russianTitle)] = stream
-        stream
+        val playable = stream?.let(::playableHentaiStream)
+        if (playable != null) {
+            seriesBackup[backupKey(provider, originalTitle, russianTitle)] = playable
+        } else if (stream != null) {
+            KLog.w(TAG, "resolveFor ${provider.name}: no direct playable URL (${stream.url.take(120)})")
+        }
+        playable
+    }
+
+    /**
+     * Some providers return an embed page (flashx, sibnet, VK) as the episode
+     * URL. MPV/ExoPlayer cannot open HTML; the source looked "found" but playback
+     * never started. Keep only direct media links.
+     */
+    private fun playableHentaiStream(stream: HentaiStream): HentaiStream? {
+        val directEpisodes = stream.episodes.filter { isDirectVideoUrl(it.url) }
+        val directUrl = stream.url.takeIf(::isDirectVideoUrl)
+            ?: directEpisodes.firstOrNull()?.url
+            ?: return null
+        val qualities = stream.qualities.filterValues(::isDirectVideoUrl)
+            .ifEmpty { mapOf("Auto" to directUrl) }
+        return stream.copy(
+            url = directUrl,
+            qualities = qualities,
+            episodes = directEpisodes,
+        )
     }
 
     // ============================ Свои embed-источники (вариант A, раздел 18+) ============================

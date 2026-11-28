@@ -168,6 +168,7 @@ fun RecommendationFeedScreen(
     var showTastes by remember { mutableStateOf(false) }
     var showLiked by remember { mutableStateOf(false) }
     var showGenres by remember { mutableStateOf(false) }
+    var pendingTheaterItemId by remember { mutableStateOf<Int?>(null) }
     val context = LocalContext.current
     // Горизонтальный режим поверх ленты: только карточки, у которых уже есть поток.
     // Состояние живёт вне композиции: смена requestedOrientation может пересоздать
@@ -178,17 +179,44 @@ fun RecommendationFeedScreen(
         val item = state.items.getOrNull(state.currentPageIndex)
         val stream = item?.let { state.inlineStreams[it.kinopoiskId] }
         if (item != null && stream != null) {
+            pendingTheaterItemId = null
             onPreparePlayback(item)
             FeedTheaterState.startId = item.kinopoiskId
             FeedTheaterState.landscape = true
             FeedTheaterState.returnToFeed = true
             FeedTheaterState.open = true
+        } else if (item != null && item.kinopoiskId in state.inlineLoading) {
+            // The tap landed while the source is still resolving. Remember the
+            // title and open the theater as soon as the stream appears.
+            pendingTheaterItemId = item.kinopoiskId
+            Toast.makeText(
+                context,
+                "Источник ещё ищется — откроем, как только найдём",
+                Toast.LENGTH_SHORT
+            ).show()
         } else {
             Toast.makeText(
                 context,
-                "Для этого тайтла видео не найдено",
+                "Для этого тайтла источник не найден",
                 Toast.LENGTH_SHORT
             ).show()
+        }
+    }
+
+    LaunchedEffect(pendingTheaterItemId, state.inlineStreams, state.inlineLoading) {
+        val id = pendingTheaterItemId ?: return@LaunchedEffect
+        val item = state.items.firstOrNull { it.kinopoiskId == id } ?: return@LaunchedEffect
+        val stream = state.inlineStreams[id]
+        if (stream != null) {
+            pendingTheaterItemId = null
+            onPreparePlayback(item)
+            FeedTheaterState.startId = item.kinopoiskId
+            FeedTheaterState.landscape = true
+            FeedTheaterState.returnToFeed = true
+            FeedTheaterState.open = true
+        } else if (id !in state.inlineLoading) {
+            pendingTheaterItemId = null
+            Toast.makeText(context, "Для этого тайтла источник не найден", Toast.LENGTH_SHORT).show()
         }
     }
     // Свайп карточек оживляет нижнюю пилюлю силой пролистывания.
