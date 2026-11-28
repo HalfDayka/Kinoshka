@@ -253,7 +253,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // Failed-loadfile recovery: mpv reports dead urls via MPV_EVENT_END_FILE(reason=error) while
   // the loading overlay is up. The action re-does the load (fresh resolve); after the retry
   // budget is spent the error card takes over instead of a silent black screen.
-  private var streamLoadRetryAction: (() -> Unit)? = null
+  internal var streamLoadRetryAction: (() -> Unit)? = null
   private var streamLoadRetries = 0
 
   /** Last tracked load, kept for the manual «Повторить» on the error card. */
@@ -1365,6 +1365,25 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   /** Body of a QOM quality switch; safe to re-run verbatim from the failed-load retry path. */
   private val sourceController by lazy { KinoSourceController(this) }
 
+  internal fun loadQomVoiceover(
+    track: FlatTranslation,
+    rawLink: String,
+    translations: List<FlatTranslation>,
+    fromAutoFallback: Boolean = false,
+    preservePosition: Boolean = true,
+  ) {
+    sourceController.loadQomVoiceover(track, rawLink, translations, fromAutoFallback, preservePosition)
+  }
+
+  internal fun loadPreparedQomVoiceover(
+    track: FlatTranslation,
+    stream: AnimeMediaStream,
+    translations: List<FlatTranslation>,
+    preservePosition: Boolean = true,
+  ) {
+    sourceController.loadPreparedQomVoiceover(track, stream, translations, preservePosition)
+  }
+
   private fun voiceoverLadderFor(resolvedUrl: String): Map<String, String> =
     sourceController.voiceoverLadderFor(resolvedUrl)
 
@@ -1391,9 +1410,17 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
   private val qualityController by lazy { KinoQualityController(this) }
 
+  private fun performQomQualitySwitch(quality: String) {
+    qualityController.performQomQualitySwitch(quality)
+  }
+
+  private fun switchQualityWithReload(stream: AnimeMediaStream, quality: String) {
+    qualityController.switchQualityWithReload(stream, quality)
+  }
+
   private fun isPlayableStreamUrl(url: String): Boolean = qualityController.isPlayableStreamUrl(url)
 
-  private fun autoQualityRungUrl(stream: AnimeMediaStream): String = qualityController.autoQualityRungUrl(stream)
+  internal fun autoQualityRungUrl(stream: AnimeMediaStream): String = qualityController.autoQualityRungUrl(stream)
 
   internal fun autoPlaybackUrl(stream: AnimeMediaStream): String = qualityController.autoPlaybackUrl(stream)
 
@@ -1410,36 +1437,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   private fun isQualityRungPlaying(stream: AnimeMediaStream, quality: String): Boolean =
     qualityController.isQualityRungPlaying(stream, quality)
 
-  private fun performQomQualitySwitch(quality: String) {
-    val activeStream = qomActiveStream ?: currentAnimeStream ?: return
-    // Выбран уже играющий рунг (в т.ч. Auto·1080 → 1080): закрепляем выбор без перезагрузки.
-    if (quality != "Auto" && isQualityRungPlaying(activeStream, quality)) {
-      UserStateStore(this).setPreferredQuality(quality)
-      viewModel.setAnimeData(emptyList(), viewModel.animeTranslations.value, null, viewModel.currentAnimeTranslationId.value, activeStream.qualities, quality)
-      return
-    }
-    pendingSeekPosition = null
-    UserStateStore(this).setPreferredQuality(quality)
-    // "Auto" must mean the resolver's best concrete variant (see [autoQualityRungUrl]): a
-    // literal Auto entry in a turbo qualities map is an adaptive/master URL mpv often cannot
-    // open, and a raw base url is a signed token that can 404.
-    val effectiveQuality = quality.takeIf { it != "Auto" && activeStream.qualities.containsKey(it) } ?: "Auto"
-    val url = qualityUrlFor(activeStream, effectiveQuality) ?: return
-    applyHttpHeaders(activeStream.headers)
-    viewModel.setAnimeData(emptyList(), viewModel.animeTranslations.value, null, viewModel.currentAnimeTranslationId.value, activeStream.qualities, effectiveQuality)
-    updateAutoRungHint(activeStream.qualities, url)
-    startAutoQualityWatchdog()
-    resetStreamLoadRetries()
-    if (switchQualitySeamlessly(activeStream, effectiveQuality)) return
-    pendingSeekPosition = MPVLib.getPropertyDouble("time-pos") ?: 0.0
-    currentPlayingUrl = url
-    beginTrackedStreamLoad(retry = {
-      // Re-issue the same switch bypassing the duplicate guard (see wrapper above).
-      performQomQualitySwitch(quality)
-    })
-    mpvLoadFile(url, "replace")
-  }
-
   /**
    * Resolves and plays the picked voiceover of a QUALITY_ONLY_MOVIE. Centralised so the initial
    * switch, user taps and END_FILE-error auto-retries share one code path: headers are re-applied
@@ -1447,67 +1444,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * the new dub (so later quality switches keep the chosen voiceover), and a failed loadfile is
    * retried once with a fresh resolve before the error card shows.
    */
-  internal fun loadQomVoiceover(
-    track: FlatTranslation,
-    rawLink: String,
-    translations: List<FlatTranslation>,
-    fromAutoFallback: Boolean = false,
-    preservePosition: Boolean = true,
-  ) {
-    // A manual voiceover pick keeps the current position; automatic fallback after a dead
-    // stream usually has no position left, so the guard is harmless there.
-    if (preservePosition) {
-      MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { pendingSeekPosition = it }
-    }
-    beginTrackedStreamLoad(retry = { loadQomVoiceover(track, rawLink, translations, fromAutoFallback) })
-    val launchGen = nativeLaunchGeneration
-    lifecycleScope.launch(Dispatchers.IO) {
-      val resolved = resolveVoiceoverLink(rawLink)
-      withContext(Dispatchers.Main) {
-        if (launchGen != nativeLaunchGeneration || isFinishing || isDestroyed) return@withContext
-        val url = resolved
-        if (url.isNullOrBlank()) {
-          streamLoadRetryAction = null
-          finishStreamLoadIndicator()
-          // An automatic fallback hop that fails to resolve keeps walking to the next row;
-          // only a user-initiated pick ends in a toast.
-          if (fromAutoFallback && tryAlternativeQomSource()) return@withContext
-          Toast.makeText(this@PlayerActivity, "Не удалось открыть выбранную озвучку", Toast.LENGTH_SHORT).show()
-          return@withContext
-        }
-        fileName = intent.getStringExtra("title")?.substringBefore(" •")?.ifBlank { "Фильм" } ?: "Фильм"
-        mediaIdentifier = stableKinoshkaIdentifier()
-          ?: getMediaIdentifierFromUri(Uri.parse(url), fileName)
-        MPVLib.setPropertyString("media-title", fileName)
-        val headers = voiceoverHeadersFor(track)
-        applyHttpHeaders(headers)
-        // Collaps lazy rows are a raw episode master; build the same two-stream EDL ladder as
-        // the picker instead of re-opening the slow full master on a voiceover switch.
-        val collapsLadder = if (track.source == AnimeSourceType.COLLAPS) {
-          WebmasterStreamSources.collapsQualityLadder(url, 0, headers)
-        } else null
-        val ladder = collapsLadder ?: voiceoverLadderFor(url)
-        val stream = AnimeMediaStream(url = url, qualities = ladder, headers = headers)
-        val playUrl = if (collapsLadder != null) autoQualityRungUrl(stream) else url
-        qomActiveStream = stream
-        currentPlayingUrl = playUrl
-        updateAutoRungHint(ladder, playUrl)
-        viewModel.setAnimeData(
-          emptyList(),
-          translations,
-          null,
-          track.translationId,
-          ladder,
-          // Empty ladder (catalog miss) must read Auto: keeping a stale concrete label would
-          // both mislead the picker and silently disable the stall watchdog.
-          viewModel.currentAnimeQualityId.value.takeIf { ladder.isNotEmpty() && it != "Auto" && ladder.containsKey(it) } ?: "Auto",
-        )
-        startAutoQualityWatchdog()
-        mpvLoadFile(playUrl, "replace")
-      }
-    }
-  }
-
   /** Quality ladder of an already-resolved voiceover url from the session turbo catalog. */
   /**
    * One parallel health-probe round over the prepared voiceover rows (2-byte Range GET per
@@ -1667,43 +1603,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * provider that won startup — cross-provider switches used to 403 silently).
    */
   /** True for URLs mpv can open directly: HTTP(S) streams and mpv EDL (separate video/audio). */
-  internal fun loadPreparedQomVoiceover(
-    track: FlatTranslation,
-    stream: AnimeMediaStream,
-    translations: List<FlatTranslation>,
-    preservePosition: Boolean = true,
-  ) {
-    val quality = UserStateStore(this).getPreferredQuality()
-      .takeIf { it != "Auto" && stream.qualities.containsKey(it) } ?: "Auto"
-    // Voiceover switch on a movie keeps the watch position.
-    if (preservePosition) {
-      MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { pendingSeekPosition = it }
-    }
-    qomActiveStream = stream
-    currentPlayingUrl = if (quality != "Auto") stream.qualities[quality] ?: stream.url
-      else autoQualityRungUrl(stream)
-    applyHttpHeaders(stream.headers)
-    viewModel.setAnimeData(emptyList(), translations, null, track.translationId, stream.qualities, quality)
-    updateAutoRungHint(stream.qualities, currentPlayingUrl)
-    startAutoQualityWatchdog()
-    resetStreamLoadRetries()
-    beginTrackedStreamLoad(retry = { retryQomVoiceoverLoad(track, translations) })
-    mpvLoadFile(currentPlayingUrl!!, "replace")
-  }
-
-  private fun retryQomVoiceoverLoad(track: FlatTranslation, translations: List<FlatTranslation>) {
-    intent.getIntExtra("movie_kinopoisk_id", 0).takeIf { it > 0 }?.let { kpId ->
-      DdbbStreamResolver.evictResolveCache(kpId)
-      hd.kinoshka.app.data.model.MovieVoiceoverStreamStore.remove(kpId, track.translationId)
-    }
-    val link = track.episodes.firstOrNull()?.link.orEmpty()
-    if (link.isBlank()) {
-      finishStreamLoadIndicator()
-      return
-    }
-    loadQomVoiceover(track, link, translations)
-  }
-
   /**
    * Voiceover links come in two flavours: ready CDN urls (turbo/ddbb) play directly, raw Kodik
    * player pages go through the HLS extractor with the same ladder the anime path uses.
@@ -2467,7 +2366,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * возвращает true без действий: повторный выбор того же качества (в т.ч. Auto·720 → 720 и
    * выбор после ресолва с новым токеном) не должен перезапускать видео.
    */
-  private fun switchQualitySeamlessly(stream: AnimeMediaStream, quality: String): Boolean {
+  internal fun switchQualitySeamlessly(stream: AnimeMediaStream, quality: String): Boolean {
     if (mpvCoreDead) return false
     val targetUrl = qualityUrlFor(stream, quality) ?: return false
     // mpv EDL is a composite of two HLS streams; video-add treats it as a single external
@@ -2563,15 +2462,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   }
 
   /** Откат бесшовного пути: полная перезагрузка рунга с сохранением позиции. */
-  private fun switchQualityWithReload(stream: AnimeMediaStream, quality: String) {
-    val targetUrl = qualityUrlFor(stream, quality) ?: return
-    pendingSeekPosition = MPVLib.getPropertyDouble("time-pos")
-    currentPlayingUrl = targetUrl
-    beginTrackedStreamLoad(retry = { switchQualityWithReload(stream, quality) })
-    mpvLoadFile(targetUrl, "replace")
-  }
-
-
   /**
    * Watches playback while the quality selector is on "Auto": three consecutive 2s samples with
    * under ~1.5s of buffered-ahead video mean the network can't sustain the current variant, so
@@ -4813,6 +4703,11 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
+
+
+
+
 
 
 

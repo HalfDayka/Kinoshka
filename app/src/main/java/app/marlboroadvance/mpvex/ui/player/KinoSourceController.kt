@@ -1,14 +1,19 @@
 package app.marlboroadvance.mpvex.ui.player
 
+import android.net.Uri
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
+import hd.kinoshka.app.data.local.UserStateStore
 import hd.kinoshka.app.data.model.AnimeMediaStream
+import hd.kinoshka.app.data.model.AnimeSourceType
 import hd.kinoshka.app.data.model.FlatTranslation
 import hd.kinoshka.app.data.model.NativePlaybackMode
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.DdbbStreamResolver
+import hd.kinoshka.app.data.source.WebmasterStreamSources
 import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -181,7 +186,99 @@ class KinoSourceController(
     Log.i(TAG, "Late voiceover merge: +$added rows joined the dropdown after playback started")
   }
 
+  fun loadQomVoiceover(
+    track: FlatTranslation,
+    rawLink: String,
+    translations: List<FlatTranslation>,
+    fromAutoFallback: Boolean = false,
+    preservePosition: Boolean = true,
+  ) {
+    if (preservePosition) {
+      MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { activity.pendingSeekPosition = it }
+    }
+    activity.beginTrackedStreamLoad(retry = { loadQomVoiceover(track, rawLink, translations, fromAutoFallback) })
+    val launchGen = activity.nativeLaunchGeneration
+    activity.lifecycleScope.launch(Dispatchers.IO) {
+      val resolved = resolveVoiceoverLink(rawLink)
+      withContext(Dispatchers.Main) {
+        if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
+        val url = resolved
+        if (url.isNullOrBlank()) {
+          activity.streamLoadRetryAction = null
+          activity.finishStreamLoadIndicator()
+          if (fromAutoFallback && tryAlternativeQomSource()) return@withContext
+          Toast.makeText(activity, "Не удалось получить ссылку потока", Toast.LENGTH_SHORT).show()
+          return@withContext
+        }
+        activity.pendingMovieFileName =
+          activity.intent.getStringExtra("title")?.substringBefore(" ·")?.ifBlank { "Видео" } ?: "Видео"
+        activity.pendingMovieMediaIdentifier = activity.stableKinoshkaIdentifier()
+          ?: activity.getMediaIdentifierFromUri(Uri.parse(url), activity.pendingMovieFileName)
+        MPVLib.setPropertyString("media-title", activity.pendingMovieFileName)
+        val headers = voiceoverHeadersFor(track)
+        activity.applyHttpHeaders(headers)
+        val collapsLadder = if (track.source == AnimeSourceType.COLLAPS) {
+          WebmasterStreamSources.collapsQualityLadder(url, 0, headers)
+        } else null
+        val ladder = collapsLadder ?: voiceoverLadderFor(url)
+        val stream = AnimeMediaStream(url = url, qualities = ladder, headers = headers)
+        val playUrl = if (collapsLadder != null) activity.autoQualityRungUrl(stream) else url
+        activity.qomActiveStream = stream
+        activity.currentPlayingUrl = playUrl
+        activity.updateAutoRungHint(ladder, playUrl)
+        activity.featureViewModel.setAnimeData(
+          emptyList(),
+          translations,
+          null,
+          track.translationId,
+          ladder,
+          activity.featureViewModel.currentAnimeQualityId.value
+            .takeIf { ladder.isNotEmpty() && it != "Auto" && ladder.containsKey(it) } ?: "Auto",
+        )
+        activity.startAutoQualityWatchdog()
+        activity.mpvLoadFile(playUrl, "replace")
+      }
+    }
+  }
+
+  fun loadPreparedQomVoiceover(
+    track: FlatTranslation,
+    stream: AnimeMediaStream,
+    translations: List<FlatTranslation>,
+    preservePosition: Boolean = true,
+  ) {
+    val quality = UserStateStore(activity).getPreferredQuality()
+      .takeIf { it != "Auto" && stream.qualities.containsKey(it) } ?: "Auto"
+    if (preservePosition) {
+      MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { activity.pendingSeekPosition = it }
+    }
+    activity.qomActiveStream = stream
+    activity.currentPlayingUrl = if (quality != "Auto") stream.qualities[quality] ?: stream.url
+      else activity.autoQualityRungUrl(stream)
+    activity.applyHttpHeaders(stream.headers)
+    activity.featureViewModel.setAnimeData(emptyList(), translations, null, track.translationId, stream.qualities, quality)
+    activity.updateAutoRungHint(stream.qualities, activity.currentPlayingUrl)
+    activity.startAutoQualityWatchdog()
+    activity.resetStreamLoadRetries()
+    activity.beginTrackedStreamLoad(retry = { retryQomVoiceoverLoad(track, translations) })
+    activity.mpvLoadFile(activity.currentPlayingUrl!!, "replace")
+  }
+
+  private fun retryQomVoiceoverLoad(track: FlatTranslation, translations: List<FlatTranslation>) {
+    activity.intent.getIntExtra("movie_kinopoisk_id", 0).takeIf { it > 0 }?.let { kpId ->
+      DdbbStreamResolver.evictResolveCache(kpId)
+      hd.kinoshka.app.data.model.MovieVoiceoverStreamStore.remove(kpId, track.translationId)
+    }
+    val link = track.episodes.firstOrNull()?.link.orEmpty()
+    if (link.isBlank()) {
+      activity.finishStreamLoadIndicator()
+      return
+    }
+    loadQomVoiceover(track, link, translations)
+  }
+
   private companion object {
+
     const val TAG = "KinoSourceController"
     const val VOICEOVER_RESOLVE_TIMEOUT_MS = 12_000L
     const val ALLOHA_HARVEST_ATTEMPT_TIMEOUT_MS = 25_000L
