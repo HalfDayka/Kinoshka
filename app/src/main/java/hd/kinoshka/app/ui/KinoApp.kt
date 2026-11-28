@@ -2516,7 +2516,7 @@ fun KinoApp() {
     }
 }
 
-private const val GITHUB_RELEASES_URL_DEFAULT = "https://github.com/HalfyDay/Kinoshka/releases"
+private const val GITHUB_RELEASES_URL_DEFAULT = "https://github.com/HalfDayka/Kinoshka/releases"
 private const val TELEGRAM_URL = "https://t.me/Kinoshka_HalfDay"
 private const val FOURPDA_URL = "https://4pda.to/forum/index.php?showtopic=1125992"
 private const val UPDATE_PREFS_NAME = "update_preferences"
@@ -2946,4 +2946,5 @@ private fun isTvDevice(context: Context): Boolean {
 object DownloadsNav {
     var openRequest by androidx.compose.runtime.mutableStateOf(0)
 }
+
 

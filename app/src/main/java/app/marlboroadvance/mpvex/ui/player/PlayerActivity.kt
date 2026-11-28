@@ -682,25 +682,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     }
   }
 
-  /**
-   * Initializes the Picture-in-Picture helper.
-   */
-  /** PiP entry with the onPause race guarded; a failed entry clears the flag shortly after. */
-  private fun enterPipModeSafely(): Boolean {
-    pipTransitionInProgress = pipHelper.enterPipMode()
-    Handler(Looper.getMainLooper()).postDelayed({
-      if (!isInPictureInPictureMode) pipTransitionInProgress = false
-    }, 1500)
-    return pipTransitionInProgress
-  }
-
-  override fun shouldEnterPipOnUserLeave(): Boolean =
-    playerPreferences.autoPiPOnNavigation.get() && isReady && !isFinishing
-
-  override fun requestEnterPip() {
-    enterPipModeSafely()
-  }
-
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onDestroy() {
     Log.d(TAG, "PlayerActivity onDestroy")
@@ -1009,10 +990,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    */
   private var isResumedFlag = false
   private var pipExitPendingStop = false
-  // PiP entry changes the activity lifecycle: onPause may arrive before
-  // onPictureInPictureModeChanged reports isInPictureInPictureMode=true. Without this flag the
-  // player paused itself exactly while shrinking into the PiP window.
-  private var pipTransitionInProgress = false
 
   override fun onResume() {
     super.onResume()
@@ -2944,9 +2921,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     isInPictureInPictureMode: Boolean,
     newConfig: Configuration?,
   ) {
-    // The lifecycle race is over once the system confirms the mode change.
-    pipTransitionInProgress = false
-
     // Some OEMs deliver a final callback while the activity is already being torn down
     // (notably when the windowed player is replaced by a new title). Touching the binding
     // after onDestroy there is an immediate crash.
