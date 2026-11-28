@@ -184,11 +184,24 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       externalSubtitles = { viewModel.externalSubtitles },
     )
   }
+  private val playbackStateApplier by lazy {
+    object : app.marlboroadvance.mpvex.ui.player.state.PlaybackStateApplier {
+      override fun apply(snapshot: app.mpvox.player.api.PlaybackSnapshot, skipResume: Boolean) {
+        // Subtitles first: saved track ids refer to the full track list, which
+        // only includes external files once they have been added.
+        snapshot.externalSubtitles.forEach { subUri ->
+          runCatching { viewModel.addSubtitle(Uri.parse(subUri), select = false, silent = true) }
+        }
+        playbackStateBridge.apply(snapshot, skipResume)
+        viewModel.setVideoZoom(snapshot.videoZoom)
+      }
+    }
+  }
   private val playbackStateController by lazy {
     app.marlboroadvance.mpvex.ui.player.state.PlaybackStateController(
       store = playbackStateStore,
       source = playbackStateBridge,
-      applier = playbackStateBridge,
+      applier = playbackStateApplier,
       host =
         object : app.marlboroadvance.mpvex.ui.player.state.PlaybackStateHost {
           override val mediaId: String get() = mediaIdentifier
@@ -196,8 +209,43 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
           override fun watchedThresholdPercent(): Int = browserPreferences.watchedThreshold.get()
           override fun savePositionOnQuit(): Boolean = playerPreferences.savePositionOnQuit.get()
           override fun resumeMode(): app.marlboroadvance.mpvex.ui.player.state.ResumeMode =
-            app.marlboroadvance.mpvex.ui.player.state.ResumeMode.AUTO
-          override fun onResumeOffer(offer: app.marlboroadvance.mpvex.ui.player.state.ResumeOffer) = Unit
+            when {
+              !playerPreferences.savePositionOnQuit.get() ->
+                app.marlboroadvance.mpvex.ui.player.state.ResumeMode.OFF
+              UserStateStore(this@PlayerActivity).isAutoResumePlaybackEnabled() ->
+                app.marlboroadvance.mpvex.ui.player.state.ResumeMode.AUTO
+              else -> app.marlboroadvance.mpvex.ui.player.state.ResumeMode.PROMPT
+            }
+          override fun onResumeOffer(offer: app.marlboroadvance.mpvex.ui.player.state.ResumeOffer) {
+            val liveDuration = viewModel.duration?.toDouble() ?: 0.0
+            val safeResume =
+              ResumePolicy.safeResumePosition(
+                lastPosition = (offer.positionMs / 1000L).toInt(),
+                storedTimeRemaining =
+                  ((offer.durationMs - offer.positionMs) / 1000L).toInt().coerceAtLeast(0),
+                liveDurationSec = liveDuration,
+              )
+            if (safeResume == null) {
+              Log.i(
+                TAG,
+                "Skip unsafe resume $mediaIdentifier at ${offer.positionMs / 1000L}s " +
+                  "(live duration=${liveDuration}s)",
+              )
+              return
+            }
+            if (resumeMode() == app.marlboroadvance.mpvex.ui.player.state.ResumeMode.AUTO) {
+              Log.i(TAG, "Auto-resume $mediaIdentifier at ${safeResume}s")
+              viewModel.seekTo(safeResume)
+            } else if (resumePromptShownFor.add(mediaIdentifier)) {
+              Log.i(TAG, "Resume prompt for $mediaIdentifier at ${safeResume}s")
+              viewModel.showResumePrompt(safeResume)
+              resumePromptDismissJob?.cancel()
+              resumePromptDismissJob = lifecycleScope.launch {
+                kotlinx.coroutines.delay(RESUME_PROMPT_VISIBLE_MS)
+                viewModel.dismissResumePrompt()
+              }
+            }
+          }
           override fun onWatchedCommitted(mediaId: String, snapshot: app.mpvox.player.api.PlaybackSnapshot) {
             commitTitleLevelProgress(finalWatched = true)
           }
@@ -2151,7 +2199,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
     lifecycleScope.launch(Dispatchers.IO) {
       // Load playback state (will skip track restoration if preferred language configured)
-      val hasState = loadVideoPlaybackState(fileName)
+      val hasState = loadVideoPlaybackState()
 
       // Apply track selection logic (defaults only apply when no saved state)
       trackSelector.onFileLoaded(hasState)
@@ -2747,112 +2795,22 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   }
 
   /**
-   * Loads and applies saved playback state from the database.
+   * Loads and applies saved playback state through the shared controller.
    *
-   * @param mediaTitle The title of the media being played
    * @return true if saved state was found and applied, false otherwise
    */
-  private suspend fun loadVideoPlaybackState(mediaTitle: String): Boolean {
+  private suspend fun loadVideoPlaybackState(): Boolean {
     if (mediaIdentifier.isBlank()) return false
     val skipResume = suppressAutoResumeOnce
     suppressAutoResumeOnce = false
 
     return runCatching {
-      val state = playbackStateRepository.getVideoDataByTitle(mediaIdentifier)
-
-      applyPlaybackState(state, skipResume)
-      applyDefaultSettings(state)
-
-      state != null
+      val hasState = playbackStateController.loadAndApply(skipResume)
+      if (!hasState) applyDefaultSettings(null)
+      hasState
     }.onFailure { e ->
       Log.e(TAG, "Error loading playback state", e)
     }.getOrDefault(false)
-  }
-
-  /**
-   * Applies saved playback state to MPV.
-   *
-   * Restores subtitle delay, audio delay, audio and track selections, and playback speed.
-   * Also restores saved time position if enabled.
-   *
-   * @param state The saved playback state entity
-   */
-  private fun applyPlaybackState(state: PlaybackStateEntity?, skipResume: Boolean = false) {
-    if (state == null) return
-
-    val subDelay = state.subDelay / DELAY_DIVISOR
-    val audioDelay = state.audioDelay / DELAY_DIVISOR
-
-    // Restore external subtitles first
-    if (state.externalSubtitles.isNotBlank()) {
-      val externalSubUris = state.externalSubtitles.split("|").filter { it.isNotBlank() }
-      Log.d(TAG, "Restoring ${externalSubUris.size} external subtitle(s)")
-
-      for (subUri in externalSubUris) {
-        viewModel.addSubtitle(Uri.parse(subUri), select = false, silent = true)
-      }
-    }
-
-    // Always restore subtitle and audio tracks from saved state
-    // User's manual selection has highest priority
-    if (state.sid > 0) {
-      player.sid = state.sid
-      Log.d(TAG, "Restored primary subtitle track: ${state.sid} (user selection)")
-    }
-
-    if (state.secondarySid > 0) {
-      player.secondarySid = state.secondarySid
-      Log.d(TAG, "Restored secondary subtitle track: ${state.secondarySid} (user selection)")
-    }
-
-    if (state.aid > 0) {
-      player.aid = state.aid
-      Log.d(TAG, "Restored audio track: ${state.aid} (user selection)")
-    }
-
-    MPVLib.setPropertyDouble("sub-delay", subDelay)
-    MPVLib.setPropertyDouble("speed", state.playbackSpeed)
-    MPVLib.setPropertyDouble("audio-delay", audioDelay)
-    MPVLib.setPropertyDouble("sub-speed", state.subSpeed)
-
-    // Restore video zoom from saved state
-    MPVLib.setPropertyDouble("video-zoom", state.videoZoom.toDouble())
-    viewModel.setVideoZoom(state.videoZoom)
-
-    // Start every title/episode from the beginning. The saved position is offered as a
-    // dismissible pill above the timeline instead of seeking automatically — resuming a
-    // film on a cold launch used to skip the first minutes before the user could react.
-    // Saved position can belong to a longer cut or another source. Never seek into
-    // the last seconds of the live duration: that looked like "player jumped to the end".
-    val liveDuration = viewModel.duration?.toDouble() ?: 0.0
-    val safeResume =
-      ResumePolicy.safeResumePosition(state.lastPosition, state.timeRemaining, liveDuration)
-    if (safeResume == null && state.lastPosition >= RESUME_PROMPT_MIN_SEC) {
-      Log.i(
-        TAG,
-        "Skip unsafe resume $mediaIdentifier at ${state.lastPosition}s " +
-          "(live duration=${liveDuration}s, stored remaining=${state.timeRemaining}s)"
-      )
-    }
-    if (!skipResume &&
-      playerPreferences.savePositionOnQuit.get() &&
-      safeResume != null &&
-      mediaIdentifier.isNotBlank() &&
-      resumePromptShownFor.add(mediaIdentifier)
-    ) {
-      if (UserStateStore(this).isAutoResumePlaybackEnabled()) {
-        Log.i(TAG, "Auto-resume $mediaIdentifier at ${safeResume}s")
-        viewModel.seekTo(safeResume)
-      } else {
-        Log.i(TAG, "Resume prompt for $mediaIdentifier at ${safeResume}s")
-        viewModel.showResumePrompt(safeResume)
-        resumePromptDismissJob?.cancel()
-        resumePromptDismissJob = lifecycleScope.launch {
-          kotlinx.coroutines.delay(RESUME_PROMPT_VISIBLE_MS)
-          viewModel.dismissResumePrompt()
-        }
-      }
-    }
   }
 
   /**
@@ -3654,7 +3612,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     private const val NEXT_EPISODE_COUNTDOWN_SECONDS = 10
 
     /** Минимальная сохранённая позиция, ради которой показываем «Продолжить». */
-    private const val RESUME_PROMPT_MIN_SEC = 15
 
     /** Сколько висит подсказка «Продолжить», если её не трогать. */
     private const val RESUME_PROMPT_VISIBLE_MS = 25_000L
@@ -3677,7 +3634,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     /**
      * Factor to divide subtitle and audio delays to convert from ms to seconds.
      */
-    private const val DELAY_DIVISOR = 1000.0
 
     /**
      * Minimum accrued playback time (seconds) before a title counts as actually watched and
@@ -3723,6 +3679,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
 
 
 
