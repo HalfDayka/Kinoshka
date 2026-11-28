@@ -15,10 +15,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Test portable/JNI core
         working-directory: rust
-        run: cargo test --features jni --lib
+        run: cargo test --features jni,mpv --lib
       - name: Clippy
         working-directory: rust
-        run: cargo clippy --all-targets --features jni -- -D warnings
+        run: cargo clippy --all-targets --features jni,mpv -- -D warnings
 
   desktop:
     name: Desktop (${{ matrix.os }})
@@ -47,6 +47,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libx11-6 libxext6 libxrender1 libxtst6 libxi6
+      - name: Make gradlew executable
+        if: runner.os != 'Windows'
+        run: chmod +x gradlew
       - name: Desktop tests (Windows)
         if: runner.os == 'Windows'
         run: .\gradlew.bat :desktopApp:test --no-daemon --stacktrace
@@ -60,3 +63,4 @@ jobs:
           name: desktop-tests-${{ matrix.os }}
           path: desktopApp/build/test-results/test
           if-no-files-found: ignore
+
