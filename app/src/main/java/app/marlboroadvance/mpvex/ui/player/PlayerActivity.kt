@@ -257,6 +257,11 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * Repository for managing playlists.
    */
   private val playlistRepository: app.marlboroadvance.mpvex.database.repository.PlaylistRepository by inject()
+  private val kinoPlaylistStore by lazy {
+    app.marlboroadvance.mpvex.ui.player.playlist.KinoPlaylistStore(playlistRepository)
+  }
+  override val playlistStore: app.marlboroadvance.mpvex.ui.player.playlist.PlaylistStore
+    get() = kinoPlaylistStore
 
   /**
    * Preferences for browser settings.
@@ -583,50 +588,22 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     playlistId = intent.getIntExtra("playlist_id", -1).takeIf { it != -1 }
     playlistIndex = intent.getIntExtra("playlist_index", 0)
 
-    // Load playlist from intent extras first (fast path - backward compatibility)
-    playlist = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-      intent.getParcelableArrayListExtra("playlist", Uri::class.java) ?: emptyList()
-    } else {
-      @Suppress("DEPRECATION")
-      intent.getParcelableArrayListExtra("playlist") ?: emptyList()
-    }
-
-    // If playlist is empty but playlist_id is provided, load asynchronously from database
-    // Load all items - LazyColumn handles pagination/virtualization efficiently
-    if (playlist.isEmpty() && playlistId != null) {
-      lifecycleScope.launch(Dispatchers.IO) {
-        val pid = playlistId ?: return@launch
-        try {
-          // Check if this is an M3U playlist
-          val playlistEntity = playlistRepository.getPlaylistById(pid)
-          isM3uPlaylist = playlistEntity?.isM3uPlaylist ?: false
-
-          // Load all items - LazyColumn will handle virtualization/pagination efficiently
-          val items = playlistRepository.getPlaylistItemsAsUris(pid)
-          val totalCount = items.size
-
-          withContext(Dispatchers.Main) {
-            playlist = items
-            playlistWindowOffset = 0
-            playlistTotalCount = totalCount
-            Log.d(TAG, "Loaded all $totalCount items from playlist $pid (isM3U: $isM3uPlaylist)")
-            // Re-initialize shuffle now that playlist is available
-            if (viewModel.shuffleEnabled.value) {
-              onShuffleToggled(true)
-            }
-          }
-        } catch (e: Exception) {
-          Log.e(TAG, "Failed to load playlist from database", e)
-        }
-      }
-    }
-
-    // Only auto-generate playlist from folder if playlist mode is enabled and no playlist_id
-    if (playlist.isEmpty() && playlistId == null && playerPreferences.playlistMode.get()) {
-      val path = parsePathFromIntent(intent)
-      if (path != null) {
-        generatePlaylistFromFolder(path)
-      }
+    // Resolve intent/store/folder playlists through the shared bootstrapper.
+    val requestedPlaylistId = playlistId
+    val requestedIndex = playlistIndex
+    val intentPlaylistUris = readIntentPlaylistUris(intent)
+    val launchSource = intent.getStringExtra("launch_source")
+    val folderPath = parsePathFromIntent(intent)
+    lifecycleScope.launch(Dispatchers.IO) {
+      val resolved =
+        resolvePlaylist(
+          playlistId = requestedPlaylistId,
+          index = requestedIndex,
+          uris = intentPlaylistUris,
+          launchSource = launchSource,
+          folderPath = folderPath.takeIf { playerPreferences.playlistMode.get() },
+        )
+      withContext(Dispatchers.Main) { applyPlaylistBootstrap(resolved) }
     }
 
     // Extract fileName early so it's available when video loads
@@ -2990,48 +2967,46 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     val hasPlaylistExtras = intent.hasExtra("playlist_id") ||
       intent.hasExtra("playlist")
 
-    // Load playlist from intent extras first (fast path)
-    val playlistFromIntent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-      intent.getParcelableArrayListExtra("playlist", Uri::class.java) ?: emptyList()
-    } else {
-      @Suppress("DEPRECATION")
-      intent.getParcelableArrayListExtra("playlist") ?: emptyList()
-    }
-
-    // Only update playlist state if we have new playlist information
-    // This prevents losing the playlist when coming back from notification/PiP
-    if (hasPlaylistExtras || playlistFromIntent.isNotEmpty()) {
+    // Only update playlist state if we have new playlist information.
+    // This prevents losing the playlist when coming back from notification/PiP.
+    if (hasPlaylistExtras) {
       val newPlaylistId = intent.getIntExtra("playlist_id", -1).takeIf { it != -1 }
+      val newIndex = intent.getIntExtra("playlist_index", 0)
       playlistId = newPlaylistId
-      playlistIndex = intent.getIntExtra("playlist_index", 0)
+      playlistIndex = newIndex
       playlistWindowOffset = 0
       playlistTotalCount = -1
-      playlist = playlistFromIntent
-    }
-
-    // If playlist is empty but playlist_id is provided, load from database
-    if (playlist.isEmpty() && playlistId != null) {
+      val intentPlaylistUris = readIntentPlaylistUris(intent)
+      playlist = intentPlaylistUris
+      val launchSource = intent.getStringExtra("launch_source")
+      val folderPath = parsePathFromIntent(intent)
       lifecycleScope.launch(Dispatchers.IO) {
-        val pid = playlistId ?: return@launch
-        try {
-          val totalCount = playlistRepository.getPlaylistItemCount(pid)
-          val items = playlistRepository.getPlaylistItemsAsUris(pid)
-          withContext(Dispatchers.Main) {
-            playlist = items
-            playlistTotalCount = totalCount
-            Log.d(TAG, "onNewIntent: Loaded ${items.size} items from playlist $pid")
-          }
-        } catch (e: Exception) {
-          Log.e(TAG, "onNewIntent: Failed to load playlist from database", e)
-        }
+        val resolved =
+          resolvePlaylist(
+            playlistId = newPlaylistId,
+            index = newIndex,
+            uris = intentPlaylistUris,
+            launchSource = launchSource,
+            folderPath = folderPath.takeIf { playerPreferences.playlistMode.get() },
+          )
+        withContext(Dispatchers.Main) { applyPlaylistBootstrap(resolved) }
       }
-    }
-
-    // Auto-generate playlist from folder if playlist mode is enabled and no playlist_id
-    if (playlist.isEmpty() && playlistId == null && playerPreferences.playlistMode.get()) {
+    } else if (playlist.isEmpty() && playlistId == null && playerPreferences.playlistMode.get()) {
+      // Auto-generate playlist from folder if playlist mode is enabled and no playlist_id
       val path = parsePathFromIntent(intent)
       if (path != null) {
-        generatePlaylistFromFolder(path)
+        val launchSource = intent.getStringExtra("launch_source")
+        lifecycleScope.launch(Dispatchers.IO) {
+          val bootstrap =
+            resolvePlaylist(
+              playlistId = null,
+              index = playlistIndex,
+              uris = emptyList(),
+              launchSource = launchSource,
+              folderPath = path,
+            )
+          withContext(Dispatchers.Main) { applyPlaylistBootstrap(bootstrap) }
+        }
       }
     }
 
@@ -3354,7 +3329,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
         }
 
         runCatching {
-          playlistRepository.updatePlayHistory(id, filePath)
+          playlistStore.updatePlayHistory(id, filePath)
           Log.d(TAG, "Updated playlist history for: $filePath in playlist $id")
         }.onFailure { e ->
           Log.e(TAG, "Error updating playlist history", e)
@@ -3542,59 +3517,53 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     }
   }
 
-  private fun generatePlaylistFromFolder(currentPath: String) {
-    lifecycleScope.launch(Dispatchers.IO) {
-      runCatching {
-        val currentFile = File(currentPath)
-        if (!currentFile.exists()) return@runCatching
+  /** Resolves sibling videos for a folder playlist; ordering matches the launch source. */
+  override suspend fun folderPlaylistUris(
+    currentPath: String,
+    launchSource: String?,
+  ): List<Uri>? = withContext(Dispatchers.IO) {
+    runCatching {
+      val currentFile = File(currentPath)
+      if (!currentFile.exists()) return@runCatching null
 
-        val parentFolder = currentFile.parentFile ?: return@runCatching
+      val parentFolder = currentFile.parentFile ?: return@runCatching null
+      val files = parentFolder.listFiles { file ->
+        file.isFile &&
+          FileTypeUtils.isVideoFile(file) &&
+          !FileFilterUtils.shouldSkipFile(file)
+      } ?: return@runCatching null
 
-        val videoExtensions = FileTypeUtils.VIDEO_EXTENSIONS
-
-        val files = parentFolder.listFiles { file ->
-          file.isFile &&
-            FileTypeUtils.isVideoFile(file) &&
-            !FileFilterUtils.shouldSkipFile(file)
-        } ?: return@runCatching
-
-        val launchSource = intent.getStringExtra("launch_source") ?: ""
-        val siblingFiles = if (launchSource == "video_list" || launchSource == "recently_played_button" || launchSource == "first_video_button") {
+      val source = launchSource ?: ""
+      val siblingFiles =
+        if (source == "video_list" ||
+          source == "recently_played_button" ||
+          source == "first_video_button"
+        ) {
           val videoSortType = browserPreferences.videoSortType.get()
           val videoSortOrder = browserPreferences.videoSortOrder.get()
           val bucketId = parentFolder.absolutePath.replace("\\", "/")
           val videosInFolder =
             app.marlboroadvance.mpvex.repository.MediaFileRepository.getVideosForBuckets(
               context,
-              setOf(bucketId)
+              setOf(bucketId),
             )
-          val sortedVideos = app.marlboroadvance.mpvex.utils.sort.SortUtils.sortVideos(videosInFolder, videoSortType, videoSortOrder)
+          val sortedVideos =
+            app.marlboroadvance.mpvex.utils.sort.SortUtils.sortVideos(
+              videosInFolder,
+              videoSortType,
+              videoSortOrder,
+            )
           sortedVideos.mapNotNull { video -> files.find { it.absolutePath == video.path } }
         } else {
-          files.sortedWith { f1, f2 -> app.marlboroadvance.mpvex.utils.sort.SortUtils.NaturalOrderComparator.DEFAULT.compare(f1.name, f2.name) }
-        }
-
-        if (siblingFiles.size <= 1) return@runCatching
-
-        val newPlaylist = siblingFiles.map { it.toUri() }
-
-        val newIndex = siblingFiles.indexOfFirst { it.absolutePath == currentFile.absolutePath }
-
-        if (newIndex != -1) {
-          withContext(Dispatchers.Main) {
-            playlist = newPlaylist
-            playlistIndex = newIndex
-            Log.d(TAG, "Auto-playlist generated: ${playlist.size} videos")
-            // Re-initialize shuffle now that playlist is available
-            if (viewModel.shuffleEnabled.value) {
-              onShuffleToggled(true)
-            }
+          files.sortedWith { f1, f2 ->
+            app.marlboroadvance.mpvex.utils.sort.SortUtils.NaturalOrderComparator.DEFAULT
+              .compare(f1.name, f2.name)
           }
         }
-      }.onFailure { e ->
-        Log.e(TAG, "Failed to auto-generate playlist", e)
-      }
-    }
+      siblingFiles.map { it.toUri() }
+    }.onFailure { e ->
+      Log.e(TAG, "Failed to build folder playlist", e)
+    }.getOrNull()
   }
 
   companion object {
