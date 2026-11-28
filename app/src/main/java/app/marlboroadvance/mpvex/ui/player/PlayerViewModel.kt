@@ -1,8 +1,5 @@
 package app.marlboroadvance.mpvex.ui.player
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.CreationExtras
 import hd.kinoshka.app.data.model.AnimeEpisode
 import hd.kinoshka.app.data.model.FlatTranslation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,7 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class PlayerViewModel(
   host: PlayerHost,
-) : BasePlayerViewModel(host) {
+) : CorePlayerViewModel(host) {
   // Anime-specific state
   private val _animeEpisodes = MutableStateFlow<List<AnimeEpisode>>(emptyList())
   val animeEpisodes: StateFlow<List<AnimeEpisode>> = _animeEpisodes.asStateFlow()
@@ -181,16 +178,7 @@ class PlayerViewModel(
 }
 
 class PlayerViewModelProviderFactory(
-  private val host: PlayerHost,
-) : ViewModelProvider.Factory {
-  override fun <T : ViewModel> create(
-    modelClass: Class<T>,
-    extras: CreationExtras,
-  ): T {
-    if (modelClass.isAssignableFrom(PlayerViewModel::class.java)) {
-      @Suppress("UNCHECKED_CAST")
-      return PlayerViewModel(host) as T
-    }
-    throw IllegalArgumentException("Unknown ViewModel class")
-  }
+  host: PlayerHost,
+) : CorePlayerViewModelFactory(host) {
+  override fun createViewModel(): CorePlayerViewModel = PlayerViewModel(host)
 }

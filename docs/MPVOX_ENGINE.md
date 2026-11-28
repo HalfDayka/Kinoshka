@@ -17,9 +17,11 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
   `PlaybackOptionsRow`, `ResumePlaybackOverlay`, `SharedPlayerActivity`,
   `BasePlayerViewModel`, all player preferences and shared theme enums) and
-  `app.mpvox:player-core:0.2.0` (`MpvOptionSetup`, `MPVView`/`RustMpvView`,
+  `app.mpvox:player-core:0.3.0` (`MpvOptionSetup`, `MPVView`/`RustMpvView`,
   `MPVPipHelper`, `TrackSelector`, `PlayerEnums`, shared `Anime4KManager`,
-  its shader assets, `CorePlayerActivity` and `player_layout.xml`).
+  its shader assets, `CorePlayerActivity`, `BaseMediaPlaybackService`,
+  `CoreMediaPlaybackServiceHost`, `CorePlayerViewModel` and
+  `player_layout.xml`).
 - Kinoshka uses the shared `PlayerControls` and the shared option row.
   `KinoPlayerControls` supplies the original Kino rows: season/episode and
   voiceover top-left, quality bottom-right before PiP. The player is Rust-only:
@@ -30,17 +32,19 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   next-episode overlays, skip ranges and the sheet/panel slots. Episode
   prev/next goes through `PlayerViewModel.hasPrevious/playPrevious` and
   `hasNext/playNext`, so the shared centre buttons work for anime too.
-  Both `PlayerActivity` classes now extend the shared `SharedPlayerActivity`
-  (back/key handling, playlist navigation, intent/file names, finish/result,
-  background service, M3U) on top of `BasePlayerActivity` (window/insets,
-  audio focus, noisy receiver, PiP hooks, MediaSession play/pause/seek and
-  metadata). Both `PlayerViewModel` classes extend the shared
-  `BasePlayerViewModel`; MPVox's app class is only the factory, while Kino
-  keeps anime episode/quality/translation state. MPVox uses
-  `MpvoxPlaybackStateStore`/`MpvoxMediaPlaybackServiceHost`; Kinoshka uses
-  `KinoMediaPlaybackServiceHost` for its foreground service. App classes keep
-  source resolution, resume persistence, overlays and preference-backed
-  window setup.
+  Both `PlayerActivity` classes build on `CorePlayerActivity`, then the shared
+  `SharedPlayerActivity`/`BasePlayerActivity` (back/key handling, playlist
+  navigation, intent/file names, finish/result, window/insets, audio focus,
+  noisy receiver, PiP hooks). `CorePlayerActivity` owns controls host, MPV
+  lifecycle, config/font sync and window/system UI. `KinoMediaPlaybackService`
+  and `MpvoxMediaPlaybackService` extend `BaseMediaPlaybackService`
+  (MediaSession, notification, foreground cycle and MPV observers); Kinoshka
+  only adds its notification icon/Activity and flushes `UserStateStore` on task
+  removal. Both `PlayerViewModel` classes extend `CorePlayerViewModel`;
+  Kinoshka's app class keeps anime episode/quality/translation state. MPVox uses
+  `MpvoxPlaybackStateStore`; both apps use the shared
+  `CoreMediaPlaybackServiceHost`. App classes keep source resolution, resume
+  persistence, overlays and preference-backed window setup.
 - `hd.kinoshka.app.player.KinoPlaybackHooks` maps anime qualities,
   translations, seasons and episodes onto the shared rows. It preserves the old
   semantics: quality labels come from ladder keys with `Auto` first, episodes

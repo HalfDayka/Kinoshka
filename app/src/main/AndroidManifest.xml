@@ -126,7 +126,7 @@
             android:theme="@style/Theme.mpvex" />
 
         <service
-            android:name="app.marlboroadvance.mpvex.ui.player.MediaPlaybackService"
+            android:name="app.marlboroadvance.mpvex.ui.player.KinoMediaPlaybackService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback">

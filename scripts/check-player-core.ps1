@@ -10,6 +10,9 @@ try {
     $forbidden = @(
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/MpvOptionSetup.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/CorePlayerActivity.kt",
+        "app/src/main/java/app/marlboroadvance/mpvex/ui/player/BaseMediaPlaybackService.kt",
+        "app/src/main/java/app/marlboroadvance/mpvex/ui/player/CoreMediaPlaybackServiceHost.kt",
+        "app/src/main/java/app/marlboroadvance/mpvex/ui/player/CorePlayerViewModel.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/MPVView.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/PlayerView.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/RustMpvView.kt",

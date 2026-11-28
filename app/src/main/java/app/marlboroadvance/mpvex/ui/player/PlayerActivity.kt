@@ -82,12 +82,12 @@ import java.io.File
  * - Hardware key event handling
  *
  * @see PlayerViewModel for UI state management
- * @see MediaPlaybackService for background playback functionality
+ * @see BaseMediaPlaybackService for background playback functionality
  */
 @Suppress("TooManyFunctions", "LargeClass")
 class PlayerActivity : CorePlayerActivity() {
   override val playbackServiceHost: app.mpvox.player.api.MediaPlaybackServiceHost by lazy {
-    KinoMediaPlaybackServiceHost(this)
+    CoreMediaPlaybackServiceHost(this, KinoMediaPlaybackService::class.java)
   }
 
   // ==================== ViewModels and Bindings ====================
@@ -409,7 +409,7 @@ class PlayerActivity : CorePlayerActivity() {
         mpvLoadFile(url, "replace")
       }
     }
-    MediaPlaybackService.createNotificationChannel(this)
+    BaseMediaPlaybackService.createNotificationChannel(this)
     setupAudio()
     setupBackPressHandler()
     setupPlayerControls()

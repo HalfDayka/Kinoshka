@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
 
         // NOTE: no audio focus here. Grabbing AUDIOFOCUS_GAIN at cold start pauses whatever
         // music is playing in the background; media keys are routed either to the foreground
-        // activity (onKeyDown below, focus-independent) or to MediaPlaybackService's
+        // activity (onKeyDown below, focus-independent) or to KinoMediaPlaybackService's
         // MediaSession while playback is running.
 
         setContent {
