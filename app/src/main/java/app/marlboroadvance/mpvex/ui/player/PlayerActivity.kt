@@ -210,7 +210,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // mpv core quit itself ("event: shutdown") while this activity is still showing. After that
   // the handle accepts property writes but silently eats every loadfile — retries, fallbacks
   // and «Повторить» all spin forever. Lazy recovery: the next loadfile rebuilds the core first.
-  @Volatile private var mpvCoreDead = false
+  @Volatile internal var mpvCoreDead = false
   private val mpvReinitLock = Any()
   // Saves must not live on lifecycleScope: androidx dispatches ON_DESTROY from
   // onActivityPreDestroyed, so lifecycleScope is already cancelled when onDestroy's join
@@ -281,13 +281,13 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     set(value) {
       mediaIdentifier = value
     }
-  private var autoStallStrikes = 0
+  internal var autoStallStrikes = 0
 
   // Бесшовная смена качества (video-add + swap): url рунга, ожидающего закрепления. Любая
   // полная загрузка файла ([mpvLoadFile] replace) его сбрасывает — незавершённое переключение
   // не должно «прилипать» к следующей серии/озвучке.
-  private var pendingSeamlessQualityUrl: String? = null
-  private var seamlessSwitchJob: kotlinx.coroutines.Job? = null
+  internal var pendingSeamlessQualityUrl: String? = null
+  internal var seamlessSwitchJob: kotlinx.coroutines.Job? = null
 
   // QOM (QUALITY_ONLY_MOVIE) active-voiceover state: url/headers/ladder of THE DUB CURRENTLY
   // PLAYING. The launch-time stream (currentAnimeStream) belongs to whichever voiceover won
@@ -1117,7 +1117,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   internal suspend fun resolveAllohaPlaybackStream(link: String): AnimeMediaStream? =
     sourceController.resolveAllohaPlaybackStream(link)
 
-  private fun tryAlternativeQomSource(): Boolean = sourceController.tryAlternativeQomSource()
+  internal fun tryAlternativeQomSource(): Boolean = sourceController.tryAlternativeQomSource()
 
   private fun retryQomSingleDubFreshResolve(slowStart: Boolean): Boolean =
     sourceController.retryQomSingleDubFreshResolve(slowStart)
@@ -1149,7 +1149,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     qualityController.updateAutoRungHint(qualities, playingUrl)
   }
 
-  private fun qualityUrlFor(stream: AnimeMediaStream, quality: String): String? =
+  internal fun qualityUrlFor(stream: AnimeMediaStream, quality: String): String? =
     qualityController.qualityUrlFor(stream, quality)
 
   internal fun isQualityRungPlaying(stream: AnimeMediaStream, quality: String): Boolean =
@@ -1525,14 +1525,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // ВАЖНО: "video-add" открывает рунг по сети и блокирует вызывающий поток до конца
   // демuxer-open (на медленном CDN — до ~7 с), поэтому выполняется строго вне главного потока.
 
-  /**
-   * Снимок дорожек mpv через поиндексные чтения свойств (тот же путь, что и в
-   * TrackSelector). Ключ track-list — "external-filename": поля "file" в track-list НЕТ,
-   * поэтому прежний вариант на getPropertyNode("track-list") с map["file"] никогда не
-   * совпадал и каждое переключение по таймауту откатывалось на полную перезагрузку.
-   */
-  private class MpvTrackSnapshot(val type: String, val id: Int, val filename: String?, val selected: Boolean)
-
   /** Selects the Nth audio track of the current file; false while track-list is still empty. */
   private fun selectAudioTrackByIndex(index: Int): Boolean {
     val ids = mpvTracks("audio").map { it.id }
@@ -1542,212 +1534,18 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     return true
   }
 
-  private fun mpvTracks(type: String? = null): List<MpvTrackSnapshot> {
-    val count = runCatching { MPVLib.getPropertyInt("track-list/count") }.getOrNull() ?: return emptyList()
-    val result = ArrayList<MpvTrackSnapshot>(count)
-    for (i in 0 until count) {
-      val trackType = MPVLib.getPropertyString("track-list/$i/type") ?: continue
-      if (type != null && trackType != type) continue
-      val id = MPVLib.getPropertyInt("track-list/$i/id") ?: continue
-      val filename = MPVLib.getPropertyString("track-list/$i/external-filename")
-      val selected = MPVLib.getPropertyBoolean("track-list/$i/selected") ?: false
-      result.add(MpvTrackSnapshot(trackType, id, filename, selected))
-    }
-    return result
-  }
+  private fun mpvTracks(type: String? = null): List<MpvTrackSnapshot> = qualityController.mpvTracks(type)
 
-  private fun mpvVideoTracks(): List<MpvTrackSnapshot> = mpvTracks("video")
+  /** Что mpv играет прямо сейчас (EDL path / выбранный внешний трек / http path). */
+  internal fun mpvPlayingUrl(): String? = qualityController.mpvPlayingUrl()
 
-  private fun isVideoTrackSelectedByUrl(url: String): Boolean =
-    mpvVideoTracks().any { it.filename == url && it.selected }
+  /** Бесшовная смена качества; false — путь невозможен, вызывающий делает обычный loadfile. */
+  internal fun switchQualitySeamlessly(stream: AnimeMediaStream, quality: String): Boolean =
+    qualityController.switchQualitySeamlessly(stream, quality)
 
-  /** Убирает НЕ выбранный видео-трек, добавленный для [url] (зачистка зависших переключений). */
-  private fun removeVideoTrackByUrl(url: String) {
-    for (track in mpvVideoTracks()) {
-      if (track.filename != url || track.selected) continue
-      runCatching { MPVLib.command("video-remove", track.id.toString()) }
-    }
-  }
-
-  /**
-   * После успешного переключения выбрасывает все не выбранные треки, добавленные извне
-   * (external-filename != null). "video-add" HLS добавляет вместе с видео-треком и внешний
-   * аудио-трек: если оставить его — demuxer старого варианта останется жив и продолжит
-   * качать сегменты уже ненужного качества впустую.
-   */
-  private fun sweepUnselectedExternalTracks() {
-    for (track in mpvTracks()) {
-      if (track.selected || track.filename == null) continue
-      val command = when (track.type) {
-        "video" -> "video-remove"
-        "audio" -> "audio-remove"
-        "sub" -> "sub-remove"
-        else -> continue
-      }
-      runCatching { MPVLib.command(command, track.id.toString()) }
-    }
-  }
-
-  /** Url рунга [quality] у [stream] ("Auto" = лучший конкретный рунг); null — играть нечего.
-   *  Рунг-мусор (пусто/"null" из JSON-null источника) не играется — берётся текущий url стрима. */
-  /** Что mpv играет прямо сейчас: external-filename выбранного видео-трека, иначе "path"
-   *  главного файла (только http — локальные файлы к лестнице качеств не относятся). */
-  internal fun mpvPlayingUrl(): String? {
-    // EDL is the actual loaded path; its selected track's filename is only the inner video
-    // playlist and would never match the EDL rung in the quality ladder.
-    runCatching { MPVLib.getPropertyString("path") }.getOrNull()
-      ?.takeIf { it.startsWith("edl://") }?.let { return it }
-    mpvTracks("video").firstOrNull { it.selected && it.filename != null }?.let { return it.filename }
-    return runCatching { MPVLib.getPropertyString("path") }.getOrNull()?.takeIf { it.startsWith("http") }
-  }
-
-  /**
-   * Бесшовная смена качества. Возвращает false, когда путь невозможен (мёртвое ядро, файл ещё
-   * не открыт) — вызывающий делает обычный loadfile replace. Если рунг [quality] уже играет,
-   * возвращает true без действий: повторный выбор того же качества (в т.ч. Auto·720 → 720 и
-   * выбор после ресолва с новым токеном) не должен перезапускать видео.
-   */
-  internal fun switchQualitySeamlessly(stream: AnimeMediaStream, quality: String): Boolean {
-    if (mpvCoreDead) return false
-    val targetUrl = qualityUrlFor(stream, quality) ?: return false
-    // mpv EDL is a composite of two HLS streams; video-add treats it as a single external
-    // track and never switches the picture (live report: 360p selected, video stayed 720p).
-    // Force the ordinary reload path for EDL qualities.
-    if (targetUrl.startsWith("edl://")) return false
-    if (isQualityRungPlaying(stream, quality)) return true
-    if (MPVLib.getPropertyDouble("time-pos") == null) return false // файл ещё не открылся в mpv
-
-    Log.i(TAG, "Seamless quality switch to $quality")
-    AppDiagnostics.event("seamless quality switch to $quality")
-    // The main track may have been loaded through the Rust loopback proxy, so
-    // mpv no longer carries the CDN headers. The extra video track is added
-    // directly from the original URL and needs them back.
-    if (stream.headers.isNotEmpty()) {
-      applyHttpHeaders(stream.headers)
-      MPVLib.setPropertyString(
-        "http-proxy",
-        hd.kinoshka.app.data.source.StreamProxyConfig.mpvProxyFor(targetUrl),
-      )
-    }
-    // Зачистка зависшего трека от предыдущего незавершённого переключения выполняется в фоновой
-    // корутине (video-remove тоже ходит в mpv-ядро).
-    val cleanupUrl = pendingSeamlessQualityUrl
-    pendingSeamlessQualityUrl = targetUrl
-    currentPlayingUrl = targetUrl
-    seamlessSwitchJob?.cancel()
-    seamlessSwitchJob = lifecycleScope.launch(Dispatchers.Default) {
-      cleanupUrl?.let { removeVideoTrackByUrl(it) }
-      // Блокирующий сетевой open — только вне главного потока, иначе ANR (видео и UI замирают).
-      // Флаг "cached" в этой сборке mpv добавляет дорожку и СРАЗУ переключает видео на неё.
-      // Но свежий demuxer никогда не перематывается к позиции воспроизведения (refresh-seek для
-      // видео подавлен через after_seek=true у нового demuxer), а HLS-поток читается
-      // последовательно: без перемотки demuxer полз бы от нуля к текущей позиции, замораживая
-      // картинку на десятки секунд при живом аудио. Глобальный seek двигает demuxer'ы всех
-      // выбранных внешних треков, включая только что добавленный. Флаг "exact" обязателен:
-      // обычный seek садится на keyframe до ~5 с позади цели (GOP у Aniliberty редкий), аудио
-      // остаётся у цели — mpv держит звук ("delaying audio start") и прокручивает просмотренное.
-      runCatching { MPVLib.command("video-add", targetUrl, "cached") }
-      if (mpvVideoTracks().any { it.filename == targetUrl }) {
-        // Аудио переключаем на новый рунг вместе с видео: mpv синхронизирует видео ПО аудио
-        // (аудио = мастер-часы). Если аудио остаётся на старом demuxer'е, то пропуск одного
-        // сегмента (TLS-сбой, Packet corrupt) рвёт его PTS ("Invalid audio PTS") — mpv делает
-        // reset и видео форсажем догоняет аудио-мастер: рассинхрон и ускорение картинки.
-        // Плюс оставшись без выбранных треков, старый demuxer перестаёт качать сегменты.
-        // Меняем только если у основного файла один аудио-трек или уже выбран внешний
-        // (иначе можно потерять пользовательский дубляж из многоголосого файла).
-        val audioTracks = mpvTracks("audio")
-        val selectedAudio = audioTracks.firstOrNull { it.selected }
-        if (selectedAudio != null && (selectedAudio.filename != null || audioTracks.count { it.filename == null } == 1)) {
-          val newAudio = audioTracks.lastOrNull { it.filename == targetUrl }
-          if (newAudio != null && !newAudio.selected) {
-            runCatching { MPVLib.setPropertyString("aid", newAudio.id.toString()) }
-          }
-        }
-        val pos = MPVLib.getPropertyDouble("time-pos")
-        if (pos != null && pos > 0) {
-          runCatching { MPVLib.command("seek", pos.toString(), "absolute+exact") }
-        }
-      }
-
-      val startTime = System.currentTimeMillis()
-      var settled = false
-      while (isActive && System.currentTimeMillis() - startTime < 10_000) {
-        kotlinx.coroutines.delay(150)
-        // Переключение вытеснено (новый файл/новый рунг) — коммитить нечего.
-        if (pendingSeamlessQualityUrl != targetUrl) return@launch
-        if (isVideoTrackSelectedByUrl(targetUrl)) {
-          settled = true
-          break
-        }
-      }
-      if (settled) {
-        // Новый рунг играет — старые внешние треки можно выбросить (mpv сам их не удаляет,
-        // а наложенные незавершённые переключения оставляли по дорожке каждая).
-        sweepUnselectedExternalTracks()
-        pendingSeamlessQualityUrl = null
-      } else if (pendingSeamlessQualityUrl == targetUrl) {
-        // Вариант не открылся за 10 с (мёртвый токен): тихий откат на обычную перезагрузку.
-        Log.w(TAG, "Seamless switch to $quality did not settle — falling back to reload")
-        AppDiagnostics.event("seamless switch fallback to reload")
-        removeVideoTrackByUrl(targetUrl)
-        pendingSeamlessQualityUrl = null
-        val pos = MPVLib.getPropertyDouble("time-pos")
-        withContext(Dispatchers.Main) {
-          pendingSeekPosition = pos
-          beginTrackedStreamLoad(retry = { switchQualityWithReload(stream, quality) })
-          mpvLoadFile(targetUrl, "replace")
-        }
-      }
-    }
-    return true
-  }
-
-  /** Откат бесшовного пути: полная перезагрузка рунга с сохранением позиции. */
-  /**
-   * Watches playback while the quality selector is on "Auto": three consecutive 2s samples with
-   * under ~1.5s of buffered-ahead video mean the network can't sustain the current variant, so
-   * step one rung down the ladder (position preserved via pendingSeekPosition). A concrete user
-   * choice disables the watchdog until Auto is picked again.
-   */
+  /** Auto-watchdog степ-дауна качества при устойчивом простое буфера (см. [KinoQualityController]). */
   internal fun startAutoQualityWatchdog() {
-    qualityWatchdogJob?.cancel()
-    autoStallStrikes = 0
-    qualityWatchdogJob = lifecycleScope.launch {
-      while (isActive) {
-        kotlinx.coroutines.delay(2000)
-        if (viewModel.currentAnimeQualityId.value != "Auto") continue
-        val stream = currentAnimeStream ?: continue
-        val ladder = orderedConcreteQualities(stream.qualities)
-        if (ladder.size < 2) continue
-        val pos = MPVLib.getPropertyDouble("time-pos") ?: continue
-        if (pos <= 0) continue // still opening the file
-        val cacheAhead = (MPVLib.getPropertyDouble("demuxer-cache-time") ?: 0.0) - pos
-        autoStallStrikes = if (cacheAhead < 1.5) autoStallStrikes + 1 else 0
-        if (autoStallStrikes < 3) continue
-        autoStallStrikes = 0
-        // Рунг ищем и по учёту, и по факту mpv (путь без query): устаревший currentPlayingUrl
-        // давал idx<0 и молча отключал авто-деградацию.
-        val currentUrl = currentPlayingUrl
-        val playingPath = mpvPlayingUrl()?.substringBefore('?')
-        val idx = ladder.indexOfFirst { pair ->
-          pair.second == currentUrl || pair.second.substringBefore('?') == playingPath
-        }
-        if (idx < 0) continue
-        val next = ladder.getOrNull(idx + 1) ?: run {
-          Log.i(TAG, "Auto watchdog: already at the lowest quality (${ladder.last().first})")
-          // Bottom rung still stalls: another dub/provider is the last automatic remedy.
-          tryAlternativeQomSource()
-          return@launch
-        }
-        Log.i(TAG, "Auto watchdog: ${ladder[idx].first} stalls, stepping down to ${next.first}")
-        viewModel.setAutoQualityRungHint(next.first)
-        if (!switchQualitySeamlessly(stream, next.first)) {
-          pendingSeekPosition = MPVLib.getPropertyDouble("time-pos")
-          currentPlayingUrl = next.second
-          mpvLoadFile(next.second, "replace")
-        }
-      }
-    }
+    qualityController.startAutoQualityWatchdog()
   }
 
   /** Marks an app-issued position change so the segment-skip guard ignores the jump it causes. */
