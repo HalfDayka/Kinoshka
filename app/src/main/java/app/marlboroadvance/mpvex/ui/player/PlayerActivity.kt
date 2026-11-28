@@ -109,7 +109,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   private var playbackHooks: hd.kinoshka.app.player.KinoPlaybackHooks? = null
 
   /** Chromecast lifecycle; the latest activity state is read lazily. */
-  private val recentlyPlayedStore = KinoRecentlyPlayedStore()
+  protected override val recentlyPlayedStore = KinoRecentlyPlayedStore()
 
   private val seriesController by lazy { KinoSeriesController(this) }
 
@@ -2031,42 +2031,30 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     eventId: Int,
     data: MPVNode?,
   ) {
-    when (eventId) {
-      MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED -> {
-        // A pending episode/dub switch finished buffering — drop the loading overlay now.
-        AppDiagnostics.event("FILE_LOADED")
-        viewModel.notePlaybackStarted()
-        streamLoadRetryAction = null
-        streamLoadRetries = 0
-        finishStreamLoadIndicator()
-        // A slow-start timeout may have already raised the error card while the file was
-        // still opening (live: Джентльмены — timeout at 15s, FILE_LOADED at 18s). The stream
-        // is playing now, so the card must go instead of hanging over the video.
-        viewModel.setPendingResolveError(null)
-        viewModel.setPropertyPollingEnabled(true)
-        startSegmentSkipGuard()
-        handleFileLoaded()
-        isReady = true
-      }
+    routeMpvEvent(eventId, data)
+  }
 
-      // Playback returned to idle (failed load, playlist end): time-pos/duration polling
-      // would only flood logcat with "was unavailable" lines from the prebuilt mpv JNI.
-      @Suppress("DEPRECATION") // mpv пометил событие deprecated, но событие всё ещё приходит из JNI
-      MPVLib.MpvEvent.MPV_EVENT_IDLE -> viewModel.setPropertyPollingEnabled(false)
+  override fun onFileLoadedEvent() {
+    // A pending episode/dub switch finished buffering - drop the loading overlay now.
+    AppDiagnostics.event("FILE_LOADED")
+    viewModel.notePlaybackStarted()
+    streamLoadRetryAction = null
+    streamLoadRetries = 0
+    finishStreamLoadIndicator()
+    // A slow-start timeout may have already raised the error card while the file was
+    // still opening (live: timeout at 15s, FILE_LOADED at 18s). The stream is playing
+    // now, so the card must go instead of hanging over the video.
+    viewModel.setPendingResolveError(null)
+    startSegmentSkipGuard()
+    super.onFileLoadedEvent()
+  }
 
-      MPVLib.MpvEvent.MPV_EVENT_END_FILE -> eventEndFile(data)
+  override fun onEndFileEvent(data: MPVNode?) {
+    eventEndFile(data)
+  }
 
-      // The core terminated itself — without this the session keeps issuing loadfiles into a
-      // zombie handle (see [onMpvCoreShutdown] for the live failure this recovers from).
-      MPVLib.MpvEvent.MPV_EVENT_SHUTDOWN -> onMpvCoreShutdown()
-
-      MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
-        player.isExiting = false
-        if (!isReady) {
-          isReady = true
-        }
-      }
-    }
+  override fun onShutdownEvent() {
+    onMpvCoreShutdown()
   }
 
   /**
@@ -2149,7 +2137,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * Initializes playback state, loads saved playback data, restores custom settings,
    * applies user preferences, and sets up metadata and media session.
    */
-  private fun handleFileLoaded() {
+  override fun handleFileLoaded() {
     // video-params of the previous file are stale until the new one reports its own
     viewModel.setVideoResolution(null, null)
     // Extract fileName from intent only if not already set
@@ -2321,141 +2309,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
     // Asynchronously fetch better filename from HTTP headers for network streams
     fetchNetworkStreamTitle()
-  }
-
-  /**
-   * Fetches a better title from HTTP headers for network streams asynchronously.
-   * Updates the title in UI, MPV, and media session if a better name is found.
-   */
-  private fun fetchNetworkStreamTitle() {
-    lifecycleScope.launch(Dispatchers.IO) {
-      try {
-        val uri = extractUriFromIntent(intent)
-        if (uri == null || !HttpUtils.isNetworkStream(uri)) {
-          return@launch
-        }
-
-        // Skip fetching for m3u/m3u8 streams - let MPV provide the title
-        if (isCurrentStreamM3U()) {
-          Log.d(TAG, "Skipping title fetch for m3u/m3u8 stream: $uri")
-          return@launch
-        }
-
-        // Skip fetching if title was provided in intent extras (e.g. from Jellyfin or other external launchers)
-        // This prevents overwriting the correct title with a generic filename from the URL (like "stream")
-        if (intent.hasExtra("title") || intent.hasExtra("filename")) {
-          Log.d(TAG, "Skipping title fetch because title was explicitly provided in intent: $fileName")
-          return@launch
-        }
-
-        // Skip fetching for local proxy URLs (SMB/WebDAV/FTP files)
-        // These already have correct filename from intent extras
-        val host = uri.host?.lowercase()
-        if (host == "127.0.0.1" || host == "localhost" || host == "0.0.0.0") {
-          Log.d(TAG, "Skipping title fetch for local proxy URL: $uri")
-          return@launch
-        }
-
-        val url = uri.toString()
-        Log.d(TAG, "Fetching title from network stream: $url")
-
-        val betterFilename = HttpUtils.extractFilenameFromUrl(url)
-        if (betterFilename != null && betterFilename.isNotBlank() &&
-          betterFilename != fileName &&
-          betterFilename != uri.host &&
-          betterFilename != "Network Stream"
-        ) {
-
-          Log.d(TAG, "Found better filename from HTTP headers: $betterFilename")
-
-          // Update fileName
-          fileName = betterFilename
-
-          // DO NOT update mediaIdentifier - keep the original identifier for playback state consistency
-          // The URI hash in mediaIdentifier ensures position is saved/loaded correctly even if filename changes
-
-          // Update MPV title
-          withContext(Dispatchers.Main) {
-            MPVLib.setPropertyString("force-media-title", fileName)
-            viewModel.setMediaTitle(fileName)
-
-            // Update media session
-            val durationMs = (MPVLib.getPropertyDouble("duration")?.times(1000))?.toLong() ?: 0L
-            updateMediaSessionMetadata(
-              title = fileName,
-              durationMs = durationMs,
-            )
-
-            // Update background service if connected
-            val artist = runCatching { MPVLib.getPropertyString("metadata/artist") }.getOrNull() ?: ""
-            val thumbnail = runCatching { MPVLib.grabThumbnail(1080) }.getOrNull()
-            playbackServiceHost.updateMediaInfo(title = fileName, artist = artist, thumbnail = thumbnail)
-          }
-
-          // Update recently played with the parsed video title, duration, and file size
-          val filePath = when (uri.scheme) {
-            "file" -> uri.path ?: uri.toString()
-            "content" -> {
-              contentResolver.query(
-                uri,
-                arrayOf(MediaStore.MediaColumns.DATA),
-                null,
-                null,
-                null,
-              )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                  val columnIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
-                  if (columnIndex != -1) cursor.getString(columnIndex) else null
-                } else null
-              } ?: uri.toString()
-            }
-
-            else -> uri.toString()
-          }
-
-          // Get duration and file size from MPV
-          val updatedDuration = runCatching {
-            (MPVLib.getPropertyDouble("duration") ?: 0.0).times(1000).toLong()
-          }.getOrDefault(0L)
-
-          val updatedFileSize = runCatching {
-            // Try multiple properties to get file size
-            MPVLib.getPropertyDouble("file-size")?.toLong()
-              ?: MPVLib.getPropertyDouble("stream-end")?.toLong()
-              ?: 0L
-          }.getOrDefault(0L)
-
-          // Get video resolution from MPV
-          val updatedWidth = runCatching {
-            MPVLib.getPropertyInt("width") ?: MPVLib.getPropertyInt("video-params/w") ?: 0
-          }.getOrDefault(0)
-
-          val updatedHeight = runCatching {
-            MPVLib.getPropertyInt("height") ?: MPVLib.getPropertyInt("video-params/h") ?: 0
-          }.getOrDefault(0)
-
-          // Update metadata without thumbnail
-          runCatching {
-            recentlyPlayedStore.updateMetadata(
-              mediaId = filePath,
-              title = fileName,
-              durationMs = updatedDuration,
-              fileSize = updatedFileSize,
-              width = updatedWidth,
-              height = updatedHeight,
-            )
-            Log.d(
-              TAG,
-              "Updated recently played metadata: $fileName (duration: ${updatedDuration}ms, size: ${updatedFileSize}B, resolution: ${updatedWidth}x${updatedHeight}) for $filePath",
-            )
-          }.onFailure { e ->
-            Log.e(TAG, "Error updating video metadata in recently played", e)
-          }
-        }
-      } catch (e: Exception) {
-        Log.e(TAG, "Error fetching network stream title", e)
-      }
-    }
   }
 
   /**
@@ -3648,6 +3501,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
 
 
 
