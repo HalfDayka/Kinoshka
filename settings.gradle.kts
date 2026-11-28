@@ -15,12 +15,36 @@ plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
 
+// Published MPVox player artifacts on GitHub Packages. GitHub answers 401
+// without credentials, so the repository is registered only when a token is
+// present. The composite checkout below stays the default source; this
+// repository is what -Pkino.useMpvoxCheckout=false builds resolve from.
+val mpvoxPackagesUser =
+    providers.environmentVariable("GITHUB_ACTOR").orNull?.takeIf { it.isNotBlank() }
+        ?: providers.environmentVariable("MAVEN_USER").orNull?.takeIf { it.isNotBlank() }
+val mpvoxPackagesToken =
+    providers.environmentVariable("GITHUB_TOKEN").orNull?.takeIf { it.isNotBlank() }
+        ?: providers.environmentVariable("MAVEN_TOKEN").orNull?.takeIf { it.isNotBlank() }
+
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         mavenLocal()
         google()
         mavenCentral()
+        if (mpvoxPackagesUser != null && mpvoxPackagesToken != null) {
+            maven {
+                name = "MPVoxGitHubPackages"
+                url = uri("https://maven.pkg.github.com/HalfDayka/MPVox")
+                credentials {
+                    username = mpvoxPackagesUser
+                    password = mpvoxPackagesToken
+                }
+                // Only MPVox publishes here; everything else keeps resolving
+                // from the repositories above.
+                content { includeGroup("app.mpvox") }
+            }
+        }
         maven { url = uri("https://jitpack.io") }
         maven { url = uri("https://mirrors.cloud.tencent.com/nexus/repository/maven-public/") }
         maven { url = uri("https://repo.huaweicloud.com/repository/maven") }

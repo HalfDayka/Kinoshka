@@ -76,11 +76,47 @@ exists. Gradle substitutes `app.mpvox:mpv-engine`, `player-api`, `player-ui` and
 `player-core` with `:mpv-engine`, `:player-api`, `:player-ui` and `:player-core`
 from MPVox, so changing the player in MPVox is picked up by the next Kinoshka
 build without a manual publish.
-If the checkout is absent, the declared `mavenLocal()` artifacts are used.
+If the checkout is absent, the declared `mavenLocal()` artifacts are used, then
+the GitHub Packages copies (see below) when credentials are present.
 For a reproducible release, pass `-Pkino.useMpvoxCheckout=false` to use the
 published artifacts instead of the current working tree.
 
 ## Publishing engine changes
+
+Day-to-day work needs no publish step: the composite build compiles the MPVox
+modules from source. Published artifacts are for builds without the `MPVox`
+checkout (`-Pkino.useMpvoxCheckout=false`, CI, other machines).
+
+### GitHub Packages (shared)
+
+MPVox publishes `app.mpvox:mpv-engine`, `player-api`, `player-ui` and
+`player-core` to `https://maven.pkg.github.com/HalfDayka/MPVox`:
+
+- on a `player-v*` tag push, and
+- on demand via Actions → **Publish player modules** → *Run workflow*.
+
+The workflow (`.github/workflows/publish-player.yml`) runs `./gradlew publish`
+on JDK 21 with the Android SDK and the repository-scoped `GITHUB_TOKEN`
+(`packages: write`). Ordinary pushes never publish. Each module's version is
+the one in its own `build.gradle.kts`, so bump the modules that changed, tag the
+commit, then update the versions in `app/build.gradle.kts`. GitHub Packages
+rejects republishing an existing version.
+
+To resolve the published artifacts instead of the checkout:
+
+```powershell
+$env:GITHUB_ACTOR = "<github-user>"
+$env:GITHUB_TOKEN = "<token with read:packages>"
+.\gradlew.bat :app:compileDebugKotlin "-Pkino.useMpvoxCheckout=false"
+```
+
+`settings.gradle.kts` registers that repository only when
+`GITHUB_ACTOR`/`GITHUB_TOKEN` (or `MAVEN_USER`/`MAVEN_TOKEN`) are set, after
+`mavenLocal()`, `google()` and `mavenCentral()`, and scoped to `app.mpvox`
+artifacts. Without credentials nothing changes: the composite checkout or
+mavenLocal is used.
+
+### Local (mavenLocal)
 
 From `D:\Works\MPVox`:
 
