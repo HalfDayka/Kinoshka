@@ -38,13 +38,18 @@ include(":adminApp")
 // Build the shared player modules directly from the sibling MPVox checkout.
 // This keeps Kinoshka in sync with MPVox without a manual publish step.
 // When the checkout is absent, Gradle falls back to app.mpvox:* from mavenLocal.
+// Set -Pkino.useMpvoxCheckout=false for a reproducible release build that uses
+// the published mavenLocal artifacts instead of the working tree.
+val useMpvoxCheckout =
+    (providers.gradleProperty("kino.useMpvoxCheckout").orNull ?: "true").toBoolean()
 val mpvoxCheckout = file("../MPVox")
-if (mpvoxCheckout.isDirectory) {
+if (useMpvoxCheckout && mpvoxCheckout.isDirectory) {
     includeBuild(mpvoxCheckout) {
         dependencySubstitution {
             substitute(module("app.mpvox:mpv-engine")).using(project(":mpv-engine"))
             substitute(module("app.mpvox:player-api")).using(project(":player-api"))
             substitute(module("app.mpvox:player-ui")).using(project(":player-ui"))
+            substitute(module("app.mpvox:player-core")).using(project(":player-core"))
         }
     }
 }

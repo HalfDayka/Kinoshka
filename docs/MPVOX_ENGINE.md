@@ -13,10 +13,13 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
 - `KinoMpvLib.kt` / `RustMpvSession.kt` were removed from the app and now come
   from the engine AAR.
 - MPVox also publishes `app.mpvox:player-api:0.1.4` (`PlaybackHooks`,
-  `PlaybackOption`, `onOptionsMenuOpen`) and `app.mpvox:player-ui:0.1.15`
+  `PlaybackOption`, `onOptionsMenuOpen`), `app.mpvox:player-ui:0.1.16`
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
   `PlaybackOptionsRow`, `ResumePlaybackOverlay`, `SharedPlayerActivity`,
-  `BasePlayerViewModel`, all player preferences and shared theme enums).
+  `BasePlayerViewModel`, all player preferences and shared theme enums) and
+  `app.mpvox:player-core:0.1.0` (`MpvOptionSetup`, `MPVView`/`RustMpvView`,
+  `MPVPipHelper`, `TrackSelector`, `PlayerEnums`, shared `Anime4KManager` and
+  its shader assets).
 - Kinoshka uses the shared `PlayerControls` and the shared option row.
   `KinoPlayerControls` supplies the original Kino rows: season/episode and
   voiceover top-left, quality bottom-right before PiP. The player is Rust-only:
@@ -65,10 +68,13 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
 ## Automatic sync with MPVox
 
 `settings.gradle.kts` includes `../MPVox` as a composite build when that checkout
-exists. Gradle substitutes `app.mpvox:mpv-engine`, `player-api` and `player-ui`
-with `:mpv-engine`, `:player-api` and `:player-ui` from MPVox, so changing the
-player in MPVox is picked up by the next Kinoshka build without a manual publish.
+exists. Gradle substitutes `app.mpvox:mpv-engine`, `player-api`, `player-ui` and
+`player-core` with `:mpv-engine`, `:player-api`, `:player-ui` and `:player-core`
+from MPVox, so changing the player in MPVox is picked up by the next Kinoshka
+build without a manual publish.
 If the checkout is absent, the declared `mavenLocal()` artifacts are used.
+For a reproducible release, pass `-Pkino.useMpvoxCheckout=false` to use the
+published artifacts instead of the current working tree.
 
 ## Publishing engine changes
 
@@ -76,7 +82,7 @@ From `D:\Works\MPVox`:
 
 ```powershell
 .\gradlew.bat :mpv-engine:publishToMavenLocal
-.\gradlew.bat :player-api:publishToMavenLocal :player-ui:publishToMavenLocal
+.\gradlew.bat :player-api:publishToMavenLocal :player-ui:publishToMavenLocal :player-core:publishToMavenLocal
 ```
 
 Then rebuild Kinoshka. Bump the version in the MPVox module build files when
