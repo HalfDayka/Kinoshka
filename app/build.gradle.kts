@@ -26,8 +26,8 @@ android {
         applicationId = "hd.kinoshka.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 80
-        versionName = "1.2.1-beta.7"
+        versionCode = 81
+        versionName = "1.2.1-beta.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
