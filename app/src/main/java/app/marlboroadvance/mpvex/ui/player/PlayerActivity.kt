@@ -1038,7 +1038,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    *
    * @param extras Bundle containing intent extras
    */
-  private fun setIntentExtras(extras: Bundle?) {
+  protected override fun setIntentExtras(extras: Bundle?) {
     if (extras == null) return
 
     extras.getInt("position", POSITION_NOT_SET).takeIf { it != POSITION_NOT_SET }?.let {
@@ -2138,104 +2138,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * applies user preferences, and sets up metadata and media session.
    */
   override fun handleFileLoaded() {
-    // video-params of the previous file are stale until the new one reports its own
-    viewModel.setVideoResolution(null, null)
-    // Extract fileName from intent only if not already set
-    // This preserves fileName set in onNewIntent or onCreate
-    if (fileName.isBlank()) {
-      fileName = getFileName(intent)
-      // Ensure fileName is not blank - use a fallback if necessary
-      if (fileName.isBlank()) {
-        fileName = intent.data?.lastPathSegment ?: "Unknown Video"
-      }
-      mediaIdentifier = getMediaIdentifier(intent, fileName)
-    } else if (mediaIdentifier.isBlank()) {
-      // If fileName was already set, but mediaIdentifier is missing, set it for safety
-      mediaIdentifier = getMediaIdentifier(intent, fileName)
-    }
-
-    // Start media notification service (like YouTube - always show notification)
-    startBackgroundPlayback()
-
-    // Reset AB loop values when video changes
-    viewModel.clearABLoop()
-
-    setIntentExtras(intent.extras)
-
-    lifecycleScope.launch(Dispatchers.IO) {
-      // Load playback state (will skip track restoration if preferred language configured)
-      val hasState = loadVideoPlaybackState()
-
-      // Apply track selection logic (defaults only apply when no saved state)
-      trackSelector.onFileLoaded(hasState)
-
-      // Apply default zoom only if there's no saved state
-      if (!hasState) {
-        withContext(Dispatchers.Main) {
-          val zoomPreference = playerPreferences.defaultVideoZoom.get()
-          MPVLib.setPropertyDouble("video-zoom", zoomPreference.toDouble())
-          viewModel.setVideoZoom(zoomPreference)
-        }
-      }
-
-      // Apply saved aspect ratio setting
-      withContext(Dispatchers.Main) {
-        val savedAspect = playerPreferences.defaultVideoAspect.get()
-        val savedCustomRatio = playerPreferences.defaultCustomAspectRatio.get()
-        
-        if (savedCustomRatio > 0) {
-          // Apply custom aspect ratio
-          viewModel.setCustomAspectRatio(savedCustomRatio)
-        } else {
-          // Apply standard aspect mode (Fit, Crop, or Stretch)
-          viewModel.changeVideoAspect(savedAspect, showUpdate = false)
-        }
-      }
-    }
-
-    // Save to recently played when video actually loads and plays
-    lifecycleScope.launch(Dispatchers.IO) {
-      if (playlist.isNotEmpty()) {
-        // For playlist items, save using the current URI
-        // All items are loaded, so playlistIndex is the direct index
-        if (playlistIndex >= 0 && playlistIndex < playlist.size) {
-          saveRecentlyPlayedForUri(playlist[playlistIndex], fileName)
-        } else {
-          Log.w(TAG, "Cannot save recently played: invalid playlist index $playlistIndex (playlist size: ${playlist.size})")
-        }
-      } else {
-        // For non-playlist videos, use the original saveRecentlyPlayed
-        saveRecentlyPlayed()
-      }
-    }
-
-    // Set orientation immediately (defaults to landscape for Video mode)
-    setOrientation()
-    if (playerPreferences.orientation.get() == PlayerOrientation.Video) {
-      // For Video mode, try to update orientation after a short delay if
-      // video dimensions changed
-      lifecycleScope.launch {
-        kotlinx.coroutines.delay(100)
-        if (mpvInitialized && !player.isExiting && !isFinishing) {
-          val aspect = player.getVideoOutAspect()
-          Log.d(TAG, "handleFileLoaded - Video mode, aspect after delay: $aspect")
-          if (aspect != null && aspect > 0) {
-            setOrientation()
-          }
-        }
-      }
-    }
-
-    applySubtitlePreferences()
-
-    // Kinoshka titles must never show raw URLs/playlist junk from mpv's media-title: our own
-    // fileName always wins, even for HLS where the old code let mpv "provide" the URL instead.
-    if (!isCurrentStreamM3U() || fileName.isNotBlank()) {
-      MPVLib.setPropertyString("force-media-title", fileName)
-      viewModel.setMediaTitle(fileName)
-    }
-
-    viewModel.unpause()
+    super.handleFileLoaded()
 
     // Collaps HLS: one master carries several audio renditions (Кубик в кубе, LostFilm, …).
     // The dub row carries its index; apply it once mpv has populated track-list.
@@ -2275,6 +2178,16 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       }
     }
 
+  }
+
+  override fun onBeforeFileLoaded() {
+    // video-params of the previous file are stale until the new one reports its own
+    viewModel.setVideoResolution(null, null)
+  }
+
+  override fun shouldForceMediaTitle(): Boolean = fileName.isNotBlank()
+
+  override fun autoloadMatchingSubtitles() {
     if (subtitlesPreferences.autoloadMatchingSubtitles.get()) {
       lifecycleScope.launch {
         // For network files played via proxy (SMB/WebDAV/FTP), use the original network file path
@@ -2301,14 +2214,6 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       }
     }
 
-    updateMediaSessionMetadata(
-      title = fileName,
-      durationMs = (MPVLib.getPropertyDouble("duration")?.times(1000))?.toLong() ?: 0L,
-    )
-    updateMediaSessionPlaybackState(isPlaying = true)
-
-    // Asynchronously fetch better filename from HTTP headers for network streams
-    fetchNetworkStreamTitle()
   }
 
   /**
@@ -2629,7 +2534,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    *
    * @return true if saved state was found and applied, false otherwise
    */
-  private suspend fun loadVideoPlaybackState(): Boolean {
+  protected override suspend fun loadVideoPlaybackState(): Boolean {
     if (mediaIdentifier.isBlank()) return false
     val skipResume = suppressAutoResumeOnce
     suppressAutoResumeOnce = false
@@ -2662,7 +2567,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    *
    * Handles various URI schemes and infers launch source.
    */
-  private suspend fun saveRecentlyPlayed() {
+  protected override suspend fun saveRecentlyPlayed() {
     runCatching {
       val uri = extractUriFromIntent(intent)
         // PENDING_MOVIE launches open with an empty intent URI; the resolved stream url is the
@@ -3234,7 +3139,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   /**
    * Save recently played for a specific URI
    */
-  private suspend fun saveRecentlyPlayedForUri(
+  protected override suspend fun saveRecentlyPlayedForUri(
     uri: Uri,
     name: String,
   ) {
@@ -3329,7 +3234,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * For network streams via proxy (SMB/WebDAV/FTP), uses the stable network file path from intent extras.
    * For other network URIs (http/https/rtmp/etc.), uses a hash of the URI string to distinguish different streams.
    */
-  private fun getMediaIdentifier(intent: Intent, fileName: String): String {
+  protected override fun getMediaIdentifier(intent: Intent, fileName: String): String {
     // Check if this is a network file played via proxy (SMB/WebDAV/FTP)
     // Use the stable network file path instead of the temporary proxy URL
     val networkFilePath = intent.getStringExtra("network_file_path")
@@ -3501,6 +3406,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     const val TAG = "mpvex"
   }
 }
+
 
 
 
