@@ -9,6 +9,7 @@ Push-Location $root
 try {
     $forbidden = @(
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/MpvOptionSetup.kt",
+        "app/src/main/java/app/marlboroadvance/mpvex/ui/player/CorePlayerActivity.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/MPVView.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/PlayerView.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/RustMpvView.kt",
@@ -17,7 +18,8 @@ try {
         "app/src/main/java/app/marlboroadvance/mpvex/ui/player/PlayerEnums.kt",
         "app/src/main/java/app/marlboroadvance/mpvex/domain/anime4k/Anime4KManager.kt",
         "app/src/main/java/hd/kinoshka/app/util/TvDevices.kt",
-        "app/src/main/assets/shaders"
+        "app/src/main/assets/shaders",
+        "app/src/main/res/layout/player_layout.xml"
     )
 
     $found = $forbidden | Where-Object { Test-Path $_ }

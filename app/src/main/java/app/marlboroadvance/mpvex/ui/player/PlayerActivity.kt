@@ -1,13 +1,8 @@
 package app.marlboroadvance.mpvex.ui.player
 
-import android.content.BroadcastReceiver
-import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.media.AudioAttributes
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
@@ -15,46 +10,34 @@ import android.os.PowerManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
-import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.Modifier
 import androidx.core.net.toUri
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import app.marlboroadvance.mpvex.database.entities.PlaybackStateEntity
-import hd.kinoshka.app.databinding.PlayerLayoutBinding
 import app.marlboroadvance.mpvex.domain.playbackstate.repository.PlaybackStateRepository
-import app.marlboroadvance.mpvex.preferences.AdvancedPreferences
-import app.marlboroadvance.mpvex.preferences.AudioPreferences
 import app.marlboroadvance.mpvex.preferences.BrowserPreferences
 import app.marlboroadvance.mpvex.domain.anime4k.Anime4KManager
 import app.marlboroadvance.mpvex.domain.anime4k.clearShaderChainRuntime
-import app.marlboroadvance.mpvex.preferences.PlayerPreferences
-import app.marlboroadvance.mpvex.preferences.SubtitlesPreferences
 import app.marlboroadvance.mpvex.ui.player.controls.KinoPlayerControls
-import app.marlboroadvance.mpvex.ui.player.controls.PlayerControlsHost
 import app.marlboroadvance.mpvex.ui.theme.MpvexTheme
 import app.marlboroadvance.mpvex.utils.history.RecentlyPlayedOps
 import app.marlboroadvance.mpvex.utils.media.HttpUtils
 import app.marlboroadvance.mpvex.utils.media.SubtitleOps
 import app.marlboroadvance.mpvex.utils.storage.FileTypeUtils
 import app.marlboroadvance.mpvex.utils.storage.FileFilterUtils
-import com.github.k1rakishou.fsaf.FileManager
 import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import `is`.xyz.mpv.MPVNode
 import `is`.xyz.mpv.Utils
-import hd.kinoshka.app.BuildConfig
 import hd.kinoshka.app.data.api.ApiClient
 import hd.kinoshka.app.data.download.toAnimeMediaStream
 import hd.kinoshka.app.data.local.ShikimoriAuthStore
@@ -102,10 +85,7 @@ import java.io.File
  * @see MediaPlaybackService for background playback functionality
  */
 @Suppress("TooManyFunctions", "LargeClass")
-class PlayerActivity :
-  SharedPlayerActivity(),
-  PlayerControlsHost {
-  override val activity: android.app.Activity get() = this
+class PlayerActivity : CorePlayerActivity() {
   override val playbackServiceHost: app.mpvox.player.api.MediaPlaybackServiceHost by lazy {
     KinoMediaPlaybackServiceHost(this)
   }
@@ -115,19 +95,14 @@ class PlayerActivity :
   /**
    * View model for managing player UI state.
    */
-  private val viewModel: PlayerViewModel by viewModels<PlayerViewModel> {
+  override val viewModel: PlayerViewModel by viewModels<PlayerViewModel> {
     PlayerViewModelProviderFactory(this)
   }
 
   /**
-   * Binding for the player layout.
-   */
-  private val binding by lazy { PlayerLayoutBinding.inflate(layoutInflater) }
-
-  /**
    * Observer for MPV events.
    */
-  private val playerObserver by lazy { PlayerObserver(this) }
+  override val playerObserver: MPVLib.EventObserver by lazy { PlayerObserver(this) }
 
   /** Catalog-specific hooks exposed to the shared player UI. */
   private var playbackHooks: hd.kinoshka.app.player.KinoPlaybackHooks? = null
@@ -145,34 +120,9 @@ class PlayerActivity :
   private val playlistRepository: app.marlboroadvance.mpvex.database.repository.PlaylistRepository by inject()
 
   /**
-   * Preferences for player settings.
-   */
-  private val playerPreferences: PlayerPreferences by inject()
-
-  /**
-   * Preferences for audio settings.
-   */
-  private val audioPreferences: AudioPreferences by inject()
-
-  /**
-   * Preferences for subtitle settings.
-   */
-  private val subtitlesPreferences: SubtitlesPreferences by inject()
-
-  /**
-   * Preferences for advanced settings.
-   */
-  private val advancedPreferences: AdvancedPreferences by inject()
-
-  /**
    * Preferences for browser settings.
    */
   private val browserPreferences: BrowserPreferences by inject()
-
-  /**
-   * Manager for file operations.
-   */
-  private val fileManager: FileManager by inject()
 
   /**
    * Preferences for decoder settings.
@@ -183,13 +133,6 @@ class PlayerActivity :
    * Anime4K shader manager.
    */
   private val anime4kManager: Anime4KManager by inject()
-
-  /**
-   * Track selector for automatic audio/subtitle selection
-   */
-  private val trackSelector: TrackSelector by lazy {
-    TrackSelector(audioPreferences, subtitlesPreferences)
-  }
 
   /**
    * Monitors shader-induced frame drops and auto-downgrades quality.
@@ -203,20 +146,7 @@ class PlayerActivity :
     )
   }
 
-  // ==================== Views ====================
-
-  /**
-   * The MPV player view.
-   */
-  val player by lazy { binding.player }
-
   // ==================== State Management ====================
-
-  /**
-   * Helper for managing Picture-in-Picture mode.
-   */
-  private lateinit var pipHelper: MPVPipHelper
-
 
   // mpv core quit itself ("event: shutdown") while this activity is still showing. After that
   // the handle accepts property writes but silently eats every loadfile — retries, fallbacks
@@ -412,54 +342,6 @@ class PlayerActivity :
 
   // ==================== Audio Focus ====================
 
-  override fun isPlayerPaused(): Boolean = viewModel.paused ?: false
-
-  override fun pausePlayer() = viewModel.pause()
-
-  override fun unpausePlayer() = viewModel.unpause()
-
-  override fun playbackPositionMs(): Long = (viewModel.pos ?: 0) * 1000L
-
-  override fun seekPlayerTo(positionMs: Long) = viewModel.seekTo((positionMs / 1000).toInt())
-
-  override fun playerPauseUnpause() = viewModel.pauseUnpause()
-
-  override fun playerChangeVolumeBy(delta: Int) = viewModel.changeVolumeBy(delta)
-
-  override fun playerDisplayVolumeSlider() = viewModel.displayVolumeSlider()
-
-  override fun playerHandleLeftDoubleTap() = viewModel.handleLeftDoubleTap()
-
-  override fun playerHandleRightDoubleTap() = viewModel.handleRightDoubleTap()
-
-  override fun playerShowControls() = viewModel.showControls()
-
-  override fun playerHideControls() = viewModel.hideControls()
-
-  override fun shouldRepeatPlaylist(): Boolean = viewModel.shouldRepeatPlaylist()
-
-  override fun isShuffleEnabled(): Boolean = viewModel.shuffleEnabled.value
-
-  override fun isTrackSheetOpen(): Boolean =
-    viewModel.sheetShown.value == Sheets.SubtitleTracks ||
-      viewModel.sheetShown.value == Sheets.AudioTracks
-
-  override fun isNoSheetOpen(): Boolean = viewModel.sheetShown.value == Sheets.None
-
-  override fun dismissPlayerOverlays(): Boolean {
-    if (viewModel.sheetShown.value != Sheets.None) {
-      viewModel.sheetShown.update { Sheets.None }
-      viewModel.showControls()
-      return true
-    }
-    if (viewModel.panelShown.value != Panels.None) {
-      viewModel.panelShown.update { Panels.None }
-      viewModel.showControls()
-      return true
-    }
-    return false
-  }
-
   override fun handleDpadKey(keyCode: Int, event: KeyEvent?): Boolean? {
     val isDpad =
       keyCode == KeyEvent.KEYCODE_DPAD_UP ||
@@ -497,20 +379,6 @@ class PlayerActivity :
       }
     }
     return null
-  }
-
-  override fun forwardKeyToPlayer(event: KeyEvent): Boolean = player.onKey(event)
-
-  override fun playbackDurationSeconds(): Int? = viewModel.duration
-
-  override fun playbackPositionSeconds(): Int? = viewModel.pos
-
-  override fun onAudioFocusDuck() {
-    MPVLib.command("multiply", "volume", "0.5")
-  }
-
-  override fun onAudioFocusUnduck() {
-    MPVLib.command("multiply", "volume", "2")
   }
 
   @RequiresApi(Build.VERSION_CODES.P)
@@ -682,10 +550,6 @@ class PlayerActivity :
   /**
    * Initializes the Picture-in-Picture helper.
    */
-  private fun setupPipHelper() {
-    pipHelper = MPVPipHelper(activity = this, mpvView = player)
-  }
-
   /** PiP entry with the onPause race guarded; a failed entry clears the flag shortly after. */
   private fun enterPipModeSafely(): Boolean {
     pipTransitionInProgress = pipHelper.enterPipMode()
@@ -693,20 +557,6 @@ class PlayerActivity :
       if (!isInPictureInPictureMode) pipTransitionInProgress = false
     }, 1500)
     return pipTransitionInProgress
-  }
-
-  private fun setupAudio() {
-    audioPreferences.audioChannels.get().let {
-      runCatching {
-        MPVLib.setPropertyString(it.property, it.value)
-      }.onFailure { e ->
-        Log.e(TAG, "Error setting audio channels: ${it.property}=${it.value}", e)
-      }
-    }
-
-    if (!playbackServiceHost.isPlaybackServiceBound) {
-      setupAudioFocus()
-    }
   }
 
   override fun shouldEnterPipOnUserLeave(): Boolean =
@@ -764,43 +614,6 @@ class PlayerActivity :
     }
 
     super.onDestroy()
-  }
-
-  private fun cleanupMPV() {
-    if (!mpvInitialized) return
-
-    player.isExiting = true
-
-    // Stop media notification service when activity is destroyed
-    endBackgroundPlayback()
-
-    // Don't cleanup MPV if we're doing manual background playback
-    if (!isFinishing || isManualBackgroundPlayback) return
-
-    runCatching {
-      MPVLib.removeObserver(playerObserver)
-
-      if (isReady) {
-        // Pause playback first to reduce thread activity
-        MPVLib.setPropertyBoolean("pause", true)
-
-        // Send quit command to gracefully shut down MPV
-        MPVLib.command("quit")
-
-        // Wait briefly for MPV to process quit and clean up internal threads
-        // This prevents race conditions where hardware UI threads try to access
-        // mutexes/queues that are destroyed by MPVLib.destroy()
-        // We use a short blocking wait here as onDestroy is already on the main thread
-        // and this ensures proper cleanup before activity destruction
-        Thread.sleep(100)
-      }
-
-      // Now safe to destroy MPV as internal threads have had time to shut down
-      MPVLib.destroy()
-      mpvInitialized = false
-    }.onFailure { e ->
-      Log.e(TAG, "Error cleaning up MPV", e)
-    }
   }
 
   @RequiresApi(Build.VERSION_CODES.P)
@@ -869,36 +682,7 @@ class PlayerActivity :
   }
 
   @RequiresApi(Build.VERSION_CODES.P)
-  override fun onStart() {
-    super.onStart()
-
-    runCatching {
-      setupWindowFlags()
-      setupSystemUI()
-
-      registerNoisyReceiver()
-
-      if (playerPreferences.rememberBrightness.get()) {
-        val brightness = playerPreferences.defaultBrightness.get()
-        if (brightness != BRIGHTNESS_NOT_SET) {
-          viewModel.changeBrightnessTo(brightness)
-        }
-      }
-      
-      // Reset manual background playback flag when returning to foreground
-      isManualBackgroundPlayback = false
-    }.onFailure { e ->
-      Log.e(TAG, "Error during onStart", e)
-    }
-  }
-
-  private fun setupWindowFlags() {
-    pipHelper.updatePictureInPictureParams()
-    setupPlayerWindowFlags()
-  }
-
-  @RequiresApi(Build.VERSION_CODES.P)
-  private fun setupSystemUI() {
+  override fun setupSystemUI() {
     setupPlayerSystemUi(
       showSystemStatusBar = playerPreferences.showSystemStatusBar.get(),
       showSystemNavigationBar = playerPreferences.showSystemNavigationBar.get(),
@@ -912,32 +696,9 @@ class PlayerActivity :
   }
 
   @RequiresApi(Build.VERSION_CODES.P)
-  private fun restoreSystemUI() {
-    restorePlayerSystemUi()
-  }
-
   /**
    * Initializes the MPV player with the necessary paths and observers.
    */
-  private fun setupMPV() {
-    // Copy essential files FIRST, before MPV initialization
-    runCatching {
-      Utils.copyAssets(this@PlayerActivity)
-      syncFromUserMpvDirectory()
-      Log.d(TAG, "MPV config and scripts prepared successfully")
-    }.onFailure { e ->
-      Log.e(TAG, "Error copying MPV config and scripts", e)
-    }
-
-    // NOW initialize MPV - it will find and load the scripts we just copied
-    player.initialize(filesDir.path, cacheDir.path)
-    mpvInitialized = true
-    Log.d(TAG, "MPV initialized")
-
-    // Add observer after initialization
-    MPVLib.addObserver(playerObserver)
-  }
-
   /**
    * mpv core died while the activity is alive (live log kp=5437614, warp: a loadfile that 404s
    * with an empty playlist terminated the whole core — "event: shutdown" — and every later
@@ -1237,68 +998,12 @@ class PlayerActivity :
    * if standard subfolders don't exist. Falls back to preferences-based config
    * if no user directory is configured.
    */
-  private fun syncFromUserMpvDirectory() {
-    val mpvConfStorageUri = advancedPreferences.mpvConfStorageUri.get()
-
-    // Try to open the user's MPV directory
-    val tree = if (mpvConfStorageUri.isNotBlank()) {
-      runCatching {
-        DocumentFile.fromTreeUri(this, mpvConfStorageUri.toUri())
-      }.getOrNull()?.takeIf { it.exists() && it.canRead() }
-    } else null
-
-    if (tree != null) {
-      Log.d(TAG, "Syncing from user MPV directory: ${tree.uri}")
-      syncConfigFiles(tree)
-      syncFonts(tree)
-      Log.d(TAG, "Full MPV directory sync completed")
-    } else {
-      // Fallback: use preferences-based config (no user directory set)
-      Log.d(TAG, "No MPV directory configured, using preferences fallback")
-      copyMPVConfigFromPreferences()
-    }
-  }
-
   // ==================== Config Files Sync ====================
 
   /**
    * Syncs mpv.conf and input.conf from the user's MPV directory.
    * Also caches the content in preferences for the config editor.
    */
-  private fun syncConfigFiles(tree: DocumentFile) {
-    for (configName in listOf("mpv.conf", "input.conf")) {
-      runCatching {
-        val configFile = findFileCaseInsensitive(tree, configName)
-        if (configFile != null && configFile.exists() && configFile.canRead()) {
-          contentResolver.openInputStream(configFile.uri)?.use { input ->
-            val content = input.bufferedReader().readText()
-            File(filesDir, configName).writeText(content)
-            // Cache in preferences for the config editor
-            when (configName) {
-              "mpv.conf" -> advancedPreferences.mpvConf.set(content)
-              "input.conf" -> advancedPreferences.inputConf.set(content)
-            }
-            Log.d(TAG, "Synced config: $configName (${content.length} chars)")
-          }
-        } else {
-          // Config not in directory, fall back to preferences
-          val prefContent = when (configName) {
-            "mpv.conf" -> advancedPreferences.mpvConf.get()
-            "input.conf" -> advancedPreferences.inputConf.get()
-            else -> ""
-          }
-          File(filesDir, configName).apply {
-            if (!exists()) createNewFile()
-            if (prefContent.isNotBlank()) writeText(prefContent)
-          }
-          Log.d(TAG, "Config not found in directory, used preferences: $configName")
-        }
-      }.onFailure { e ->
-        Log.e(TAG, "Error syncing config: $configName", e)
-      }
-    }
-  }
-
   // ==================== Fonts Sync ====================
 
   /**
@@ -1306,98 +1011,14 @@ class PlayerActivity :
    * Looks in fonts/ subfolder first (case-insensitive), falls back to root.
    * Also syncs from the subtitle preferences font folder if set.
    */
-  private fun syncFonts(tree: DocumentFile) {
-    val internalFontsDir = File(filesDir, "fonts")
-    internalFontsDir.mkdirs()
-
-    val fontsSubdir = findSubdirCaseInsensitive(tree, "fonts")
-    val sourceDir = fontsSubdir ?: tree
-    val fontExtensions = setOf("ttf", "otf", "ttc", "woff", "woff2")
-    var count = 0
-
-    sourceDir.listFiles().forEach { file ->
-      if (!file.isFile) return@forEach
-      val name = file.name ?: return@forEach
-      val ext = name.substringAfterLast('.', "").lowercase()
-      if (ext !in fontExtensions) return@forEach
-
-      val target = File(internalFontsDir, name)
-      // Skip if font already exists (fonts can be large)
-      if (target.exists()) return@forEach
-
-      runCatching {
-        contentResolver.openInputStream(file.uri)?.use { input ->
-          target.outputStream().use { output ->
-            input.copyTo(output)
-          }
-          count++
-          Log.d(TAG, "Synced font: $name")
-        }
-      }.onFailure { e ->
-        Log.e(TAG, "Error syncing font: $name", e)
-      }
-    }
-
-    // Also sync from subtitle preferences font folder if set
-    runCatching {
-      val fontsFolderUri = subtitlesPreferences.fontsFolder.get()
-      if (fontsFolderUri.isNotBlank()) {
-        val destDir = fileManager.fromPath("${filesDir.path}/fonts")
-        if (!fileManager.exists(destDir)) {
-          fileManager.createDir(fileManager.fromPath(filesDir.path), "fonts")
-        }
-        val fontsDir = fileManager.fromUri(fontsFolderUri.toUri())
-        if (fontsDir != null && fileManager.exists(fontsDir)) {
-          fileManager.copyDirectoryWithContent(fontsDir, destDir, false)
-        }
-      }
-    }.onFailure { e ->
-      Log.e(TAG, "Error syncing subtitle fonts: ${e.message}")
-    }
-
-    Log.d(TAG, "Fonts sync: $count file(s) from MPV directory")
-  }
-
   // ==================== Helpers ====================
 
   /**
    * Fallback: copies config from preferences when no user MPV directory is set.
    */
-  private fun copyMPVConfigFromPreferences() {
-    runCatching {
-      File(filesDir, "mpv.conf").apply {
-        if (!exists()) createNewFile()
-        val content = advancedPreferences.mpvConf.get()
-        if (content.isNotBlank()) writeText(content)
-      }
-      File(filesDir, "input.conf").apply {
-        if (!exists()) createNewFile()
-        val content = advancedPreferences.inputConf.get()
-        if (content.isNotBlank()) writeText(content)
-      }
-      // Ensure fonts directory exists even without user dir
-      File(filesDir, "fonts").mkdirs()
-    }.onFailure { e ->
-      Log.e(TAG, "Error creating fallback config files", e)
-    }
-  }
-
   /**
    * Finds a subdirectory by name (case-insensitive) within a DocumentFile.
    */
-  private fun findSubdirCaseInsensitive(parent: DocumentFile, name: String): DocumentFile? =
-    parent.listFiles().firstOrNull {
-      it.isDirectory && it.name?.equals(name, ignoreCase = true) == true
-    }
-
-  /**
-   * Finds a file by name (case-insensitive) within a DocumentFile.
-   */
-  private fun findFileCaseInsensitive(parent: DocumentFile, name: String): DocumentFile? =
-    parent.listFiles().firstOrNull {
-      it.isFile && it.name?.equals(name, ignoreCase = true) == true
-    }
-
   private var isResumedFlag = false
   private var pipExitPendingStop = false
   // PiP entry changes the activity lifecycle: onPause may arrive before
@@ -1419,16 +1040,6 @@ class PlayerActivity :
    * and adjusting the MPV volume accordingly. It ensures that the MPV volume is set
    * to the maximum allowed value if the system volume is lower than the maximum.
    */
-  private fun updateVolume() {
-    viewModel.currentVolume.update {
-      audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).also { volume ->
-        if (volume < viewModel.maxVolume) {
-          viewModel.changeMPVVolumeTo(MAX_MPV_VOLUME)
-        }
-      }
-    }
-  }
-
   /**
    * Processes intent extras that must be applied after a file is loaded.
    *
@@ -4484,39 +4095,6 @@ class PlayerActivity :
    * Applies all saved subtitle preferences when a file is loaded.
    * This ensures subtitle customizations (font, colors, position, etc.) persist across videos.
    */
-  private fun applySubtitlePreferences() {
-    // Typography settings
-    MPVLib.setPropertyString("sub-font", subtitlesPreferences.font.get())
-    MPVLib.setPropertyString("secondary-sub-font", subtitlesPreferences.font.get())
-    MPVLib.setPropertyInt("sub-font-size", subtitlesPreferences.fontSize.get())
-    MPVLib.setPropertyBoolean("sub-bold", subtitlesPreferences.bold.get())
-    MPVLib.setPropertyBoolean("sub-italic", subtitlesPreferences.italic.get())
-    MPVLib.setPropertyString("sub-justify", subtitlesPreferences.justification.get().value)
-    MPVLib.setPropertyString("sub-border-style", subtitlesPreferences.borderStyle.get().value)
-    MPVLib.setPropertyInt("sub-outline-size", subtitlesPreferences.borderSize.get())
-    MPVLib.setPropertyInt("sub-shadow-offset", subtitlesPreferences.shadowOffset.get())
-
-    // Color settings
-    MPVLib.setPropertyString("sub-color", subtitlesPreferences.textColor.get().toColorHexString())
-    MPVLib.setPropertyString("sub-border-color", subtitlesPreferences.borderColor.get().toColorHexString())
-    MPVLib.setPropertyString("sub-back-color", subtitlesPreferences.backgroundColor.get().toColorHexString())
-
-    // Miscellaneous settings
-    val overrideAssSubs = subtitlesPreferences.overrideAssSubs.get()
-    MPVLib.setPropertyString("sub-ass-override", if (overrideAssSubs) "force" else "scale")
-    MPVLib.setPropertyString("secondary-sub-ass-override", if (overrideAssSubs) "force" else "scale")
-
-    val scaleByWindow = subtitlesPreferences.scaleByWindow.get()
-    val scaleValue = if (scaleByWindow) "yes" else "no"
-    MPVLib.setPropertyString("sub-scale-by-window", scaleValue)
-    MPVLib.setPropertyString("sub-use-margins", scaleValue)
-
-    MPVLib.setPropertyFloat("sub-scale", subtitlesPreferences.subScale.get())
-    MPVLib.setPropertyInt("sub-pos", subtitlesPreferences.subPos.get())
-
-    Log.d(TAG, "Applied subtitle preferences")
-  }
-
   /**
    * Helper extension function to convert Int color to hex string for MPV
    */
@@ -5440,29 +5018,11 @@ class PlayerActivity :
    * Configures window for Picture-in-Picture mode.
    * Shows system UI and navigation bars.
    */
-  private fun enterPipUIMode() {
-    window.clearFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-    WindowCompat.setDecorFitsSystemWindows(window, true)
-    try {
-      windowInsetsController.apply {
-        show(WindowInsetsCompat.Type.systemBars())
-        show(WindowInsetsCompat.Type.navigationBars())
-      }
-    } catch (e: Exception) {
-      Log.e(TAG, "Failed to show system bars for PiP mode", e)
-    }
-  }
-
   /**
    * Restores window configuration when exiting Picture-in-Picture mode.
    * Hides system UI for immersive playback.
    */
   @RequiresApi(Build.VERSION_CODES.P)
-  private fun exitPipUIMode() {
-    setupWindowFlags()
-    setupSystemUI()
-  }
-
   /**
    * Enters Picture-in-Picture mode and hides all overlay controls.
    */
@@ -5495,41 +5055,6 @@ class PlayerActivity :
    * For "Video" orientation mode, this will wait for video-params/aspect to update
    * to the correct orientation, starting with landscape as fallback.
    */
-  private fun setOrientation() {
-    val orientationPref = playerPreferences.orientation.get()
-
-    requestedOrientation =
-      when (orientationPref) {
-        PlayerOrientation.Free -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
-        PlayerOrientation.Video -> {
-          // For video orientation, check if aspect is available
-          val aspect = runCatching { player.getVideoOutAspect() }.getOrNull()
-          Log.d(TAG, "setOrientation - Video mode: aspect=$aspect")
-          if (aspect == null || aspect <= 0.0) {
-            // Aspect not available yet - wait for video-params/aspect update
-            Log.d(TAG, "setOrientation - Aspect not available, defaulting to landscape")
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-          } else {
-            // Aspect available - set correct orientation now
-            val orientation = if (aspect > 1.0) {
-              Log.d(TAG, "setOrientation - Aspect $aspect > 1.0, setting landscape")
-              ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else {
-              Log.d(TAG, "setOrientation - Aspect $aspect <= 1.0, setting portrait")
-              ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            }
-            orientation
-          }
-        }
-        PlayerOrientation.Portrait -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        PlayerOrientation.ReversePortrait -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-        PlayerOrientation.SensorPortrait -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-        PlayerOrientation.Landscape -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        PlayerOrientation.ReverseLandscape -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-        PlayerOrientation.SensorLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-      }
-  }
-
   // ==================== Playlist Management ====================
 
   /**

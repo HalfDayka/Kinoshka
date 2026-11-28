@@ -17,9 +17,9 @@ Kinoshka now uses the shared Kotlin bridge from MPVox:
   (`PlayerControls`, landscape/portrait bars, seekbar, sliders,
   `PlaybackOptionsRow`, `ResumePlaybackOverlay`, `SharedPlayerActivity`,
   `BasePlayerViewModel`, all player preferences and shared theme enums) and
-  `app.mpvox:player-core:0.1.0` (`MpvOptionSetup`, `MPVView`/`RustMpvView`,
-  `MPVPipHelper`, `TrackSelector`, `PlayerEnums`, shared `Anime4KManager` and
-  its shader assets).
+  `app.mpvox:player-core:0.2.0` (`MpvOptionSetup`, `MPVView`/`RustMpvView`,
+  `MPVPipHelper`, `TrackSelector`, `PlayerEnums`, shared `Anime4KManager`,
+  its shader assets, `CorePlayerActivity` and `player_layout.xml`).
 - Kinoshka uses the shared `PlayerControls` and the shared option row.
   `KinoPlayerControls` supplies the original Kino rows: season/episode and
   voiceover top-left, quality bottom-right before PiP. The player is Rust-only:
