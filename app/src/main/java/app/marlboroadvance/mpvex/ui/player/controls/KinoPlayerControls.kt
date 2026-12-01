@@ -31,12 +31,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import hd.kinoshka.app.util.isTvDevice
 import app.marlboroadvance.mpvex.preferences.AppearancePreferences
 import app.marlboroadvance.mpvex.preferences.AudioPreferences
 import app.marlboroadvance.mpvex.preferences.PlayerPreferences
@@ -137,6 +140,17 @@ fun KinoPlayerControls(
     }
   }
 
+  // ТВ: после появления штатных контролов переводим фокус на первый
+  // focusable-элемент, чтобы пульт сразу начал ходить по интерфейсу плеера.
+  val isTv = remember(activity) { isTvDevice(activity) }
+  val focusManager = LocalFocusManager.current
+  val controlsShown by viewModel.controlsShown.collectAsState()
+  LaunchedEffect(controlsShown) {
+    if (isTv && controlsShown) {
+      delay(150)
+      runCatching { focusManager.moveFocus(FocusDirection.Next) }
+    }
+  }
   PlayerControls(
     viewModel = viewModel,
     prefs = controlsPreferences,

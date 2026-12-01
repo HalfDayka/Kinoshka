@@ -196,11 +196,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -6574,7 +6571,11 @@ private fun DetailsTvLayout(
                         )
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
                         Box(
                             modifier = Modifier
                                 .width(posterWidth)
@@ -6605,7 +6606,7 @@ private fun DetailsTvLayout(
                                 item = item, isAnime = isAnime, anime = state.animeDetails,
                                 isInteractive = isInteractive, onWatch = onWatch, onOpenEditor = onOpenEditor,
                                 profile = profile, seasons = seasons, animeTotalEpisodes = animeTotalEpisodes,
-                            episodesAired = animeEpisodesAired,
+                                episodesAired = animeEpisodesAired,
                                 watchRequester = watchRequester,
                                 backRequester = backRequester,
                             )
@@ -6754,61 +6755,37 @@ private fun DetailsTvSharpBackdrop(
             .graphicsLayer { alpha = reveal }
             .clipToBounds()
     ) {
-        // Широкая обложка занимает весь экран и растворяется маской, а не
-        // висит прямоугольником поверх размытого постера. DstIn-градиенты
-        // дают мягкие края слева и снизу — стыка «картинка в картинке» нет.
+        // Широкая обложка занимает весь экран, а градиенты фона мягко
+        // растворяют её слева и снизу. Без Offscreen/DstIn: на слабом TV-GPU
+        // полноэкранная композиция с маской заметно роняла FPS.
         KinoshkaAsyncImage(
             model = coverUrl,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             filterQuality = FilterQuality.High,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0f to Color.Transparent,
-                            0.14f to Color.White.copy(alpha = 0.55f),
-                            0.42f to Color.White,
-                            1f to Color.White,
-                        ),
-                        blendMode = BlendMode.DstIn,
-                    )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.White,
-                            0.5f to Color.White,
-                            0.78f to Color.Transparent,
-                            1f to Color.Transparent,
-                        ),
-                        blendMode = BlendMode.DstIn,
-                    )
-                },
+            modifier = Modifier.fillMaxSize(),
         )
-        // Левая вуаль под постер/название: текст остаётся читаемым, а
-        // обложка плавно уходит в фон, не образуя резкой границы.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        0f to bg.copy(alpha = 0.62f),
-                        0.24f to bg.copy(alpha = 0.34f),
-                        0.55f to Color.Transparent,
+                        0f to bg.copy(alpha = 0.88f),
+                        0.16f to bg.copy(alpha = 0.62f),
+                        0.42f to bg.copy(alpha = 0.18f),
+                        0.62f to Color.Transparent,
                     )
                 ),
         )
-        // Верхняя вуаль под круглую кнопку «Назад».
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(120.dp)
+                .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to bg.copy(alpha = 0.45f),
-                        1f to Color.Transparent,
+                        0f to bg.copy(alpha = 0.42f),
+                        0.38f to Color.Transparent,
+                        0.72f to bg.copy(alpha = 0.58f),
+                        1f to bg,
                     )
                 ),
         )
@@ -6831,8 +6808,12 @@ private fun DetailsTvHeaderText(
     watchRequester: FocusRequester? = null,
     /** Оверлей «Назад»: выход вверх с кнопки «Смотреть», чтобы пульт не застревал внизу. */
     backRequester: FocusRequester? = null,
+    /** Постер справа: текст, мета и кнопки прижимаются к правому краю. */
+    alignEnd: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
+    val rowArrangement = if (alignEnd) Arrangement.End else Arrangement.Start
+    val textAlign = if (alignEnd) TextAlign.End else TextAlign.Start
     // Текущий список — та же логика, что в мобильной ActionPanel:
     // статус + прогресс (серии/сезоны) + оценка при «Просмотрено».
     val status = profile?.status
@@ -6874,7 +6855,10 @@ private fun DetailsTvHeaderText(
         UserFilmStatus.DROPPED -> Icons.Default.Close
         null -> Icons.Default.Add
     }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+    ) {
         // Шрифты как в мобильной версии: заголовок аниме — headlineSmall Bold,
         // оригинал — bodyMedium (телефонный titleMedium/bodySmall в той же иерархии).
         Text(
@@ -6883,9 +6867,17 @@ private fun DetailsTvHeaderText(
             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            textAlign = textAlign,
+            modifier = Modifier.fillMaxWidth(),
         )
         item.nameOriginal?.takeIf { it.isNotBlank() && it != item.nameRu }?.let {
-            Text(text = it, color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = it,
+                color = cs.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = textAlign,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         // Lampa .full-start-new__rate-line: ratings большие, с иконками
         val ratings = buildList {
@@ -6893,7 +6885,15 @@ private fun DetailsTvHeaderText(
             item.ratingImdb?.let { add("IMDb %.1f".format(java.util.Locale.US, it)) }
         }
         if (ratings.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = if (alignEnd) {
+                    Arrangement.spacedBy(12.dp, Alignment.End)
+                } else {
+                    Arrangement.spacedBy(12.dp)
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 ratings.forEach { r ->
                     Surface(shape = RoundedCornerShape(8.dp), color = cs.primaryContainer) {
                         Text(
@@ -6937,7 +6937,11 @@ private fun DetailsTvHeaderText(
             // Компактно слева: раньше SpaceBetween растягивал 4 столбика на всю ширину колонки.
             Row(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
-                horizontalArrangement = Arrangement.spacedBy(28.dp)
+                horizontalArrangement = if (alignEnd) {
+                    Arrangement.spacedBy(28.dp, Alignment.End)
+                } else {
+                    Arrangement.spacedBy(28.dp)
+                },
             ) {
                 TvMetaColumn(label = "Тип", value = "$kindStr · $statusStr", highlighted = true)
                 TvMetaColumn(label = "Сезон", value = seasonStr, highlighted = true)
@@ -6949,7 +6953,11 @@ private fun DetailsTvHeaderText(
             // Компактно слева, не на всю ширину: SpaceBetween давал слишком широкую таблицу.
             Row(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
-                horizontalArrangement = Arrangement.spacedBy(28.dp)
+                horizontalArrangement = if (alignEnd) {
+                    Arrangement.spacedBy(28.dp, Alignment.End)
+                } else {
+                    Arrangement.spacedBy(28.dp)
+                },
             ) {
                 TvMetaColumn(label = "Тип", value = item.type?.toLocalizedType() ?: "Фильм", highlighted = false)
                 TvMetaColumn(label = "Дата", value = item.year?.let { "$it г." } ?: "—", highlighted = false)
@@ -6967,7 +6975,12 @@ private fun DetailsTvHeaderText(
             .distinctBy { it.genre?.trim()?.lowercase() }
         if (tvTags.isNotEmpty()) {
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = if (alignEnd) {
+                    Arrangement.spacedBy(8.dp, Alignment.End)
+                } else {
+                    Arrangement.spacedBy(8.dp)
+                },
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 tvTags.mapNotNull { it.genre }.forEach { tagName ->
@@ -6987,7 +7000,14 @@ private fun DetailsTvHeaderText(
             }
         }
         Spacer(androidx.compose.ui.Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (alignEnd) {
+                Arrangement.spacedBy(12.dp, Alignment.End)
+            } else {
+                Arrangement.spacedBy(12.dp)
+            },
+        ) {
             // Иконки — те же, что в мобильной ActionPanel: рисованный play-треугольник.
             // Вверх с кнопки — обратно на оверлей «Назад», иначе пульт не возвращается наверх.
             TvButton(

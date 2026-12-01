@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -319,8 +320,8 @@ fun HomeScreenTv(
     val windowSize = rememberTvWindowSize()
     val hPad = when (windowSize) {
         TvWindowSize.COMPACT -> 16.dp
-        TvWindowSize.MEDIUM -> 24.dp
-        TvWindowSize.EXPANDED -> 36.dp
+        TvWindowSize.MEDIUM -> 20.dp
+        TvWindowSize.EXPANDED -> 24.dp
     }
 
     // Боковое меню слева за бургером: разделы + системные экраны.
@@ -438,9 +439,10 @@ fun HomeScreenTv(
             },
             showSearch = section != TvHomeSection.PROFILE,
             onAvatarClick = { selectSection(TvHomeSection.PROFILE) },
-            // В самом Профиле иконка лишняя; поиска там тоже нет.
-            showAvatar = androidFeaturesAvailable && section != TvHomeSection.PROFILE,
-            onSettingsClick = onOpenSettings,
+            // Разделы/настройки/профиль уже есть в боковом меню: не дублируем
+            // их иконками в шапке, оставляем только поиск и действия раздела.
+            showAvatar = false,
+            onSettingsClick = null,
             isFullscreen = isFullscreen,
             onFullscreenToggle = onFullscreenToggle,
             onSearchFocusChanged = { focused -> searchInputFocused = focused },
@@ -508,8 +510,8 @@ fun HomeScreenTv(
             )
             TvHomeSection.PROFILE -> AdaptiveContentFrame(
                 modifier = Modifier.fillMaxSize(),
-                widthFraction = 0.72f,
-                maxContentWidth = 1440.dp,
+                widthFraction = 0.96f,
+                maxContentWidth = 1800.dp,
                 wideFrom = 600.dp
             ) {
                 TvProfileContent(
@@ -1388,8 +1390,8 @@ private fun TvProfileContent(
 ) {
     val hPad = when (rememberTvWindowSize()) {
         TvWindowSize.COMPACT -> 16.dp
-        TvWindowSize.MEDIUM -> 24.dp
-        TvWindowSize.EXPANDED -> 36.dp
+        TvWindowSize.MEDIUM -> 20.dp
+        TvWindowSize.EXPANDED -> 24.dp
     }
     val shikimori = state.shikimoriAuthState
     val anixart = state.anixartAuthState
@@ -1410,14 +1412,18 @@ private fun TvProfileContent(
         else -> "Пользователь Kinoshka"
     }
 
-    LazyColumn(
+    // ТВ-профиль — дашборд на весь экран: широкие секции на всю строку,
+    // статистика/аккаунты и копии/«О приложении» — по две колонки.
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(26.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Как мобильный CompactProfileHero: аватар, имя, подключённые аккаунты
         // и три метрики библиотеки.
-        item(key = "hero") {
+        item(key = "hero", span = { GridItemSpan(maxLineSpan) }) {
             TvProfileHero(
                 avatar = state.profileAvatar,
                 name = profileName,
@@ -1432,7 +1438,7 @@ private fun TvProfileContent(
         }
         // «Продолжить просмотр» — тот же ряд, что на телефоне.
         if (continueItems.isNotEmpty()) {
-            item(key = "continue") {
+            item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
                 TvRow(
                     title = "Продолжить просмотр",
                     items = continueItems,
@@ -1603,14 +1609,6 @@ private fun TvProfileContent(
                 }
             }
         }
-        val extra = profileExtraContent
-        if (extra != null) {
-            item(key = "profile_extra") {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = hPad)) {
-                    extra()
-                }
-            }
-        }
         // Мобильный ProfileAboutFooter: версия и точки входа в Настройки/О приложении.
         item(key = "about") {
             TvProfileSection(
@@ -1654,6 +1652,15 @@ private fun TvProfileContent(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                }
+            }
+        }
+        // Дополнительный контент профиля — на всю ширину под сеткой из двух колонок.
+        val extra = profileExtraContent
+        if (extra != null) {
+            item(key = "profile_extra", span = { GridItemSpan(maxLineSpan) }) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = hPad)) {
+                    extra()
                 }
             }
         }

@@ -273,7 +273,7 @@ fun TvSectionTitle(text: String, modifier: Modifier = Modifier) {
         text = text,
         color = MaterialTheme.colorScheme.onBackground,
         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 18.sp),
-        modifier = modifier.padding(horizontal = 36.dp),
+        modifier = modifier.padding(horizontal = 24.dp),
     )
 }
 
@@ -334,7 +334,9 @@ fun TvAnimatedBackdrop(
                         transparentWhileLoading = true,
                         modifier = Modifier
                             .fillMaxSize()
-                            .blur(28.dp),
+                            // 28dp blur на 1080p — дорогая полноэкранная
+                            // операция для TV-GPU; 14dp визуально почти то же.
+                            .blur(14.dp),
                     )
                 }
             }
@@ -520,7 +522,7 @@ fun <T> TvRow(
             // каждом шаге влево/вправо дёргает родительский LazyColumn вверх-вниз.
             // Тот же приём уже используется в кадрах/похожем на странице тайтла.
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = 36.dp,
+                horizontal = 24.dp,
                 vertical = 12.dp
             ),
         ) {
@@ -562,7 +564,7 @@ fun TvHeroBanner(
             contentDescription = null,
             modifier = Modifier
                 .fillMaxSize()
-                .blur(24.dp),
+                .blur(12.dp),
         )
         Box(
             modifier = Modifier
@@ -860,7 +862,7 @@ fun TvTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 36.dp, vertical = 12.dp),
+            .padding(horizontal = 24.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1095,7 +1097,9 @@ fun TvSecondaryContainer(content: @Composable () -> Unit) {
         contentAlignment = Alignment.TopCenter,
     ) {
         val panelWidth = if (maxWidth >= 600.dp) {
-            (maxWidth * 0.62f).coerceAtMost(1280.dp)
+            // Вторичные страницы на ТВ — не телефонная колонка по центру, а
+            // полноценный экран: карточки Settings/Profile раскладываются в 2 колонки.
+            (maxWidth * 0.96f).coerceAtMost(1800.dp)
         } else {
             maxWidth
         }

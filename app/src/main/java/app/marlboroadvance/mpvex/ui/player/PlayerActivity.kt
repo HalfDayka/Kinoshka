@@ -530,6 +530,10 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       viewModel.showControls()
       return true
     }
+    // ТВ: после показа контролов стрелки принадлежат штатному интерфейсу
+    // плеера. Иначе handleRightDoubleTap перехватывал RIGHT и фокус
+    // никогда не доходил до его кнопок.
+    if (hd.kinoshka.app.util.isTvDevice(this)) return null
     if (isNoSheetOpen()) {
       when (keyCode) {
         KeyEvent.KEYCODE_DPAD_RIGHT -> {

@@ -50,8 +50,10 @@ fun rememberIsExpandedTv(): Boolean = rememberTvWindowSize() == TvWindowSize.EXP
  */
 fun tvHPadFor(maxWidth: Dp, windowSize: TvWindowSize): Dp = when (windowSize) {
     TvWindowSize.COMPACT -> 16.dp
-    TvWindowSize.MEDIUM -> 24.dp
-    TvWindowSize.EXPANDED -> (maxWidth * 0.03f).coerceIn(36.dp, 72.dp)
+    TvWindowSize.MEDIUM -> 20.dp
+    // 36..72dp по краям на 1080p выглядели как пустые поля; 24..48dp
+    // оставляют воздух, но отдают контенту больше ширины.
+    TvWindowSize.EXPANDED -> (maxWidth * 0.025f).coerceIn(24.dp, 48.dp)
 }
 
 /**

@@ -1,10 +1,13 @@
 package hd.kinoshka.app.ui.platform
 
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
@@ -117,6 +120,14 @@ actual fun KinoKeepDialogNavBarEffect() {
 @Composable
 actual fun KinoFreeOrientationEffect() {
     val context = LocalContext.current
+    // На ТВ «свободная ориентация» = немедленный перевод всего приложения в
+    // портрет и мобильную верстку. Телевизор не вращается: эффект no-op.
+    val isTv = remember(context) {
+        val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+    if (isTv) return
     DisposableEffect(Unit) {
         val activity = context.findActivity()
         val previousOrientation = activity?.requestedOrientation

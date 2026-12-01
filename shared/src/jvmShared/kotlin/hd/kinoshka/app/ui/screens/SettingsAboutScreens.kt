@@ -15,6 +15,7 @@ import hd.kinoshka.app.ui.components.AdaptiveSheet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import hd.kinoshka.app.ui.tv.rememberTvLayout
 import hd.kinoshka.app.ui.tv.tvFocusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -180,19 +182,11 @@ fun SettingsScreen(
 
     // Шапка-пилюля парит поверх контента без подложки: список уходит под неё,
     // обрезка видна только за самой пилюлей, глухих полос нет.
-    PinnedHeaderPage(
-        title = "Настройки",
-        subtitle = "Внешний вид, сеть и библиотека",
-        onBack = onBack
-    ) { topPad ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = topPad, bottom = 24.dp)
-        ) {
-            item {
-                KinoSettingsSectionHeader("Внешний вид")
-            }
-        item {
+    // Секции собираются в список: на телефоне — один столбик, на ТВ —
+    // по две карточки в ряд на всю ширину экрана.
+    val sections: List<@Composable () -> Unit> = buildList {
+        add({
+            KinoSettingsSectionHeader("Внешний вид")
             KinoSettingsCard {
                 KinoSettingsRow(
                     title = "Тема",
@@ -215,7 +209,6 @@ fun SettingsScreen(
                     KinoSettingsRow(
                         title = "Библиотека",
                         summary = "Размер плиток, вкладки и их порядок",
-                        // Книги на полке, как в пилюле, а не список.
                         icon = if (libraryIconContent == null) LibraryShelfIcon else null,
                         iconContent = libraryIconContent,
                         onClick = onOpenLibrary
@@ -231,15 +224,12 @@ fun SettingsScreen(
                     )
                 }
             }
-        }
-        // Плеер всегда Rust (выбора больше нет): секция видна, пока есть хоть одна строка.
+        })
         if (onOpenPlayerSettings != null || onOpenSources != null ||
             onFastEpisodeLaunchChanged != null || onAutoPlayNextEpisodeChanged != null
         ) {
-            item {
+            add({
                 KinoSettingsSectionHeader("Плеер")
-            }
-            item {
                 KinoSettingsCard {
                     if (onOpenPlayerSettings != null) {
                         KinoSettingsRow(
@@ -311,18 +301,13 @@ fun SettingsScreen(
                         )
                     }
                 }
-            }
+            })
         }
-        // Сеть: прокси для трекеров и других блокируемых провайдером хостов.
-        // onProxyUrlChanged == null — секция скрыта (desktop).
-        // onOpenProxy задан — строка ведёт на страницу в стиле Telegram, окно не показываем.
         if (onProxyUrlChanged != null || onOpenProxy != null ||
             onRutrackerMirrorChanged != null || onHdrezkaMirrorChanged != null
         ) {
-            item {
+            add({
                 KinoSettingsSectionHeader("Сеть")
-            }
-            item {
                 KinoSettingsCard {
                     if (onProxyUrlChanged != null || onOpenProxy != null) {
                         KinoSettingsRow(
@@ -360,12 +345,10 @@ fun SettingsScreen(
                         )
                     }
                 }
-            }
+            })
         }
-        item {
+        add({
             KinoSettingsSectionHeader("Фильтры и отладка")
-        }
-        item {
             KinoSettingsCard {
                 KinoSettingsRow(
                     title = "Скрывать российские фильмы/сериалы",
@@ -387,33 +370,64 @@ fun SettingsScreen(
                     )
                 }
             }
-        }
+        })
         if (onOpenAbout != null || onOpenStorage != null) {
-        item {
-            KinoSettingsSectionHeader("Приложение")
-        }
-        item {
-            KinoSettingsCard {
-                if (onOpenStorage != null) {
-                    KinoSettingsRow(
-                        title = "Память и хранилище",
-                        summary = "Размер кэша, очистка, загрузки",
-                        icon = Icons.Outlined.Storage,
-                        onClick = onOpenStorage
-                    )
+            add({
+                KinoSettingsSectionHeader("Приложение")
+                KinoSettingsCard {
+                    if (onOpenStorage != null) {
+                        KinoSettingsRow(
+                            title = "Память и хранилище",
+                            summary = "Размер кэша, очистка, загрузки",
+                            icon = Icons.Outlined.Storage,
+                            onClick = onOpenStorage
+                        )
+                    }
+                    if (onOpenAbout != null) {
+                        if (onOpenStorage != null) KinoSettingsDivider()
+                        KinoSettingsRow(
+                            title = "О приложении",
+                            summary = "Версия, обновления и полезные ссылки",
+                            icon = Icons.Outlined.Info,
+                            onClick = onOpenAbout
+                        )
+                    }
                 }
-                if (onOpenAbout != null) {
-                    if (onOpenStorage != null) KinoSettingsDivider()
-                    KinoSettingsRow(
-                        title = "О приложении",
-                        summary = "Версия, обновления и полезные ссылки",
-                        icon = Icons.Outlined.Info,
-                        onClick = onOpenAbout
-                    )
+            })
+        }
+    }
+
+    PinnedHeaderPage(
+        title = "Настройки",
+        subtitle = "Внешний вид, сеть и библиотека",
+        onBack = onBack
+    ) { topPad ->
+        if (rememberTvLayout()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = topPad, start = 24.dp, end = 24.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                items(sections.chunked(2)) { rowSections ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        rowSections.forEach { section ->
+                            Box(modifier = Modifier.weight(1f)) { section() }
+                        }
+                        if (rowSections.size == 1) Spacer(modifier = Modifier.weight(1f))
+                    }
                 }
             }
-        }
-        }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = topPad, bottom = 24.dp)
+            ) {
+                items(sections) { section -> section() }
+            }
         }
     }
 
