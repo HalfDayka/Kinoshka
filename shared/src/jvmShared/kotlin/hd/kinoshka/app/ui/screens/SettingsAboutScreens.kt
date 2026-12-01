@@ -99,6 +99,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -2066,7 +2067,9 @@ fun SettingsHeaderCard(
     onBack: () -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
     // Действие справа от заголовка (например, «Очистить всё» на Загрузках).
-    action: (@Composable () -> Unit)? = null
+    action: (@Composable () -> Unit)? = null,
+    // ТВ: стартовый фокус на «Назад» (пульт без фокуса не двигает интерфейс).
+    backFocusRequester: FocusRequester? = null,
 ) {
     Card(
         modifier = modifier,
@@ -2084,7 +2087,12 @@ fun SettingsHeaderCard(
             Surface(
                 modifier = Modifier
                     .size(40.dp)
-                    .tvFocusable(onClick = onBack, shape = CircleShape, focusedScale = 1.06f),
+                    .tvFocusable(
+                        onClick = onBack,
+                        shape = CircleShape,
+                        focusedScale = 1.06f,
+                        focusRequester = backFocusRequester,
+                    ),
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {

@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.automirrored.filled.Feed
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Movie
@@ -97,8 +98,11 @@ import hd.kinoshka.app.ui.screens.ProgressEditorSeed
 import hd.kinoshka.app.ui.screens.SearchFilterBottomSheet
 import hd.kinoshka.app.ui.screens.SearchFilterState
 import hd.kinoshka.app.ui.screens.toLibraryTab
+import hd.kinoshka.app.ui.screens.calcWatchTime
 import hd.kinoshka.app.ui.screens.calendarEpisodeTimeMs
+import hd.kinoshka.app.ui.screens.continueWatching
 import hd.kinoshka.app.ui.screens.extractTopicImages
+import hd.kinoshka.app.ui.screens.formatWatchTime
 import hd.kinoshka.app.ui.screens.filterByQuery
 import hd.kinoshka.app.ui.screens.filterByRussian
 import hd.kinoshka.app.ui.screens.filterByTab
@@ -518,6 +522,10 @@ fun HomeScreenTv(
                         onQueryChange("")
                         selectSection(TvHomeSection.LIBRARY)
                     },
+                    onOpenHistoryFilm = onOpenHistoryFilm,
+                    onOpenProfile = onOpenProfile,
+                    onOpenSettings = onOpenSettings,
+                    onOpenAbout = onOpenAbout,
                     onShikimoriLogin = onShikimoriLogin,
                     onLogoutShikimori = onLogoutShikimori,
                     onAnixartLogin = onAnixartLogin,
@@ -1357,6 +1365,10 @@ private fun LibraryTvBody(
 private fun TvProfileContent(
     state: HomeUiState,
     onLibraryStatusSelected: (UserFilmStatus, Boolean) -> Unit,
+    onOpenHistoryFilm: (Int) -> Unit,
+    onOpenProfile: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenAbout: () -> Unit,
     onShikimoriLogin: () -> Unit,
     onLogoutShikimori: () -> Unit,
     onAnixartLogin: () -> Unit,
@@ -1385,32 +1397,99 @@ private fun TvProfileContent(
     val (animeItems, filmItems) = remember(state.library) {
         state.library.partition { it.kinopoiskId >= ANIME_ID_OFFSET }
     }
+    val watchTime = remember(state.library) { state.library.calcWatchTime() }
+    val continueItems = remember(state.library) { state.library.continueWatching(limit = 8) }
+    // 0 — ещё не выбирали: следуем за составом библиотеки, как на телефоне.
+    var statsAnime by remember(animeItems.size, filmItems.size) {
+        mutableStateOf(animeItems.size >= filmItems.size)
+    }
+    var dataExpanded by remember { mutableStateOf(false) }
+    val profileName = when {
+        shikimori.isLoggedIn -> shikimori.nickname?.takeIf { it.isNotBlank() } ?: "Пользователь Shikimori"
+        anixart.isLoggedIn -> anixart.nickname?.takeIf { it.isNotBlank() } ?: "Пользователь Anixart"
+        else -> "Пользователь Kinoshka"
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 40.dp),
-        verticalArrangement = Arrangement.spacedBy(28.dp),
+        verticalArrangement = Arrangement.spacedBy(26.dp),
     ) {
-        item(key = "anime_list") {
-            TvStatusStrip(
-                title = "Список аниме",
-                icon = Icons.Filled.SmartToy,
-                items = animeItems,
+        // Как мобильный CompactProfileHero: аватар, имя, подключённые аккаунты
+        // и три метрики библиотеки.
+        item(key = "hero") {
+            TvProfileHero(
+                avatar = state.profileAvatar,
+                name = profileName,
+                shikimoriLoggedIn = shikimori.isLoggedIn,
+                anixartLoggedIn = anixart.isLoggedIn,
+                libraryCount = state.library.size,
+                episodes = watchTime.episodes,
+                watchMinutes = watchTime.totalMinutes,
                 hPad = hPad,
-                onStatusClick = { status -> onLibraryStatusSelected(status, true) },
+                onAvatarClick = onOpenProfile,
             )
         }
-        item(key = "films_list") {
-            TvStatusStrip(
-                title = "Список фильмов",
-                icon = Icons.Filled.Movie,
-                items = filmItems,
-                hPad = hPad,
-                onStatusClick = { status -> onLibraryStatusSelected(status, false) },
-            )
+        // «Продолжить просмотр» — тот же ряд, что на телефоне.
+        if (continueItems.isNotEmpty()) {
+            item(key = "continue") {
+                TvRow(
+                    title = "Продолжить просмотр",
+                    items = continueItems,
+                    key = { it.kinopoiskId },
+                ) { libraryItem ->
+                    val progressUi = libraryItem.toWatchProgressUi()
+                    TvPosterCard(
+                        posterUrl = libraryItem.posterUrl,
+                        title = libraryItem.title,
+                        metaText = progressUi?.progressLabel
+                            ?: libraryItem.libraryMetaParts().joinToString("  •  "),
+                        rating = libraryItem.libraryRating(),
+                        progress = progressUi?.progress,
+                        status = libraryItem.status,
+                        onClick = { onOpenHistoryFilm(libraryItem.kinopoiskId) },
+                    )
+                }
+            }
         }
-        item(key = "activity") {
-            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        // Единый блок статистики с переключателем Кино/Аниме, как мобильная LibraryStatsCard.
+        item(key = "stats") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = hPad),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Статистика",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 18.sp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    TvChip(
+                        text = "Аниме",
+                        selected = statsAnime,
+                        onClick = { statsAnime = true },
+                    )
+                    TvChip(
+                        text = "Фильмы",
+                        selected = !statsAnime,
+                        onClick = { statsAnime = false },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                TvStatusStrip(
+                    title = if (statsAnime) "Список аниме" else "Список фильмов",
+                    icon = if (statsAnime) Icons.Filled.SmartToy else Icons.Filled.Movie,
+                    items = if (statsAnime) animeItems else filmItems,
+                    hPad = hPad,
+                    onStatusClick = { status -> onLibraryStatusSelected(status, statsAnime) },
+                )
+                Spacer(Modifier.height(18.dp))
                 TvWatchTimeRow(library = state.library, hPad = hPad)
+                Spacer(Modifier.height(16.dp))
                 TvActivitySection(
                     library = state.library,
                     hPad = hPad,
@@ -1420,25 +1499,21 @@ private fun TvProfileContent(
         }
         if (androidFeaturesAvailable) {
             item(key = "accounts") {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Аккаунты",
-                        color = MaterialTheme.colorScheme.onBackground,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 18.sp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                TvProfileSection(
+                    title = "Аккаунты",
+                    icon = Icons.Filled.Person,
+                    hPad = hPad,
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = hPad),
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = hPad),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            .padding(horizontal = hPad)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        TvAccountCard(
+                        TvAccountRow(
                             title = "Shikimori",
                             status = if (shikimori.isLoggedIn) {
                                 shikimori.nickname ?: "Подключено"
@@ -1448,10 +1523,14 @@ private fun TvProfileContent(
                             avatarUrl = shikimori.avatarUrl.takeIf { shikimori.isLoggedIn },
                             actionLabel = if (shikimori.isLoggedIn) "Выйти" else "Войти",
                             primaryAction = !shikimori.isLoggedIn,
-                            onAction = { if (shikimori.isLoggedIn) onLogoutShikimori() else onShikimoriLogin() },
-                            modifier = Modifier.weight(1f),
+                            onAction = {
+                                if (shikimori.isLoggedIn) onLogoutShikimori() else onShikimoriLogin()
+                            },
                         )
-                        TvAccountCard(
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+                        TvAccountRow(
                             title = "Anixart",
                             status = if (anixart.isLoggedIn) {
                                 anixart.nickname ?: "Подключено"
@@ -1461,67 +1540,67 @@ private fun TvProfileContent(
                             avatarUrl = null,
                             actionLabel = if (anixart.isLoggedIn) "Выйти" else "Войти",
                             primaryAction = !anixart.isLoggedIn,
-                            onAction = { if (anixart.isLoggedIn) onLogoutAnixart() else onAnixartLogin() },
-                            modifier = Modifier.weight(1f),
+                            onAction = {
+                                if (anixart.isLoggedIn) onLogoutAnixart() else onAnixartLogin()
+                            },
                         )
                     }
                 }
             }
         }
-        // Резервные копии — в 2 столбика, как Аккаунты: облако слева, файл справа.
+        // «Данные и копии» — сворачиваемая карточка, как в мобильном профиле:
+        // в закрытом виде одна строка, в открытом — облако и файл.
         val cloud = cloudBackup
         val onExportFile = onExportLibraryToFile
         val onImportFile = onImportLibraryFromFile
-        if (cloud != null && onExportFile != null && onImportFile != null) {
+        if (cloud != null || (onExportFile != null && onImportFile != null)) {
             item(key = "backups") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = hPad),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        TvCloudBackupSection(
-                            backupState = cloud,
-                            hPad = 0.dp,
-                            onConnectYandex = onCloudConnectYandex,
-                            onConnectWebDav = onCloudConnectWebDav,
-                            onDisconnect = onCloudDisconnect,
-                            onUpload = onCloudUpload,
-                            onRestore = onCloudRestore,
-                            onAutoSyncChanged = onCloudAutoSyncChanged,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = hPad)
+                    ) {
+                        TvMenuCard(
+                            title = "Данные и копии",
+                            subtitle = if (dataExpanded) {
+                                "Облако, экспорт и импорт"
+                            } else {
+                                "Облако, экспорт и импорт — нажмите ОК, чтобы раскрыть"
+                            },
+                            icon = Icons.Filled.Cloud,
+                            onClick = { dataExpanded = !dataExpanded },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Box(modifier = Modifier.weight(1f)) {
-                        TvFileBackupSection(
-                            hPad = 0.dp,
-                            onExport = onExportFile,
-                            onImport = onImportFile,
-                        )
+                    if (dataExpanded) {
+                        Spacer(Modifier.height(16.dp))
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            cloud?.let { backup ->
+                                TvCloudBackupSection(
+                                    backupState = backup,
+                                    hPad = hPad,
+                                    onConnectYandex = onCloudConnectYandex,
+                                    onConnectWebDav = onCloudConnectWebDav,
+                                    onDisconnect = onCloudDisconnect,
+                                    onUpload = onCloudUpload,
+                                    onRestore = onCloudRestore,
+                                    onAutoSyncChanged = onCloudAutoSyncChanged,
+                                )
+                            }
+                            if (onExportFile != null && onImportFile != null) {
+                                TvFileBackupSection(
+                                    hPad = hPad,
+                                    onExport = onExportFile,
+                                    onImport = onImportFile,
+                                )
+                            }
+                        }
                     }
                 }
-            }
-        } else if (cloud != null) {
-            item(key = "cloud_backup") {
-                TvCloudBackupSection(
-                    backupState = cloud,
-                    hPad = hPad,
-                    onConnectYandex = onCloudConnectYandex,
-                    onConnectWebDav = onCloudConnectWebDav,
-                    onDisconnect = onCloudDisconnect,
-                    onUpload = onCloudUpload,
-                    onRestore = onCloudRestore,
-                    onAutoSyncChanged = onCloudAutoSyncChanged,
-                )
-            }
-        } else if (onExportFile != null && onImportFile != null) {
-            item(key = "file_backup") {
-                TvFileBackupSection(
-                    hPad = hPad,
-                    onExport = onExportFile,
-                    onImport = onImportFile,
-                )
             }
         }
         val extra = profileExtraContent
@@ -1532,6 +1611,235 @@ private fun TvProfileContent(
                 }
             }
         }
+        // Мобильный ProfileAboutFooter: версия и точки входа в Настройки/О приложении.
+        item(key = "about") {
+            TvProfileSection(
+                title = "О приложении",
+                icon = Icons.Filled.Info,
+                hPad = hPad,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = hPad)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Киношка",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Фильмы, сериалы и аниме",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        TvButton(
+                            text = "Настройки",
+                            onClick = onOpenSettings,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TvButton(
+                            text = "О приложении",
+                            primary = true,
+                            onClick = onOpenAbout,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Hero мобильного профиля в TV-исполнении: аватар, имя, аккаунты и метрики. */
+@Composable
+private fun TvProfileHero(
+    avatar: String,
+    name: String,
+    shikimoriLoggedIn: Boolean,
+    anixartLoggedIn: Boolean,
+    libraryCount: Int,
+    episodes: Long,
+    watchMinutes: Long,
+    hPad: androidx.compose.ui.unit.Dp,
+    onAvatarClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = hPad)
+            .clip(RoundedCornerShape(20.dp))
+            .background(cs.surfaceContainerHigh)
+            .padding(20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(76.dp)
+                .clip(CircleShape)
+                .background(cs.primaryContainer)
+                .tvFocusable(onClick = onAvatarClick, shape = CircleShape, focusedScale = 1.04f),
+            contentAlignment = Alignment.Center,
+        ) {
+            val hasImage = avatar.startsWith("content://") ||
+                avatar.startsWith("file:") ||
+                avatar.startsWith("http")
+            if (hasImage) {
+                KinoshkaAsyncImage(
+                    model = avatar,
+                    contentDescription = "Сменить фото профиля",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = "Сменить фото профиля",
+                    tint = cs.onPrimaryContainer,
+                    modifier = Modifier.size(38.dp),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = cs.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (shikimoriLoggedIn) TvProfileAccountChip("Shikimori")
+                if (anixartLoggedIn) TvProfileAccountChip("Anixart")
+                if (!shikimoriLoggedIn && !anixartLoggedIn) {
+                    Text(
+                        text = "Локальный профиль",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.padding(start = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            TvProfileMetric(libraryCount.toString(), "тайтлов")
+            TvProfileMetric(episodes.toString(), "эпизодов")
+            TvProfileMetric(
+                if (watchMinutes > 0) "≈ ${formatWatchTime(watchMinutes)}" else "—",
+                "просмотра",
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvProfileAccountChip(label: String) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+@Composable
+private fun TvProfileMetric(value: String, label: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Строка аккаунта как в мобильном AccountsCard: аватар, имя/статус, кнопка. */
+@Composable
+private fun TvAccountRow(
+    title: String,
+    status: String,
+    avatarUrl: String?,
+    actionLabel: String,
+    primaryAction: Boolean,
+    onAction: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(cs.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (avatarUrl != null) {
+                KinoshkaAsyncImage(
+                    model = avatarUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = cs.onPrimaryContainer,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        TvButton(
+            text = actionLabel,
+            primary = primaryAction,
+            onClick = onAction,
+        )
     }
 }
 

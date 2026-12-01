@@ -73,7 +73,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
+import com.google.android.gms.cast.framework.CastContext
 import hd.kinoshka.app.data.cast.CastDiagnostics
 import hd.kinoshka.app.data.cast.CastDiscovery
 import hd.kinoshka.app.data.cast.PcCastClient
@@ -101,6 +103,17 @@ fun CastTargetPickerDialog(
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
     val mediaRouter = remember(appContext) { MediaRouter.getInstance(appContext) }
+    // CastContext регистрирует Cast-провайдер и знает mergedSelector (категория
+    // default-receiver + app id из CastOptions). Без него MediaRouter видел
+    // только Bluetooth-наушники и не запускал поиск ТВ.
+    val discoverySelector = remember(appContext) {
+        val builder = MediaRouteSelector.Builder()
+        CastDiscovery.discoverySelector.controlCategories.forEach { builder.addControlCategory(it) }
+        runCatching {
+            CastContext.getSharedInstance(appContext).mergedSelector?.controlCategories
+        }.getOrNull()?.forEach { builder.addControlCategory(it) }
+        builder.build()
+    }
     var refreshTick by remember { mutableIntStateOf(0) }
 
     var castRoutes by remember { mutableStateOf<List<MediaRouter.RouteInfo>>(emptyList()) }
@@ -133,7 +146,7 @@ fun CastTargetPickerDialog(
     // Широкий discovery: слушаем ВСЕ не-дефолтные маршруты, а не только
     // categoryForCast(default receiver). Иначе ТВ, который умеет лишь
     // зеркалирование или рекламирует собственный Cast-канал, пропадал из списка.
-    DisposableEffect(mediaRouter, refreshTick) {
+    DisposableEffect(mediaRouter, discoverySelector, refreshTick) {
         CastDiagnostics.probe(
             appContext,
             mediaRouter,
@@ -145,8 +158,14 @@ fun CastTargetPickerDialog(
         // только отфильтрованные строки UI.
         fun refreshRoutes() {
             val allRoutes = mediaRouter.routes
+            // Bluetooth-наушники/колонки приходят в MediaRouter как remote playback
+            // и раньше попадали в список «Телевизоры». Для каста видео они бесполезны:
+            // оставляем ТВ/приставки/компьютеры, аудио-маршруты скрываем.
             val all = allRoutes.filter { route ->
-                !route.isDefault && route.isEnabled
+                !route.isDefault && route.isEnabled &&
+                    route.deviceType != MediaRouter.RouteInfo.DEVICE_TYPE_BLUETOOTH &&
+                    route.deviceType != MediaRouter.RouteInfo.DEVICE_TYPE_SPEAKER &&
+                    route.deviceType != MediaRouter.RouteInfo.DEVICE_TYPE_GROUP
             }
             castRoutes = all.sortedWith(
                 compareByDescending<MediaRouter.RouteInfo> { CastDiscovery.isCastRoute(it) }
@@ -169,9 +188,10 @@ fun CastTargetPickerDialog(
             override fun onRouteChanged(router: MediaRouter, route: MediaRouter.RouteInfo) = refreshRoutes()
         }
         mediaRouter.addCallback(
-            CastDiscovery.discoverySelector,
+            discoverySelector,
             callback,
             MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY or
+                MediaRouter.CALLBACK_FLAG_PERFORM_ACTIVE_SCAN or
                 MediaRouter.CALLBACK_FLAG_UNFILTERED_EVENTS
         )
         refreshRoutes()

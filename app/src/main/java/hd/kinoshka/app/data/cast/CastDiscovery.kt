@@ -34,14 +34,14 @@ object CastDiscovery {
         .build()
 
     /**
-     * Широкий селектор только для прослушивания списка. Bare CATEGORY_CAST без
-     * app-id заставляет Cast-провайдер сканировать ВСЕ приёмники (системный экран
-     * Google Cast делает так же), а не только default-receiver CC1AD845.
-     * EMPTY-селектор здесь бесполезен: Cast SDK всё равно фильтрует по app id
-     * из CastOptions.
+     * Селектор для прослушивания списка. Здесь нельзя использовать «голый»
+     * префикс CATEGORY_CAST: MediaRouter не матчит маршруты по префиксу, и
+     * Cast-провайдер вообще не начинал discovery — системный Google Cast видел
+     * ТВ, а приложение нет. Поэтому просим реальную категорию default-receiver
+     * (её рекламирует Android TV/Chromecast) плюс remote playback для зеркалинга.
      */
     val discoverySelector: MediaRouteSelector = MediaRouteSelector.Builder()
-        .addControlCategory(CAST_CATEGORY_PREFIX)
+        .addControlCategory(receiverCategory)
         .addControlCategory(remotePlaybackCategory)
         .addControlCategory(MediaControlIntent.CATEGORY_REMOTE_PLAYBACK)
         .build()

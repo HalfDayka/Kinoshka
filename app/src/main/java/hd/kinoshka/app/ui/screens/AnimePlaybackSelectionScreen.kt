@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -31,6 +32,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -1046,6 +1050,14 @@ fun AnimePlaybackSelectionScreen(
     }
 
     val tvLayout = rememberTvLayout()
+    // ТВ-пульт без стартового фокуса мёртв: Compose сам его не ставит, и стрелки
+    // ничего не двигают. Сидим фокус на «Назад» в шапке панели — дальше вниз
+    // геометрически уходим в список серий/озвучек. Сам requestFocus — внутри
+    // Dialog: см. комментарий у BackHandler.
+    val panelFocusRequester = remember { FocusRequester() }
+    // Первая строка текущего шага: после выбора серии/озвучки фокус переезжает
+    // на неё, иначе следующий шаг выглядит «мёртвым» до нажатия стрелки.
+    val stepFocusRequester = remember { FocusRequester() }
 
     Dialog(
         onDismissRequest = onDismissRequest,
@@ -1068,11 +1080,25 @@ fun AnimePlaybackSelectionScreen(
         BackHandler {
             handleBack()
         }
+        // Фокус просим уже ВНУТРИ окна диалога: снаружи requestFocus уходил
+        // в пустоту, и пульт оставался на кнопке «Смотреть» за затемнением.
+        // currentStepIndex в ключах — после выбора серии/озвучки следующий шаг
+        // снова получает фокус на первой строке.
+        LaunchedEffect(tvLayout, currentStepIndex, isLoadingSources) {
+            if (!tvLayout) return@LaunchedEffect
+            kotlinx.coroutines.delay(450)
+            repeat(10) {
+                val focused = runCatching { stepFocusRequester.requestFocus() }.isSuccess
+                if (!focused) runCatching { panelFocusRequester.requestFocus() }
+                kotlinx.coroutines.delay(150)
+            }
+        }
         // Общее содержимое шагов: на телефоне — полноэкранный мастер, на ТВ/ПК — панель справа.
         val pickerContent: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .focusGroup()
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
@@ -1083,7 +1109,10 @@ fun AnimePlaybackSelectionScreen(
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = ::handleBack) {
+                    IconButton(
+                        onClick = ::handleBack,
+                        modifier = Modifier.focusRequester(panelFocusRequester)
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                     }
                     Column(
@@ -1218,6 +1247,7 @@ fun AnimePlaybackSelectionScreen(
                                         SelectTranslationStep(
                                             selectedEpisode = selectedEpisode,
                                             allTranslations = effectiveTranslations,
+                                            initialFocusRequester = stepFocusRequester,
                                             sourceStates = sourceStates,
                                             onRetrySource = ::startSource,
                                             customFailures = queriedCustoms.mapNotNull { custom ->
@@ -1257,6 +1287,7 @@ fun AnimePlaybackSelectionScreen(
                                             SelectSourceStep(
                                                 dub = dub,
                                                 selectedEpisode = selectedEpisode,
+                                                initialFocusRequester = stepFocusRequester,
                                                 allTranslations = effectiveTranslations,
                                                 playbackUsage = playbackUsage,
                                                 onSourceSelected = { tr ->
@@ -1296,6 +1327,7 @@ fun AnimePlaybackSelectionScreen(
                                         SelectEpisodeStep(
                                             episodes = episodesSource,
                                             episodeTranslationCountMap = episodeTranslationCountMap,
+                                            initialFocusRequester = stepFocusRequester,
                                             showDubCount = selectedTranslation == null,
                                             watchedEpisodes = watchedEpisodes,
                                             episodeProgress = episodeProgress,
@@ -1376,6 +1408,7 @@ fun AnimePlaybackSelectionScreen(
                         indication = null,
                         onClick = onDismissRequest
                     )
+                    .focusProperties { canFocus = false }
             ) {
                 val panelWidth = (maxWidth * 0.42f)
                     .coerceAtLeast(380.dp)
@@ -1391,7 +1424,8 @@ fun AnimePlaybackSelectionScreen(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {}
-                        ),
+                        )
+                        .focusProperties { canFocus = false },
                     shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     tonalElevation = 8.dp
@@ -1481,6 +1515,7 @@ private data class CustomSourceFailure(val id: String, val name: String, val mes
 private fun SelectTranslationStep(
     selectedEpisode: AnimeEpisode?,
     allTranslations: List<FlatTranslation>,
+    initialFocusRequester: FocusRequester? = null,
     sourceStates: Map<AnimeSourceType, SourceLoadState> = emptyMap(),
     onRetrySource: (AnimeSourceType) -> Unit = {},
     // Свои источники: провалы с ретраем (карта состояний отдельно — ключ custom id).
@@ -1716,6 +1751,11 @@ private fun SelectTranslationStep(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .then(
+                            if (index == 0 && initialFocusRequester != null) {
+                                Modifier.focusRequester(initialFocusRequester)
+                            } else Modifier
+                        )
                         .clip(shape)
                         .pickerFocusBorder(interaction, shape)
                         .clickable(
@@ -1833,6 +1873,7 @@ private fun SelectSourceStep(
     dub: DubGroup,
     selectedEpisode: AnimeEpisode?,
     allTranslations: List<FlatTranslation>,
+    initialFocusRequester: FocusRequester? = null,
     playbackUsage: hd.kinoshka.app.data.local.PlaybackUsageStats,
     onSourceSelected: (FlatTranslation) -> Unit,
     // Офлайн-скачивание: кнопка на источнике качает все серии озвучки (при «Сначала серии» — только выбранную).
@@ -1939,6 +1980,11 @@ private fun SelectSourceStep(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .then(
+                            if (index == 0 && initialFocusRequester != null) {
+                                Modifier.focusRequester(initialFocusRequester)
+                            } else Modifier
+                        )
                         .clip(shape)
                         .pickerFocusBorder(interaction, shape)
                         .clickable(
@@ -2193,6 +2239,7 @@ private fun ResumeWatchingCard(
 private fun SelectEpisodeStep(
     episodes: List<AnimeEpisode>,
     episodeTranslationCountMap: Map<Int, Int> = emptyMap(),
+    initialFocusRequester: FocusRequester? = null,
     // Dub-count badges make sense only on the merged episode list (before a dub is picked);
     // once a dub is chosen the tile shows its quality instead.
     showDubCount: Boolean = true,
@@ -2316,6 +2363,11 @@ private fun SelectEpisodeStep(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .then(
+                            if (index == 0 && initialFocusRequester != null) {
+                                Modifier.focusRequester(initialFocusRequester)
+                            } else Modifier
+                        )
                         .clip(shape)
                         .pickerFocusBorder(interaction, shape)
                         .combinedClickable(

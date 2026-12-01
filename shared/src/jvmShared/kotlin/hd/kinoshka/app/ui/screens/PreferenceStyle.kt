@@ -20,13 +20,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -39,6 +43,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.focusGroup
+import hd.kinoshka.app.ui.tv.rememberTvLayout
 import hd.kinoshka.app.ui.tv.tvFocusable
 
 /**
@@ -112,9 +118,23 @@ fun PinnedHeaderPage(
     content: @Composable BoxScope.(topPad: Dp) -> Unit
 ) {
     val focusManager = LocalFocusManager.current
+    // ТВ-пульт без стартового фокуса мёртв: шапка-пилюля и список — сиблинги в Box,
+    // и Compose не ставит фокус сам. Сидим его на «Назад»: дальше Down/Next уводит
+    // в первую строку настроек (включая «О приложении»).
+    val tvLayout = rememberTvLayout()
+    val headerBackFocus = remember { FocusRequester() }
+    LaunchedEffect(tvLayout) {
+        if (!tvLayout) return@LaunchedEffect
+        delay(250)
+        repeat(5) {
+            runCatching { headerBackFocus.requestFocus() }
+            delay(160)
+        }
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
+            .focusGroup()
             .statusBarsPadding()
             // TV D-pad: the header back arrow and the first settings card are siblings in a Box,
             // and Compose's geometric moveFocus(Down) fails to cross from the floating header into
@@ -143,7 +163,8 @@ fun PinnedHeaderPage(
                 subtitle = subtitle,
                 onBack = onBack,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                action = headerActions
+                action = headerActions,
+                backFocusRequester = headerBackFocus,
             )
         }
     }

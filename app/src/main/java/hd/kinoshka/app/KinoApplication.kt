@@ -65,6 +65,14 @@ class KinoApplication : Application(), ImageLoaderFactory {
             }
         }
 
+        // Google Cast: без инициализации CastContext на старте его MediaRouter-
+        // провайдер не регистрируется до открытия каст-пикера. Системный экран
+        // Google Cast видел ТВ, а приложение — только Bluetooth-наушники.
+        // Инициализация лёгкая и асинхронная; на ТВ она просто не используется.
+        runCatching {
+            com.google.android.gms.cast.framework.CastContext.getSharedInstance(this)
+        }
+
         // Initialize Koin for mpvEx
         startKoin {
             androidContext(this@KinoApplication)

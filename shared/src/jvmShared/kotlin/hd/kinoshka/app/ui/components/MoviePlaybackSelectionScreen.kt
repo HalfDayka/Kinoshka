@@ -13,10 +13,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -73,7 +75,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1190,20 +1194,10 @@ fun MoviePlaybackSelectionScreen(
         }
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize().focusGroup(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        // На широких экранах (ПК/TV) не растягиваем телефонный мастер на всю
-        // ширину: центрированная панель ~62% окна читается как мастер выбора,
-        // а не как длинные полоски по краям монитора.
-        AdaptiveContentFrame(
-            modifier = Modifier.fillMaxSize(),
-            widthFraction = 0.68f,
-            maxContentWidth = 1320.dp,
-            wideFrom = 600.dp,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
+    // Общее содержимое шага: на телефоне — полноэкранный мастер, на ТВ/ПК —
+    // боковая панель справа, как у аниме. Так детали остаются видны за затемнением,
+    // а пульт работает с тем же деревом фокуса.
+    val pickerContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1435,6 +1429,59 @@ fun MoviePlaybackSelectionScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
         }
+    }
+    if (tvLayout) {
+        // ТВ/ПК: панель справа поверх деталей — тот же паттерн, что у аниме.
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.26f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismissRequest
+                )
+                .focusProperties { canFocus = false }
+        ) {
+            val panelWidth = (maxWidth * 0.46f)
+                .coerceAtLeast(420.dp)
+                .coerceAtMost(880.dp)
+                .coerceAtMost(maxWidth)
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(panelWidth)
+                    .fillMaxHeight()
+                    .padding(vertical = 14.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .focusProperties { canFocus = false },
+                shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 8.dp
+            ) {
+                pickerContent()
+            }
+        }
+    } else {
+        Surface(
+            modifier = Modifier.fillMaxSize().focusGroup(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            // На широких экранах (ПК/TV) не растягиваем телефонный мастер на всю
+            // ширину: центрированная панель ~62% окна читается как мастер выбора.
+            AdaptiveContentFrame(
+                modifier = Modifier.fillMaxSize(),
+                widthFraction = 0.68f,
+                maxContentWidth = 1320.dp,
+                wideFrom = 600.dp,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                pickerContent()
+            }
         }
     }
 }

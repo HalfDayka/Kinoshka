@@ -196,8 +196,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1543,7 +1546,10 @@ fun DetailsScreen(
                         downloadedEpisodeKeys = movieDownloadedEpisodes,
                         downloadedByTranslation = movieDownloadedByTranslation,
                         onDownloadTarget = onMovieDownload,
-                        onDeferredPlay = if (item.kinopoiskId > 0 && onOpenNativePlayer != null) {
+                        // На ТВ резолвим поток прямо в панели и открываем плеер уже с
+                        // готовым URL (как у аниме). PENDING-хэндофф на телевизоре
+                        // оставлял плеер на пустом потоке, если резолв задерживался.
+                        onDeferredPlay = if (!tvLayout && item.kinopoiskId > 0 && onOpenNativePlayer != null) {
                             { resolveSelection ->
                                 val filmTitle = item.nameRu ?: item.nameOriginal ?: "Фильм"
                                 hd.kinoshka.app.data.model.PendingMovieRequestStore.put(
@@ -6476,11 +6482,11 @@ private fun DetailsTvLayout(
     val watchRequester = remember { FocusRequester() }
     val backRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        // Кнопка может быть disabled (isInteractive=false при сворачивании) —
-        // тогда остаёмся на «Назад», молча без исключений.
-        runCatching { watchRequester.requestFocus() }.onFailure {
-            runCatching { backRequester.requestFocus() }
-        }
+        // Стартовый фокус — на оверлее «Назад», а НЕ на «Смотреть»: requestFocus
+        // на кнопке внутри LazyColumn прокручивал шапку к ней, из-за чего
+        // название обрезалось сверху, а постер уезжал под край. «Назад» живёт
+        // поверх списка и не двигает скролл; Down/Right уже ведут на «Смотреть».
+        runCatching { backRequester.requestFocus() }
     }
     val windowSize = rememberTvWindowSize()
     val hPad = when (windowSize) {
@@ -6488,18 +6494,21 @@ private fun DetailsTvLayout(
         TvWindowSize.MEDIUM -> 24.dp
         TvWindowSize.EXPANDED -> 36.dp
     }
-    // Отступ сверху с запасом под оверлей «Назад» (48dp + 16dp) и TV-оверскан:
-    // раньше 84dp прижимало название и постер к верхнему краю на Android TV.
+    // Отступ сверху только под оверлей «Назад» (48dp + 16dp) и TV-оверскан.
+    // 120dp прижимало шапку к низу экрана: кнопка «Смотреть» и постер уезжали
+    // за край, а автоскролл к фокусу обрезал обложку сверху.
     val topPad = when (windowSize) {
-        TvWindowSize.COMPACT -> 104.dp
-        TvWindowSize.MEDIUM -> 112.dp
-        TvWindowSize.EXPANDED -> 120.dp
+        TvWindowSize.COMPACT -> 72.dp
+        TvWindowSize.MEDIUM -> 80.dp
+        TvWindowSize.EXPANDED -> 88.dp
     }
-    // Lampa .full-start-new__left: 17em (272dp) на десктопе, на планшете — уже
-    val posterWidth = when (windowSize) {
+    // Lampa .full-start-new__left: постер не должен занимать всю высоту 1080p —
+    // вместе с topPad он обязан оставить место заголовку и кнопкам. Внутри
+    // BoxWithConstraints ширина ещё ужмётся под фактическую высоту окна.
+    val preferredPosterWidth = when (windowSize) {
         TvWindowSize.COMPACT -> 160.dp
-        TvWindowSize.MEDIUM -> 200.dp
-        TvWindowSize.EXPANDED -> 256.dp
+        TvWindowSize.MEDIUM -> 192.dp
+        TvWindowSize.EXPANDED -> 224.dp
     }
     val listState = rememberLazyListState()
     val tvScope = rememberCoroutineScope()
@@ -6512,8 +6521,20 @@ private fun DetailsTvLayout(
         animationSpec = tween(450, easing = FastOutSlowInEasing),
         label = "sharpBackdropReveal"
     )
-    Box(modifier = Modifier.fillMaxSize().background(cs.background).focusGroup()) {
-        TvAnimatedBackdrop(imageUrl = posterUrl, modifier = Modifier.fillMaxSize())
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(cs.background).focusGroup()) {
+        // Постер + шапка обязаны помещаться в экран без автоскролла к «Смотреть»:
+        // иначе LazyColumn прокручивается к кнопке и обрезает верх обложки.
+        val posterWidth = minOf(
+            preferredPosterWidth,
+            ((maxHeight - topPad - 150.dp) * 2f / 3f).coerceAtLeast(140.dp),
+        )
+        // Если у тайтла есть широкая обложка — она и есть фон (размытая),
+        // а сверху ложится её же чёткая версия. Вертикальный постер остаётся
+        // только карточкой слева и больше не «просвечивает» вторым фоном.
+        TvAnimatedBackdrop(
+            imageUrl = sharpBackdropUrl ?: posterUrl,
+            modifier = Modifier.fillMaxSize(),
+        )
         DetailsTvSharpBackdrop(coverUrl = sharpBackdropUrl, reveal = sharpReveal)
         LazyColumn(
             state = listState,
@@ -6733,44 +6754,63 @@ private fun DetailsTvSharpBackdrop(
             .graphicsLayer { alpha = reveal }
             .clipToBounds()
     ) {
+        // Широкая обложка занимает весь экран и растворяется маской, а не
+        // висит прямоугольником поверх размытого постера. DstIn-градиенты
+        // дают мягкие края слева и снизу — стыка «картинка в картинке» нет.
         KinoshkaAsyncImage(
             model = coverUrl,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             filterQuality = FilterQuality.High,
             modifier = Modifier
-                .fillMaxWidth(0.66f)
-                .aspectRatio(16f / 9f)
-                .align(Alignment.TopEnd)
+                .fillMaxSize()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            0.14f to Color.White.copy(alpha = 0.55f),
+                            0.42f to Color.White,
+                            1f to Color.White,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.White,
+                            0.5f to Color.White,
+                            0.78f to Color.Transparent,
+                            1f to Color.Transparent,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                },
         )
-        // Плавный переход чёткой обложки в блюр слева.
+        // Левая вуаль под постер/название: текст остаётся читаемым, а
+        // обложка плавно уходит в фон, не образуя резкой границы.
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.66f)
-                .aspectRatio(16f / 9f)
-                .align(Alignment.TopEnd)
+                .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        0f to bg,
-                        0.32f to bg.copy(alpha = 0.55f),
-                        0.55f to Color.Transparent
+                        0f to bg.copy(alpha = 0.62f),
+                        0.24f to bg.copy(alpha = 0.34f),
+                        0.55f to Color.Transparent,
                     )
-                )
+                ),
         )
-        // Переход вниз в блюр + затемнение сверху под кнопку «Назад».
+        // Верхняя вуаль под круглую кнопку «Назад».
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.66f)
-                .aspectRatio(16f / 9f)
-                .align(Alignment.TopEnd)
+                .fillMaxWidth()
+                .height(120.dp)
                 .background(
                     Brush.verticalGradient(
-                        0f to bg.copy(alpha = 0.42f),
-                        0.38f to Color.Transparent,
-                        0.72f to bg.copy(alpha = 0.55f),
-                        1f to bg
+                        0f to bg.copy(alpha = 0.45f),
+                        1f to Color.Transparent,
                     )
-                )
+                ),
         )
     }
 }

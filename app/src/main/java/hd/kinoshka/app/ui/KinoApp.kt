@@ -70,7 +70,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -575,14 +574,12 @@ fun KinoApp() {
             if (cloudSyncStatus.restoreCount > 0) vm.refreshAfterRestore()
         }
 
-        // Android TV — 10-foot UI: телефонные 12–16sp с трёх метров не читаются.
-        // Масштабируем плотность целиком (текст, иконки, отступы), чтобы весь
-        // интерфейс вырос согласованно; адаптивные брейкпоинты пересчитаются сами.
+        // Android TV больше не масштабирует плотность целиком: 1.35x раздувало
+        // весь интерфейс (на 1080p оставалось ~710dp ширины, карточки и текст
+        // выглядели огромными). TV-компоненты уже рассчитаны на 10-foot UI,
+        // поэтому работаем в системной плотности — контента на экране больше.
         val baseDensity = LocalDensity.current
-        val tvDensity = remember(baseDensity, isTv) {
-            if (isTv) Density(baseDensity.density * 1.35f, baseDensity.fontScale) else baseDensity
-        }
-        CompositionLocalProvider(LocalDensity provides tvDensity) {
+        CompositionLocalProvider(LocalDensity provides baseDensity) {
         KinoTheme(themeMode = vm.uiState.themeMode) {
             Surface(
                 modifier = Modifier
