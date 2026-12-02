@@ -92,21 +92,24 @@ object RutubeApi {
             // The signed URL is fetched here so the picker shows concrete qualities.
             val headers = playHeaders(best.id)
             val master = runCatching { getText(play.m3u8, headers) }.getOrNull()
-            val ladder = master
-                ?.let { runCatching { DdbbStreamResolver.parseHlsVariantLadder(it, play.m3u8) }.getOrNull() }
-                .orEmpty()
+            // Rutube's master is ultrawide: 1920x800 is Full HD by width, while a
+            // height-only parser called it 800p and the player's ABR often settled
+            // on the 424x176 variant. Parse RESOLUTION here and start on the best rung.
+            val ladder = master?.let { runCatching { parseLadder(it, play.m3u8) }.getOrNull() }.orEmpty()
             val qualities = ladder.ifEmpty { mapOf("Auto" to play.m3u8) }
+            val bestKey = qualities.keys.maxByOrNull(::qualityRank)
+            val bestUrl = bestKey?.let { qualities[it] } ?: play.m3u8
             KLog.i(
                 TAG,
-                "resolved ${best.title} (${best.durationSec / 60} min, ${qualities.keys})"
+                "resolved ${best.title} (${best.durationSec / 60} min, ${qualities.keys}, playing=$bestKey)"
             )
             DdbbStreamResolver.SourceParse(
                 sourceName = "Rutube",
-                url = play.m3u8,
+                url = bestUrl,
                 headers = headers,
                 qualities = qualities,
-                voiceRows = listOf("Rutube" to play.m3u8),
-                ladders = mapOf(play.m3u8 to qualities)
+                voiceRows = listOf("Rutube" to bestUrl),
+                ladders = mapOf(bestUrl to qualities)
             )
         }
 
@@ -232,6 +235,62 @@ object RutubeApi {
         val info = PlayInfo(m3u8, root.optInt("duration", 0))
         playCache[videoId] = Cached(info)
         return info
+    }
+
+    private val QUALITY_ORDER = listOf("144p", "240p", "360p", "480p", "720p", "1080p", "1440p", "2160p")
+
+    private fun qualityRank(label: String): Int =
+        QUALITY_ORDER.indexOf(label).let { if (it < 0) -1 else it }
+
+    private fun qualityLabel(width: Int, height: Int): String {
+        val byHeight = when {
+            height >= 2000 -> "2160p"
+            height >= 1400 -> "1440p"
+            height >= 1000 -> "1080p"
+            height >= 700 -> "720p"
+            height >= 460 -> "480p"
+            height >= 340 -> "360p"
+            height >= 220 -> "240p"
+            else -> "144p"
+        }
+        val byWidth = when {
+            width >= 3600 -> "2160p"
+            width >= 2500 -> "1440p"
+            width >= 1880 -> "1080p"
+            width >= 1200 -> "720p"
+            width >= 820 -> "480p"
+            width >= 620 -> "360p"
+            width >= 400 -> "240p"
+            else -> "144p"
+        }
+        // 1920x800 must be Full HD, not 800p; 1440x1080 stays 1080p.
+        return if (qualityRank(byWidth) > qualityRank(byHeight)) byWidth else byHeight
+    }
+
+    /**
+     * Width-aware Rutube master parser. Prefers the official `*.rutube.ru`
+     * CDN over the regional `rtbcdn.ru` edge for the same rung: the regional
+     * edge intermittently returns 404 for HLS segments on mobile.
+     */
+    fun parseLadder(master: String, baseUrl: String): Map<String, String> {
+        val lines = master.lineSequence().map { it.trim() }.toList()
+        val best = LinkedHashMap<String, Pair<Int, String>>() // label -> (score, url)
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (!line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) continue
+            val resolution = Regex("""RESOLUTION=(\d+)x(\d+)""").find(line) ?: continue
+            val width = resolution.groupValues[1].toIntOrNull() ?: continue
+            val height = resolution.groupValues[2].toIntOrNull() ?: continue
+            val bandwidth = Regex("""BANDWIDTH=(\d+)""").find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val next = lines.getOrNull(i + 1)?.takeIf { it.isNotBlank() && !it.startsWith("#") } ?: continue
+            val absolute = runCatching { java.net.URI(baseUrl).resolve(next).toString() }.getOrDefault(next)
+            val label = qualityLabel(width, height)
+            // Official Rutube CDN wins over the regional rtbcdn edge.
+            val score = (if (absolute.contains(".rutube.ru/", ignoreCase = true)) 1_000_000 else 0) + bandwidth
+            val current = best[label]
+            if (current == null || score > current.first) best[label] = score to absolute
+        }
+        return best.mapValues { it.value.second }
     }
 
     private fun playHeaders(videoId: String): Map<String, String> = mapOf(
