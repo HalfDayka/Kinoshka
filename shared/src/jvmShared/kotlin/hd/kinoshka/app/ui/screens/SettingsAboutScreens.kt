@@ -403,21 +403,33 @@ fun SettingsScreen(
         onBack = onBack
     ) { topPad ->
         if (rememberTvLayout()) {
+            // Две независимые колонки, а не пары «строка за строкой»: секции
+            // разной высоты больше не оставляют пустые полосы и распределены
+            // равномерно (Внешний вид + Сеть слева, Плеер + Фильтры + О приложении справа).
+            val leftSections = sections.filterIndexed { index, _ -> index == 0 || index == 2 }
+            val rightSections = sections.filterIndexed { index, _ -> index == 1 || index == 3 || index == 4 }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = topPad, start = 24.dp, end = 24.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                items(sections.chunked(2)) { rowSections ->
+                item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
-                        rowSections.forEach { section ->
-                            Box(modifier = Modifier.weight(1f)) { section() }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            leftSections.forEach { section -> section() }
                         }
-                        if (rowSections.size == 1) Spacer(modifier = Modifier.weight(1f))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            rightSections.forEach { section -> section() }
+                        }
                     }
                 }
             }

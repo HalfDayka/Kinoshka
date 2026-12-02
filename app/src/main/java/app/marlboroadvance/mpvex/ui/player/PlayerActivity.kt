@@ -308,6 +308,11 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   internal var pendingAudioTrackIndex: Int? = null
   internal var currentAnimeSourceType: AnimeSourceType = AnimeSourceType.KODIK
   internal var currentAnimeStream: AnimeMediaStream? = null
+  /**
+   * ТВ: секунда конца активного отрезка «Пропустить опенинг/эндинг», пока
+   * пилюля видна. ОК без контролов пропускает отрезок вместо показа панели.
+   */
+  @Volatile internal var tvSkipTarget: Int? = null
 
   /** Headers of the stream about to be loaded; used by the Rust HLS proxy. */
   private var pendingHttpHeaders: Map<String, String> = emptyMap()
@@ -518,6 +523,15 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
     if (isCenter) {
       if (!viewModel.controlsShown.value) {
+        // ТВ: пока видна пилюля «Пропустить опенинг/эндинг», ОК пропускает
+        // отрезок — за 20 секунд пилюли пультом до неё не дойти.
+        if (hd.kinoshka.app.util.isTvDevice(this)) {
+          tvSkipTarget?.let { target ->
+            viewModel.seekTo(target)
+            tvSkipTarget = null
+            return true
+          }
+        }
         viewModel.showControls()
         return true
       }
@@ -526,7 +540,21 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
 
     // On TV the first D-pad press only reveals the controls; the second
     // one navigates/seeks so a stray press cannot skip the video.
+    // Исключение — влево/вправо без интерфейса: это привычная перемотка
+    // на ±10 секунд, контролы для неё показывать не нужно.
     if (!viewModel.controlsShown.value) {
+      if (hd.kinoshka.app.util.isTvDevice(this)) {
+        when (keyCode) {
+          KeyEvent.KEYCODE_DPAD_LEFT -> {
+            viewModel.leftSeek()
+            return true
+          }
+          KeyEvent.KEYCODE_DPAD_RIGHT -> {
+            viewModel.rightSeek()
+            return true
+          }
+        }
+      }
       viewModel.showControls()
       return true
     }

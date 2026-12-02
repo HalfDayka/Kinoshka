@@ -2,7 +2,6 @@ package app.marlboroadvance.mpvex.ui.player.controls
 
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +23,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,15 +31,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import hd.kinoshka.app.util.isTvDevice
 import app.marlboroadvance.mpvex.preferences.AppearancePreferences
 import app.marlboroadvance.mpvex.preferences.AudioPreferences
 import app.marlboroadvance.mpvex.preferences.PlayerPreferences
@@ -60,6 +57,8 @@ import app.marlboroadvance.mpvex.ui.player.controls.components.AnimeTranslationD
 import app.marlboroadvance.mpvex.ui.player.controls.components.CastButton
 import app.marlboroadvance.mpvex.ui.player.controls.components.SkipIntroOverlay
 import app.marlboroadvance.mpvex.ui.player.controls.components.rememberEpisodeSkips
+import app.marlboroadvance.mpvex.ui.player.controls.components.skipTargetAt
+import hd.kinoshka.app.ui.tv.tvFocusable
 import app.marlboroadvance.mpvex.ui.player.controls.components.sheets.toFixed
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
 import hd.kinoshka.app.player.KinoMpvLib as MPVLib
@@ -139,18 +138,21 @@ fun KinoPlayerControls(
       }.toImmutableList()
     }
   }
-
-  // ТВ: после появления штатных контролов переводим фокус на первый
-  // focusable-элемент, чтобы пульт сразу начал ходить по интерфейсу плеера.
-  val isTv = remember(activity) { isTvDevice(activity) }
-  val focusManager = LocalFocusManager.current
-  val controlsShown by viewModel.controlsShown.collectAsState()
-  LaunchedEffect(controlsShown) {
-    if (isTv && controlsShown) {
-      delay(150)
-      runCatching { focusManager.moveFocus(FocusDirection.Next) }
-    }
+  // Пока пилюля «Пропустить …» видна, ОК без интерфейса на ТВ должен
+  // пропускать отрезок, а не просто показывать контролы.
+  val activeSkipTarget = remember(episodeSkips, skipTimingsOk, position) {
+    if (skipTimingsOk) skipTargetAt(episodeSkips, position ?: 0) else null
   }
+  LaunchedEffect(activeSkipTarget?.second) {
+    activity.tvSkipTarget = activeSkipTarget?.second
+  }
+  DisposableEffect(activity) {
+    onDispose { activity.tvSkipTarget = null }
+  }
+
+  // Стартовый фокус на кнопке play/pause ставит сам PlayerControls
+  // (playPauseFocus): здесь дополнительный moveFocus только уводил его
+  // на соседнюю «следующая серия».
   PlayerControls(
     viewModel = viewModel,
     prefs = controlsPreferences,
@@ -335,7 +337,7 @@ private fun NextEpisodeOverlay(
           .size(34.dp)
           .clip(CircleShape)
           .background(MaterialTheme.colorScheme.primary)
-          .clickable(onClick = onPlayNext),
+          .tvFocusable(onClick = onPlayNext, shape = CircleShape, focusedScale = 1f),
         contentAlignment = Alignment.Center,
       ) {
         Icon(
@@ -349,7 +351,7 @@ private fun NextEpisodeOverlay(
         modifier = Modifier
           .size(34.dp)
           .clip(CircleShape)
-          .clickable(onClick = onCancel),
+          .tvFocusable(onClick = onCancel, shape = CircleShape, focusedScale = 1f),
         contentAlignment = Alignment.Center,
       ) {
         Icon(

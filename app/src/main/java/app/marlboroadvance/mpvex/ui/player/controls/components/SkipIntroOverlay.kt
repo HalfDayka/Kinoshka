@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import app.marlboroadvance.mpvex.ui.player.PlayerViewModel
 import hd.kinoshka.app.data.model.EpisodeSkips
 import hd.kinoshka.app.data.source.AnimeStreamResolver
+import hd.kinoshka.app.ui.tv.tvFocusable
 
 /**
  * Загрузка таймингов серии (кэш → догрузка релиза AniLiberty). Вынесена из пилюли,
@@ -50,8 +51,11 @@ fun rememberEpisodeSkips(
     return skips
 }
 
-/** Первые N секунд отрезка показывают пилюлю (дальше пользователь уже смотрит осознанно). */
-const val SKIP_PILL_VISIBLE_SEC = 10
+/**
+ * Первые N секунд отрезка показывают пилюлю (дальше пользователь уже смотрит
+ * осознанно). На ТВ 10 секунд не хватало, чтобы дойти до неё пультом.
+ */
+const val SKIP_PILL_VISIBLE_SEC = 20
 
 /**
  * Цель пропуска на позиции [posSec]: (подпись, секунда конца) или null вне первых
@@ -90,7 +94,15 @@ fun SkipIntroOverlay(
         Surface(
             shape = RoundedCornerShape(50),
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
-            modifier = Modifier.padding(horizontal = 24.dp)
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                // Вся пилюля — одна фокус-цель: пультом видно рамку и ОК
+                // срабатывает по всей кнопке, а не только по иконке 34dp.
+                .tvFocusable(
+                    onClick = { viewModel.seekTo(seekTo) },
+                    shape = RoundedCornerShape(50),
+                    focusedScale = 1.03f,
+                )
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -107,8 +119,7 @@ fun SkipIntroOverlay(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .clickable { viewModel.seekTo(seekTo) },
+                        .background(MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -141,7 +152,13 @@ fun ResumePlaybackOverlay(
         Surface(
             shape = RoundedCornerShape(50),
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
-            modifier = Modifier.padding(horizontal = 24.dp)
+            modifier = Modifier
+                .padding(horizontal = 24.dp)
+                .tvFocusable(
+                    onClick = onResume,
+                    shape = RoundedCornerShape(50),
+                    focusedScale = 1.03f,
+                )
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -158,8 +175,7 @@ fun ResumePlaybackOverlay(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .clickable(onClick = onResume),
+                        .background(MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(

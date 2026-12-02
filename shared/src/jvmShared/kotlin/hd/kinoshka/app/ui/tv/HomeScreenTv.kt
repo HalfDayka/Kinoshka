@@ -1400,7 +1400,6 @@ private fun TvProfileContent(
         state.library.partition { it.kinopoiskId >= ANIME_ID_OFFSET }
     }
     val watchTime = remember(state.library) { state.library.calcWatchTime() }
-    val continueItems = remember(state.library) { state.library.continueWatching(limit = 8) }
     // 0 — ещё не выбирали: следуем за составом библиотеки, как на телефоне.
     var statsAnime by remember(animeItems.size, filmItems.size) {
         mutableStateOf(animeItems.size >= filmItems.size)
@@ -1436,28 +1435,8 @@ private fun TvProfileContent(
                 onAvatarClick = onOpenProfile,
             )
         }
-        // «Продолжить просмотр» — тот же ряд, что на телефоне.
-        if (continueItems.isNotEmpty()) {
-            item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
-                TvRow(
-                    title = "Продолжить просмотр",
-                    items = continueItems,
-                    key = { it.kinopoiskId },
-                ) { libraryItem ->
-                    val progressUi = libraryItem.toWatchProgressUi()
-                    TvPosterCard(
-                        posterUrl = libraryItem.posterUrl,
-                        title = libraryItem.title,
-                        metaText = progressUi?.progressLabel
-                            ?: libraryItem.libraryMetaParts().joinToString("  •  "),
-                        rating = libraryItem.libraryRating(),
-                        progress = progressUi?.progress,
-                        status = libraryItem.status,
-                        onClick = { onOpenHistoryFilm(libraryItem.kinopoiskId) },
-                    )
-                }
-            }
-        }
+        // «Продолжить просмотр» в ТВ-профиле не дублируем: этот ряд есть на
+        // главной, а профиль — статистика и аккаунты.
         // Единый блок статистики с переключателем Кино/Аниме, как мобильная LibraryStatsCard.
         item(key = "stats") {
             Column(modifier = Modifier.fillMaxWidth()) {
