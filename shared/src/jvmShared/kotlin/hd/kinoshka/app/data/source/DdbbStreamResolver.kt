@@ -105,7 +105,9 @@ object DdbbStreamResolver {
      *  picker early; blocking OkHttp calls cannot observe coroutine cancellation, so they run
      *  outside the caller's coroutineScope and their late result is simply ignored. */
     private val auxiliaryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private const val PROVIDER_PROBE_TIMEOUT_MS = 8_000L
+    // 8 s было слишком мало для VPN/мобильной сети: Kodik/Collaps/VideoCDN успевали
+    // ответить уже после отмены, и в пикере оставалась одна Alloha.
+    private const val PROVIDER_PROBE_TIMEOUT_MS = 20_000L
 
     private fun <T> timedAux(block: suspend () -> T): Deferred<T?> =
         auxiliaryScope.async { withTimeoutOrNull(PROVIDER_PROBE_TIMEOUT_MS) { block() } }

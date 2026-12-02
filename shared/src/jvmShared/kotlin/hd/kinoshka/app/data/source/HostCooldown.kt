@@ -15,9 +15,18 @@ object HostCooldown {
     private const val TAG = "HostCooldown"
 
     /** Окно пометки (можно крутить из тестов). Public for unit tests. */
-    var cooldownMs: Long = 3 * 60_000L
+    var cooldownMs: Long = 90_000L
 
     private val downSince = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * Сбрасывает пометки перед явным повтором/новым запросом. Без этого после смены
+     * сети (например, включения VPN) источники ещё несколько минут молча пропускались,
+     * и казалось, что они вообще не работают.
+     */
+    fun reset() {
+        downSince.clear()
+    }
 
     fun shouldSkip(host: String): Boolean {
         val since = downSince[host] ?: return false

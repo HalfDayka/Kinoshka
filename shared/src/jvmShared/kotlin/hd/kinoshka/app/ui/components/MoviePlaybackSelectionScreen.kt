@@ -107,6 +107,7 @@ import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.data.playback.SeriesProgressBridge
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.AllohaApi
+import hd.kinoshka.app.data.source.HostCooldown
 import hd.kinoshka.app.data.source.CustomSource
 import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.WebmasterStreamSources
@@ -230,7 +231,7 @@ private data class MovieEpisodeSource(
     val quality: String?
 )
 
-private const val MOVIE_SOURCE_TIMEOUT_MS = 25_000L
+private const val MOVIE_SOURCE_TIMEOUT_MS = 30_000L
 private const val HDREZKA_SOURCE_TIMEOUT_MS = 45_000L
 private const val RUTUBE_SOURCE_TIMEOUT_MS = 25_000L
 /** Попытки финального резолва: холодный старт успевает догрузить каталог между ними. */
@@ -590,6 +591,9 @@ fun MoviePlaybackSelectionScreen(
     }
 
     fun retrySource(sourceId: String) {
+        // Ручной повтор обязан реально сходить в сеть: иначе после смены Wi-Fi/VPN
+        // хост ещё 90 секунд числился «мёртвым» и источник не возвращался.
+        HostCooldown.reset()
         if (sourceId == PlaybackSources.KODIK) {
             // startKodik игнорирует Loading — сбрасываем состояние перед повтором.
             sourceStatesFlow.update { it - sourceId }
@@ -617,6 +621,9 @@ fun MoviePlaybackSelectionScreen(
 
     LaunchedEffect(request, prefsReady, filmCustoms) {
         if (!prefsReady) return@LaunchedEffect
+        // Новый фильм/новый заход — свежая попытка всех хостов. 3-минутный cooldown
+        // переживал включение VPN и источники выглядели «пропавшими».
+        HostCooldown.reset()
         // Помечаем Loading сразу, чтобы страница не мигала пустотой. Kodik и HDRezka
         // грузятся собственными стартерами (они сами ставят Loading + guard от повтора):
         // предмаркировка здесь глушила их guard, и загрузка не стартовала вообще.
