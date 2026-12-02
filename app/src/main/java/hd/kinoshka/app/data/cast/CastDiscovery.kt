@@ -53,6 +53,27 @@ object CastDiscovery {
         route.supportsControlCategory(MediaControlIntent.CATEGORY_REMOTE_PLAYBACK) ||
             route.supportsControlCategory(remotePlaybackCategory)
 
+    /**
+     * Аудио-маршруты (наушники, колонки, группы) не показываем в списке
+     * телевизоров. В mediarouter 1.9 старый DEVICE_TYPE_BLUETOOTH заменён
+     * набором конкретных типов, поэтому проверяем все аудио-варианты.
+     */
+    fun isAudioRoute(route: MediaRouter.RouteInfo): Boolean = when (route.deviceType) {
+        MediaRouter.RouteInfo.DEVICE_TYPE_SPEAKER,
+        MediaRouter.RouteInfo.DEVICE_TYPE_REMOTE_SPEAKER,
+        MediaRouter.RouteInfo.DEVICE_TYPE_BLUETOOTH_A2DP,
+        MediaRouter.RouteInfo.DEVICE_TYPE_BUILTIN_SPEAKER,
+        MediaRouter.RouteInfo.DEVICE_TYPE_WIRED_HEADSET,
+        MediaRouter.RouteInfo.DEVICE_TYPE_WIRED_HEADPHONES,
+        MediaRouter.RouteInfo.DEVICE_TYPE_USB_HEADSET,
+        MediaRouter.RouteInfo.DEVICE_TYPE_HEARING_AID,
+        MediaRouter.RouteInfo.DEVICE_TYPE_BLE_HEADSET,
+        MediaRouter.RouteInfo.DEVICE_TYPE_HDMI_ARC,
+        MediaRouter.RouteInfo.DEVICE_TYPE_HDMI_EARC,
+        MediaRouter.RouteInfo.DEVICE_TYPE_GROUP -> true
+        else -> false
+    }
+
     /** Подпись под именем устройства в пикере. */
     fun subtitle(route: MediaRouter.RouteInfo): String = when {
         isCastRoute(route) -> "Google Cast"

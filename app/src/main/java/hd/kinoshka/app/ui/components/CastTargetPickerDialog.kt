@@ -160,10 +160,7 @@ fun CastTargetPickerDialog(
             // и раньше попадали в список «Телевизоры». Для каста видео они бесполезны:
             // оставляем ТВ/приставки/компьютеры, аудио-маршруты скрываем.
             val all = allRoutes.filter { route ->
-                !route.isDefault && route.isEnabled &&
-                    route.deviceType != MediaRouter.RouteInfo.DEVICE_TYPE_BLUETOOTH &&
-                    route.deviceType != MediaRouter.RouteInfo.DEVICE_TYPE_SPEAKER &&
-                    route.deviceType != MediaRouter.RouteInfo.DEVICE_TYPE_GROUP
+                !route.isDefault && route.isEnabled && !CastDiscovery.isAudioRoute(route)
             }
             castRoutes = all.sortedWith(
                 compareByDescending<MediaRouter.RouteInfo> { CastDiscovery.isCastRoute(it) }

@@ -325,7 +325,7 @@ object CastDiagnostics {
     private fun deviceTypeLabel(type: Int): String = when (type) {
         MediaRouter.RouteInfo.DEVICE_TYPE_TV -> "TV"
         MediaRouter.RouteInfo.DEVICE_TYPE_SPEAKER -> "SPEAKER"
-        MediaRouter.RouteInfo.DEVICE_TYPE_BLUETOOTH -> "BLUETOOTH"
+        MediaRouter.RouteInfo.DEVICE_TYPE_BLUETOOTH_A2DP -> "BLUETOOTH"
         MediaRouter.RouteInfo.DEVICE_TYPE_AUDIO_VIDEO_RECEIVER -> "AV_RECEIVER"
         MediaRouter.RouteInfo.DEVICE_TYPE_TABLET -> "TABLET"
         MediaRouter.RouteInfo.DEVICE_TYPE_TABLET_DOCKED -> "TABLET_DOCKED"

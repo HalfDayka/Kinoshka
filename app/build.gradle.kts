@@ -25,9 +25,9 @@ android {
     defaultConfig {
         applicationId = "hd.kinoshka.app"
         minSdk = 26
-        targetSdk = 37
-        versionCode = 91
-        versionName = "1.2.1-beta.18"
+        targetSdk = 35
+        versionCode = 93
+        versionName = "1.2.1-beta.20"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -299,7 +299,7 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
 
     // Chromecast: отправка текущего потока на ТВ (тянет mediarouter для диалога выбора).
-    implementation("com.google.android.gms:play-services-cast-framework:21.4.0")
+    implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
 
     implementation("androidx.media:media:1.8.0")
     implementation(files("libs/mpv-android-lib-v0.0.1.aar"))
