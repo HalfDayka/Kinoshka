@@ -73,7 +73,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
-import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.framework.CastContext
 import hd.kinoshka.app.data.cast.CastDiagnostics
@@ -103,16 +102,15 @@ fun CastTargetPickerDialog(
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
     val mediaRouter = remember(appContext) { MediaRouter.getInstance(appContext) }
-    // CastContext регистрирует Cast-провайдер и знает mergedSelector (категория
-    // default-receiver + app id из CastOptions). Без него MediaRouter видел
-    // только Bluetooth-наушники и не запускал поиск ТВ.
+    // CastContext.mergedSelector — официальный селектор SDK (категория
+    // default-receiver). Именно он запускает mDNS-discovery. Раньше сюда
+    // добавляли ещё remote playback; MediaRouteSelector требует совпадения
+    // ВСЕХ категорий, поэтому Cast-маршрут ТВ не проходил и список был пуст.
     val discoverySelector = remember(appContext) {
-        val builder = MediaRouteSelector.Builder()
-        CastDiscovery.discoverySelector.controlCategories.forEach { builder.addControlCategory(it) }
-        runCatching {
-            CastContext.getSharedInstance(appContext).mergedSelector?.controlCategories
-        }.getOrNull()?.forEach { builder.addControlCategory(it) }
-        builder.build()
+        runCatching { CastContext.getSharedInstance(appContext).mergedSelector }
+            .getOrNull()
+            ?.takeIf { it.controlCategories.isNotEmpty() }
+            ?: CastDiscovery.discoverySelector
     }
     var refreshTick by remember { mutableIntStateOf(0) }
 

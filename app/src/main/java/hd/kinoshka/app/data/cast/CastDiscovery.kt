@@ -26,25 +26,21 @@ object CastDiscovery {
     private val remotePlaybackCategory: String =
         CastMediaControlIntent.categoryForRemotePlayback()
 
-    /** Селектор для системного chooser'а: все реально кастуемые маршруты. */
+    /**
+     * Селектор для системного chooser'а. Только категория Cast: MediaRouteSelector
+     * требует, чтобы маршрут поддерживал ВСЕ категории селектора, поэтому
+     * добавление remote playback рядом с Cast отсекало обычные ТВ.
+     */
     val selector: MediaRouteSelector = MediaRouteSelector.Builder()
         .addControlCategory(receiverCategory)
-        .addControlCategory(remotePlaybackCategory)
-        .addControlCategory(MediaControlIntent.CATEGORY_REMOTE_PLAYBACK)
         .build()
 
     /**
-     * Селектор для прослушивания списка. Здесь нельзя использовать «голый»
-     * префикс CATEGORY_CAST: MediaRouter не матчит маршруты по префиксу, и
-     * Cast-провайдер вообще не начинал discovery — системный Google Cast видел
-     * ТВ, а приложение нет. Поэтому просим реальную категорию default-receiver
-     * (её рекламирует Android TV/Chromecast) плюс remote playback для зеркалинга.
+     * Discovery-селектор по умолчанию — широкий EMPTY: он не сужает выдачу
+     * MediaRouter, а Cast-провайдер всё равно запускает mDNS-поиск. Основной
+     * селектор берём из CastContext.mergedSelector в пикере.
      */
-    val discoverySelector: MediaRouteSelector = MediaRouteSelector.Builder()
-        .addControlCategory(receiverCategory)
-        .addControlCategory(remotePlaybackCategory)
-        .addControlCategory(MediaControlIntent.CATEGORY_REMOTE_PLAYBACK)
-        .build()
+    val discoverySelector: MediaRouteSelector = MediaRouteSelector.EMPTY
 
     fun isCastRoute(route: MediaRouter.RouteInfo): Boolean =
         route.supportsControlCategory(receiverCategory) || route.controlFilters.any { filter ->
