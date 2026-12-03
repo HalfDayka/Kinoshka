@@ -956,6 +956,18 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     }
     val headers = pendingHttpHeaders
     if (headers.isEmpty()) return null
+    // Providers whose CDN accepts mpv's own `http-header-fields` on every nested request are
+    // loaded directly. The loopback proxy is only needed where a redirect/handshake has to be
+    // reproduced in-process; for these hosts it currently answers mpv's HLS keepalive with 400.
+    val directHeaderHost = runCatching { java.net.URI(loadUrl).host }.getOrNull()?.lowercase()
+    if (directHeaderHost != null &&
+      (directHeaderHost.endsWith(".userplay.live") ||
+        directHeaderHost == "userplay.live" ||
+        directHeaderHost.endsWith(".interkh.com") ||
+        directHeaderHost == "interkh.com")
+    ) {
+      return null
+    }
     // The proxy itself decides whether the URL is HLS; forceHls covers
     // extensionless Kodik/Alloha playlists.
     val extensionless = !loadUrl.substringBefore('?').substringBefore('#')

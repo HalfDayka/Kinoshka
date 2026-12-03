@@ -64,7 +64,10 @@ const CORS_ALLOW_METHODS: &str = "GET, OPTIONS";
 const ROUTE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Hard upper bound for the route map. The oldest (least recently used) route
 /// is evicted when a registration would exceed the cap.
-const MAX_ROUTES: usize = 8192;
+// A single Collaps master expands into one nested route per video/audio segment; a
+// feature-length title needs >8k routes before playback even starts. The old 8k cap
+// evicted the EDL/master routes that mpv had not opened yet (HTTP 404 from loopback).
+const MAX_ROUTES: usize = 65_536;
 
 static ROUTE_COUNTER: AtomicU64 = AtomicU64::new(1);
 

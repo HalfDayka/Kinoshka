@@ -1732,6 +1732,10 @@ private suspend fun resolveMoviePick(
                 rawLadder
             }
         val bestKey = QUALITY_PREFERENCE_DESC.firstOrNull { ladder.containsKey(it) } ?: ladder.keys.firstOrNull() ?: "Auto"
+        val playbackHeaders =
+            if (option.sourceId == PlaybackSources.COLLAPS) {
+                WebmasterStreamSources.ensureCollapsUserAgent(headers)
+            } else headers
         val stream = videoHubStream?.copy(quality = bestKey)
             ?: allohaStream?.copy(quality = bestKey)
             ?: AnimeMediaStream(
@@ -1739,7 +1743,7 @@ private suspend fun resolveMoviePick(
                 // player resolves the best concrete rung (an EDL for Collaps) from `qualities`.
                 url = targetUrl,
                 qualities = ladder,
-                headers = headers,
+                headers = playbackHeaders,
                 quality = bestKey,
                 audioTrackIndex = pickedEp?.audioTrackIndex
             )

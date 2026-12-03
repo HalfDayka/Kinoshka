@@ -160,11 +160,16 @@ object MovieNativeLauncher {
                             catalogue
                         }
                         val bestKey = QUALITY_PREFERENCE_DESC.firstOrNull { qualities.containsKey(it) }
+                        val baseHeaders = allohaDirect?.headers ?: harvested.headers
+                        val playbackHeaders =
+                            if (harvested.sourceName.equals("collaps", ignoreCase = true)) {
+                                WebmasterStreamSources.ensureCollapsUserAgent(baseHeaders)
+                            } else baseHeaders
                         val stream = AnimeMediaStream(
                             // Original master stays the fallback/cast target; Auto in the player
                             // picks the best concrete rung (Collaps EDL).
                             url = allohaDirect?.url ?: ep.playerUrl,
-                            headers = allohaDirect?.headers ?: harvested.headers,
+                            headers = playbackHeaders,
                             qualities = qualities,
                             quality = bestKey ?: "Auto",
                             audioTrackIndex = collapsAudioIndex
@@ -405,12 +410,16 @@ object MovieNativeLauncher {
                         baseLadder
                     }
                     val best = QUALITY_PREFERENCE_DESC.firstOrNull { ladder.containsKey(it) }
+                    val playbackHeaders =
+                        if (translation.source == AnimeSourceType.COLLAPS) {
+                            WebmasterStreamSources.ensureCollapsUserAgent(headers)
+                        } else headers
                     translation to AnimeMediaStream(
                         // Original provider URL stays the fallback/cast target; Auto resolves
                         // the concrete rung (Collaps EDL) from the ladder.
                         url = rawUrl,
                         qualities = ladder,
-                        headers = headers,
+                        headers = playbackHeaders,
                         quality = best ?: "Auto"
                     )
                 } else {

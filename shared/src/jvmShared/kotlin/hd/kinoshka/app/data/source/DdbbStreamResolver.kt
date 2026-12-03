@@ -1274,7 +1274,13 @@ object DdbbStreamResolver {
             if (System.currentTimeMillis() - entry.timestamp < playersCacheTtlMs) return entry.data
             playersCache.remove(kinopoiskId)
         }
-        val result = fetchDdbbPlayers(kinopoiskId)
+        // Kinobox/linkpp answers from networks where ddbb.lol is filtered, and carries the
+        // same Collaps/Turbo embeds. Prefer it; ddbb stays as a fallback for titles the
+        // gateway does not know (or when p.linkpp.ink itself is down).
+        var result = runCatching { LinkppApi.embedPlayers(kinopoiskId) }
+            .onFailure { KLog.w(TAG, "linkpp players failed", it) }
+            .getOrDefault(emptyList())
+        if (result.isEmpty()) result = fetchDdbbPlayers(kinopoiskId)
         if (result.isNotEmpty()) {
             playersCache[kinopoiskId] = CacheEntry(result, System.currentTimeMillis())
         }

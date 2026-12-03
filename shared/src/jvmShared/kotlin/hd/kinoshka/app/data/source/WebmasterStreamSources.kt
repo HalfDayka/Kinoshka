@@ -64,6 +64,16 @@ object WebmasterStreamSources {
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
+    /**
+     * Collaps' CDN signs every segment for the User-Agent that fetched the master. The master
+     * fetch here falls back to [USER_AGENT], and mpv must send that same value on segments -
+     * without it mpv's default UA gets HTTP 410. Public because the player builds the final
+     * header map outside this object.
+     */
+    fun ensureCollapsUserAgent(headers: Map<String, String>): Map<String, String> =
+        if (headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) headers
+        else headers + ("User-Agent" to USER_AGENT)
+
     /** Best-first rung order, mirroring DdbbStreamResolver.directLadderPreference plus rezka's labels. */
     private val LADDER_PREFERENCE = listOf("2160p", "1440p", "1080p Ultra", "1080p", "720p", "480p", "360p", "240p")
 
@@ -92,7 +102,11 @@ object WebmasterStreamSources {
             if (System.currentTimeMillis() - entry.at < COLLAPS_LADDER_TTL_MS) return@withContext entry.ladder
             collapsLadderCache.remove(key)
         }
-        val master = fetchHtml(masterUrl, headers["Referer"]) ?: return@withContext null
+        // The CDN signs the master for the User-Agent that fetched it; mpv must send the SAME
+        // UA on segments, so the ladder request has to use the playback headers' UA instead
+        // of this object's browser UA. A mismatch surfaces as HTTP 410 on every segment.
+        val masterUa = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+        val master = fetchHtml(masterUrl, headers["Referer"], masterUa) ?: return@withContext null
         val lines = master.lines()
         val audioMedia = lines.mapNotNull { line ->
             if (!line.startsWith("#EXT-X-MEDIA:") || !line.contains("TYPE=AUDIO")) return@mapNotNull null
@@ -125,13 +139,14 @@ object WebmasterStreamSources {
             if (label !in variants) variants[label] = absolute
         }
         if (variants.isEmpty()) return@withContext null
-        val ordered = variants.entries
-            .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
-        val built = LinkedHashMap<String, String>()
-        for ((label, videoUrl) in ordered) built[label] = collapsEdl(videoUrl, audio)
-        if (built.isEmpty()) return@withContext null
+        // Play the provider's master verbatim through the HLS loopback proxy. An edl://
+        // composite is not an option: mpv does not forward user-agent/http-header-fields to
+        // the streams inside EDL, and this CDN answers every segment with 410 unless the UA
+        // matches the one that fetched the master. The proxy keeps that UA on playlist and
+        // segment requests; the quality menu therefore exposes the master's own ABR.
+        val built = linkedMapOf("Auto" to masterUrl)
         collapsLadderCache[key] = LadderCacheEntry(built, System.currentTimeMillis())
-        KLog.i(TAG, "collaps quality ladder: ${built.keys} audio=$audioIndex edl=${audio != null}")
+        KLog.i(TAG, "collaps quality ladder: master-only audio=$audioIndex")
         built
     }
 
@@ -165,8 +180,8 @@ object WebmasterStreamSources {
         httpClient.newBuilder().followRedirects(false).build()
     }
 
-    private fun buildGet(url: String, referer: String?): Request =
-        Request.Builder().url(url).addHeader("User-Agent", USER_AGENT)
+    private fun buildGet(url: String, referer: String?, userAgent: String? = null): Request =
+        Request.Builder().url(url).addHeader("User-Agent", userAgent ?: USER_AGENT)
             // Bare-UA requests get refused by the WAFs in front of these hosts; the Accept /
             // Accept-Language pair is what Lampa's browser context sends implicitly.
             .addHeader("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -180,18 +195,24 @@ object WebmasterStreamSources {
             ?.toString()
             ?.let { if (it.startsWith("http://")) "https://${it.removePrefix("http://")}" else it }
 
-    private fun fetchHtml(url: String, referer: String?): String? = fetchHtmlTracked(url, referer)?.second
+    private fun fetchHtml(url: String, referer: String?, userAgent: String? = null): String? =
+        fetchHtmlTracked(url, referer, userAgent = userAgent)?.second
 
     /** Returns (final post-redirect URL, html). Callers that build follow-up paths against the
      *  serving host (voidboost ladder iframes) need the final URL, not the requested one. */
-    private fun fetchHtmlTracked(url: String, referer: String?, depth: Int = 0): Pair<String, String>? {
+    private fun fetchHtmlTracked(
+        url: String,
+        referer: String?,
+        depth: Int = 0,
+        userAgent: String? = null
+    ): Pair<String, String>? {
         val host = runCatching { java.net.URI(url).host }.getOrNull() ?: url.take(60)
         if (host.contains('.') && HostCooldown.shouldSkip(host)) {
             KLog.i(TAG, "fetch $host skipped (cooldown)")
             return null
         }
         return try {
-            redirectlessClient.newCall(buildGet(url, referer)).execute().use { response ->
+            redirectlessClient.newCall(buildGet(url, referer, userAgent)).execute().use { response ->
                 when {
                     response.isRedirect -> {
                         val location = response.header("Location")
@@ -207,7 +228,7 @@ object WebmasterStreamSources {
                                 } else {
                                     KLog.i(TAG, "fetch $host: HTTP ${response.code} -> " +
                                         (runCatching { java.net.URI(target).host }.getOrNull() ?: target))
-                                    return fetchHtmlTracked(target, referer, depth + 1)
+                                    return fetchHtmlTracked(target, referer, depth + 1, userAgent)
                                 }
                             }
                         }
