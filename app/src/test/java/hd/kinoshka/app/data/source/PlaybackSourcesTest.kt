@@ -24,16 +24,19 @@ class PlaybackSourcesTest {
     }
 
     @Test
-    fun `movie picker covers kodik and all direct providers`() {
-        assertTrue(PlaybackSources.MOVIE_IDS.contains(PlaybackSources.KODIK))
-        listOf(
-            PlaybackSources.TURBO,
-            PlaybackSources.VIDEOCDN,
-            PlaybackSources.COLLAPS,
-            PlaybackSources.VOIDBOOST,
-            PlaybackSources.ALLOHA,
-            PlaybackSources.VIDEOHUB
-        ).forEach { assertTrue(PlaybackSources.MOVIE_IDS.contains(it)) }
+    fun `movie picker covers kodik and the no-vpn direct providers`() {
+        // Dead/VPN-only providers stay in the registry (and in Settings), but the picker no
+        // longer auto-loads them: it only races the sources that work without a VPN.
+        assertEquals(
+            listOf(
+                PlaybackSources.KODIK,
+                PlaybackSources.RUTUBE,
+                PlaybackSources.COLLAPS,
+                PlaybackSources.ALLOHA,
+                PlaybackSources.VIDEOHUB
+            ),
+            PlaybackSources.MOVIE_IDS
+        )
     }
 
     @Test

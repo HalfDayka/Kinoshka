@@ -87,14 +87,26 @@ def main() -> int:
     movie.add_argument("--series", action="store_true")
     movie.add_argument("--all", action="store_true", help="also probe dead/VPN-only sources")
 
+    alloha = sub.add_parser("alloha")
+    alloha.add_argument("url")
+
+    collaps = sub.add_parser("collaps")
+    collaps.add_argument("url")
+    collaps.add_argument("--headers", default="")
+
     adult = sub.add_parser("adult")
     adult.add_argument("--title", required=True)
     adult.add_argument("--ru", default="")
     adult.add_argument("--provider", default="HENTFLIX")
 
     open_cmd = sub.add_parser("open")
-    open_cmd.add_argument("screen", choices=["details", "anime", "anime_picker"])
+    open_cmd.add_argument("screen", choices=["details", "anime", "anime_picker", "movie_picker"])
     open_cmd.add_argument("id", type=int)
+    open_cmd.add_argument("--source", default="", help="movie_picker: COLLAPS/ALLOHA/...")
+    open_cmd.add_argument("--dub", default="", help="movie_picker: dub title substring")
+    open_cmd.add_argument("--season", type=int, default=1)
+    open_cmd.add_argument("--ep", type=int, default=1)
+    open_cmd.add_argument("--direct", action="store_true", help="movie_picker: bypass PENDING host")
 
     play = sub.add_parser("play")
     play.add_argument("url")
@@ -126,13 +138,31 @@ def main() -> int:
         if args.all:
             query["all"] = "1"
         print_json(request("/movie", query, timeout=60))
+    elif args.command == "alloha":
+        print_json(request("/alloha", {"url": args.url}, timeout=90))
+    elif args.command == "collaps":
+        query = {"url": args.url}
+        if args.headers:
+            query["headers"] = args.headers
+        print_json(request("/collaps", query, timeout=60))
     elif args.command == "adult":
         query = {"title": args.title, "provider": args.provider}
         if args.ru:
             query["ru"] = args.ru
         print_json(request("/adult", query, timeout=90))
     elif args.command == "open":
-        print(request("/open", {"screen": args.screen, "id": str(args.id)}))
+        query = {"screen": args.screen, "id": str(args.id)}
+        if args.source:
+            query["source"] = args.source
+        if args.dub:
+            query["dub"] = args.dub
+        if args.season != 1:
+            query["season"] = str(args.season)
+        if args.ep != 1:
+            query["ep"] = str(args.ep)
+        if args.direct:
+            query["direct"] = "1"
+        print(request("/open", query))
     elif args.command == "play":
         query = {"url": args.url, "title": args.title}
         if args.headers:

@@ -18,6 +18,7 @@ import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.HentaiProvider
 import hd.kinoshka.app.data.source.HentaiStreamResolver
 import hd.kinoshka.app.data.source.PlaybackSources
+import hd.kinoshka.app.data.source.WebmasterStreamSources
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -95,6 +96,8 @@ object DebugBridge {
                 }
                 "/resolve" -> resolve(session.parameters)
                 "/movie" -> movie(session.parameters)
+                "/alloha" -> alloha(session.parameters)
+                "/collaps" -> collaps(session.parameters)
                 "/adult" -> adult(session.parameters)
                 "/open" -> open(session.parameters)
                 "/play" -> play(session.parameters)
@@ -204,6 +207,48 @@ object DebugBridge {
         }.toString(2))
     }
 
+    private fun alloha(params: Map<String, List<String>>): Response {
+        val iframe = params["url"]?.firstOrNull().orEmpty()
+        if (iframe.isBlank()) return text(400, "url required")
+        val stream = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(60_000L) {
+                DdbbStreamResolver.resolveAllohaIframe(iframe)
+            }
+        }
+        if (stream == null) {
+            return json(JSONObject().apply {
+                put("url", iframe)
+                put("stream", JSONObject.NULL)
+            }.toString(2))
+        }
+        return json(JSONObject().apply {
+            put("url", iframe)
+            put("streamUrl", stream.url)
+            put("quality", stream.quality)
+            put("qualities", JSONObject(stream.qualities as Map<*, *>))
+            put("headers", JSONObject(stream.headers as Map<*, *>))
+        }.toString(2))
+    }
+
+    private fun collaps(params: Map<String, List<String>>): Response {
+        val url = params["url"]?.firstOrNull().orEmpty()
+        if (url.isBlank()) return text(400, "url required")
+        val headers = params["headers"]?.firstOrNull().orEmpty()
+            .split('|').mapNotNull { pair ->
+                val i = pair.indexOf('=')
+                if (i <= 0) null else pair.substring(0, i) to pair.substring(i + 1)
+            }.toMap()
+        val ladder = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(30_000L) {
+                WebmasterStreamSources.collapsQualityLadder(url, 0, headers)
+            }
+        }.orEmpty()
+        return json(JSONObject().apply {
+            put("url", url)
+            put("qualities", JSONObject(ladder as Map<*, *>))
+        }.toString(2))
+    }
+
     private fun adult(params: Map<String, List<String>>): Response {
         val title = params["title"]?.firstOrNull().orEmpty()
         if (title.isBlank()) return text(400, "title required")
@@ -267,6 +312,29 @@ object DebugBridge {
                     }
                 )
                 text(200, "opening anime_picker/$id")
+            }
+            "movie_picker" -> {
+                // Drives the real picker -> resolve -> player path without taps. The picker
+                // consumes the queued source once its catalog settles (see MoviePickerDebug).
+                if (id <= 0) return text(400, "id required (kinopoisk id)")
+                val source = params["source"]?.firstOrNull()?.takeIf { it.isNotBlank() }
+                    ?.uppercase() ?: PlaybackSources.COLLAPS
+                hd.kinoshka.app.data.diagnostics.MoviePickerDebug.request(
+                    kinopoiskId = id,
+                    sourceId = source,
+                    dubTitle = params["dub"]?.firstOrNull(),
+                    season = params["season"]?.firstOrNull()?.toIntOrNull() ?: 1,
+                    episode = params["ep"]?.firstOrNull()?.toIntOrNull() ?: 1,
+                    forceDirect = params["direct"]?.firstOrNull() in setOf("1", "true"),
+                )
+                DebugState.event("debug bridge: movie auto-pick requested kp=$id source=$source")
+                ctx.startActivity(
+                    Intent(ctx, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        putExtra("debug_open_details", id)
+                    }
+                )
+                text(200, "opening movie_picker/$id source=$source")
             }
             else -> text(400, "unknown screen $screen")
         }

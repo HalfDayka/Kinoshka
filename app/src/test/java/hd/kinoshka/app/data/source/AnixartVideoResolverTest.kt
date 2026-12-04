@@ -65,14 +65,14 @@ class AnixartVideoResolverTest {
     }
 
     @Test
-    fun `kodik hosts resolve last`() {
+    fun `kodik hosts resolve first`() {
         val sources = listOf(
             AnixartVideoResolver.VideoSource(7, "Kodik"),
             AnixartVideoResolver.VideoSource(1, "Sibnet"),
             AnixartVideoResolver.VideoSource(218, "Libria")
         )
         val ordered = AnixartVideoResolver.orderSourcesForResolve(sources)
-        assertEquals(listOf(1, 218, 7), ordered.map { it.id })
+        assertEquals(listOf(7, 1, 218), ordered.map { it.id })
     }
 
     @Test

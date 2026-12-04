@@ -427,7 +427,11 @@ fun MoviePlaybackSelectionScreen(
     }
 
     fun applyDirectParses(parses: List<DdbbStreamResolver.SourceParse>) {
-        directParses = parses
+        // Merge by provider instead of replacing: bulk, HDRezka and Rutube finish
+        // independently, and a late single-provider result must not drop the others from the
+        // resolver snapshot.
+        val replaced = parses.map { it.sourceName }.toSet()
+        directParses = directParses.filterNot { it.sourceName in replaced } + parses
         val bySource = parses.groupBy { parse ->
             PlaybackSources.ddbbSourceNameToId(parse.sourceName) ?: parse.sourceName.uppercase()
         }
@@ -458,6 +462,10 @@ fun MoviePlaybackSelectionScreen(
         val sourceId = PlaybackSources.ddbbSourceNameToId(parse.sourceName) ?: parse.sourceName.uppercase()
         if (sourceId in disabled) return
         val options = optionsFromParse(parse, isSeries)
+        // The visible rows and the resolver snapshot must advance together: allSettled can
+        // flip when the LAST partial source arrives, before startBulk() stores the full list.
+        // A tap in that window used to resolve with an empty stale snapshot and fail.
+        directParses = directParses.filterNot { it.sourceName == parse.sourceName } + parse
         sourceStatesFlow.update { current ->
             if (current[sourceId] is MovieSourceLoadState.Ready) current
             else current + (
@@ -1088,10 +1096,10 @@ fun MoviePlaybackSelectionScreen(
         }
     }
 
-    fun launchOrResolve(option: MoviePickerOption, season: Int, number: Int) {
+    fun launchOrResolve(option: MoviePickerOption, season: Int, number: Int, ignoreDeferred: Boolean = false) {
         // Двойной тап по строке источника: первый резолв уже идёт.
         if (isResolvingStream) return
-        val deferredHost = onDeferredPlay
+        val deferredHost = if (ignoreDeferred) null else onDeferredPlay
         if (deferredHost != null) {
             // Snapshot before dismissal: the picker's source states stop updating once the
             // player replaces this screen, and the resolver must see the data the user tapped.
@@ -1117,6 +1125,41 @@ fun MoviePlaybackSelectionScreen(
             return
         }
         resolveAndPlay(option, season, number)
+    }
+
+    /**
+     * Debug bridge hook: when a scripted launch requested a source, wait for the real catalog
+     * to settle and then run the same [launchOrResolve] a tapped row uses. Inert unless the
+     * debug bridge explicitly queued a request.
+     */
+    LaunchedEffect(allSettled, allOptions, request.kinopoiskId) {
+        val auto = hd.kinoshka.app.data.diagnostics.MoviePickerDebug.pending ?: return@LaunchedEffect
+        if (auto.kinopoiskId != request.kinopoiskId) return@LaunchedEffect
+        if (!allSettled) return@LaunchedEffect
+        val option = allOptions
+            .filter { it.sourceId.equals(auto.sourceId, ignoreCase = true) }
+            .firstOrNull { opt ->
+                auto.dubTitle == null || opt.dubTitle.contains(auto.dubTitle, ignoreCase = true)
+            }
+        if (option == null) {
+            hd.kinoshka.app.data.diagnostics.MoviePickerDebug.clear()
+            hd.kinoshka.app.data.diagnostics.MoviePickerDebug.report(
+                "no ${auto.sourceId} option (loaded=${allOptions.map { it.sourceId }.distinct()})"
+            )
+            return@LaunchedEffect
+        }
+        val season = option.episodes.firstOrNull { it.number == auto.episode }?.season
+            ?: option.episodes.firstOrNull()?.season
+            ?: 1
+        val number = option.episodes.firstOrNull { it.season == season && it.number == auto.episode }?.number
+            ?: option.episodes.firstOrNull { it.season == season }?.number
+            ?: 1
+        hd.kinoshka.app.data.diagnostics.MoviePickerDebug.clear()
+        hd.kinoshka.app.data.diagnostics.MoviePickerDebug.report(
+            "picked ${option.sourceId} '${option.dubTitle}' S${season}E$number" +
+                if (auto.forceDirect) " (direct launch)" else ""
+        )
+        launchOrResolve(option, season, number, ignoreDeferred = auto.forceDirect)
     }
 
     fun handleBack() {

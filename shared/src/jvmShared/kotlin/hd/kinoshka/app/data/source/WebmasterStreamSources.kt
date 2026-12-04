@@ -139,14 +139,16 @@ object WebmasterStreamSources {
             if (label !in variants) variants[label] = absolute
         }
         if (variants.isEmpty()) return@withContext null
-        // Play the provider's master verbatim through the HLS loopback proxy. An edl://
-        // composite is not an option: mpv does not forward user-agent/http-header-fields to
-        // the streams inside EDL, and this CDN answers every segment with 410 unless the UA
-        // matches the one that fetched the master. The proxy keeps that UA on playlist and
-        // segment requests; the quality menu therefore exposes the master's own ABR.
-        val built = linkedMapOf("Auto" to masterUrl)
+        // mpv forwards the active User-Agent/http-header-fields to requests inside edl://
+        // (verified on-device). The old master-only path failed: mpv's HLS demuxer could not
+        // parse the provider master, while the private variant + audio playlists work.
+        val ordered = variants.entries
+            .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
+        val built = LinkedHashMap<String, String>()
+        for ((label, videoUrl) in ordered) built[label] = collapsEdl(videoUrl, audio)
+        if (built.isEmpty()) return@withContext null
         collapsLadderCache[key] = LadderCacheEntry(built, System.currentTimeMillis())
-        KLog.i(TAG, "collaps quality ladder: master-only audio=$audioIndex")
+        KLog.i(TAG, "collaps quality ladder: ${built.keys} audio=$audioIndex edl=${audio != null}")
         built
     }
 

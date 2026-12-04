@@ -503,6 +503,15 @@ fun DetailsScreen(
         load(filmId)
     }
 
+    // Debug bridge: open the real movie picker for a scripted launch without taps. The
+    // request is consumed by the picker, which then resolves the selected source normally.
+    LaunchedEffect(filmId) {
+        val auto = hd.kinoshka.app.data.diagnostics.MoviePickerDebug.pending
+        if (auto != null && auto.kinopoiskId == filmId) {
+            activeMovieSelection = true
+        }
+    }
+
     KinoBackHandler {
         when {
             showComments -> showComments = false

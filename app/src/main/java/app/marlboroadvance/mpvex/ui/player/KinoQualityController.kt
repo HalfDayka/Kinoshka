@@ -23,7 +23,16 @@ class KinoQualityController(
   fun autoQualityRungUrl(stream: AnimeMediaStream): String =
     QUALITY_PREFERENCE_DESC.firstNotNullOfOrNull { q ->
       stream.qualities[q]?.takeIf(::isPlayableStreamUrl)
-    } ?: stream.url
+    }
+      // Collaps/master ladders may expose real heights like 530p/270p that are not in the
+      // standard preference list. Pick the highest remaining concrete rung instead of
+      // falling back to the unparseable provider master.
+      ?: stream.qualities.entries
+        .filter { it.key != "Auto" }
+        .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
+        .firstOrNull { isPlayableStreamUrl(it.value) }
+        ?.value
+      ?: stream.url
 
   fun autoPlaybackUrl(stream: AnimeMediaStream): String =
     if (stream.qualities.values.any { it.startsWith("edl://") }) autoQualityRungUrl(stream)

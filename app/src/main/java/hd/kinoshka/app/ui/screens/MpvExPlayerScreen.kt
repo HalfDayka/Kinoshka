@@ -68,7 +68,16 @@ fun MpvExPlayerScreen(
             val autoUrl = if (qualities.values.any { it.startsWith("edl://") }) {
                 QUALITY_PREFERENCE_DESC.firstNotNullOfOrNull { q ->
                     qualities[q]?.takeIf { it.startsWith("edl://") }
-                } ?: streamUrl
+                }
+                    // Collaps exposes real heights (530p/270p) that are absent from the
+                    // standard preference list. Falling back to streamUrl here would load the
+                    // provider master playlist, which mpv cannot parse - pick the highest
+                    // concrete EDL rung instead.
+                    ?: qualities.entries
+                        .filter { it.key != "Auto" && it.value.startsWith("edl://") }
+                        .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
+                        .firstOrNull()?.value
+                    ?: streamUrl
             } else {
                 streamUrl
             }

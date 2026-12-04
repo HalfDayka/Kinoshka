@@ -972,9 +972,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     val directHeaderHost = runCatching { java.net.URI(loadUrl).host }.getOrNull()?.lowercase()
     if (directHeaderHost != null &&
       (directHeaderHost.endsWith(".userplay.live") ||
-        directHeaderHost == "userplay.live" ||
-        directHeaderHost.endsWith(".interkh.com") ||
-        directHeaderHost == "interkh.com")
+        directHeaderHost == "userplay.live")
     ) {
       return null
     }
@@ -1115,7 +1113,12 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     selectedTranslationId: String?,
     requestedQuality: String,
   ) {
-    val currentQuality = requestedQuality.ifBlank { "Auto" }
+    val currentQuality = requestedQuality
+      // A stored preference like 1080p may not exist in this provider's ladder (Collaps
+      // exposes 530p/270p). Passing it through loaded the unplayable master URL; clamp it
+      // to Auto so the concrete-rung fallback runs.
+      .takeIf { it != "Auto" && stream.qualities.containsKey(it) }
+      ?: "Auto"
     // Launch-time usage: the voiceover the movie starts under counts toward the memory.
     translations.firstOrNull { it.translationId == selectedTranslationId }?.let {
       recordPlaybackUsage(it.source, it.title, dubMemoryMediaKey())
