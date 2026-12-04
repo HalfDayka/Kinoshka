@@ -58,7 +58,7 @@ object AnixartVideoResolver {
 
     private const val LISTING_TTL_MS = 10 * 60 * 1000L
     private const val NEGATIVE_TTL_MS = 3 * 60 * 1000L
-    private const val MAX_PARALLEL = 5
+    private const val MAX_PARALLEL = 8
 
     /**
      * The working baproxy mirror resolves through plain system DNS in ~0.2s; the global
@@ -265,7 +265,7 @@ object AnixartVideoResolver {
      */
     suspend fun findReleaseId(titles: List<String>): Int? = withContext(Dispatchers.IO) {
         val candidates = titles.mapNotNull { it.trim().takeIf { t -> t.isNotEmpty() } }
-            .distinct().take(3)
+            .distinct().take(8)
         if (candidates.isEmpty()) return@withContext null
         val cacheKey = candidates.joinToString("|").lowercase()
         releaseIdCache[cacheKey]?.let { entry ->
@@ -275,28 +275,50 @@ object AnixartVideoResolver {
             releaseIdCache.remove(cacheKey)
         }
 
-        val normed = candidates.map { TitleMatching.normalizeTitle(it) }.filter { it.isNotEmpty() }
-        if (normed.isEmpty()) return@withContext null
         var found: Int? = null
+        var sawSearchResponse = false
         for (query in candidates) {
             val resp = postSearchJson(query) ?: continue
             if (resp.optInt("code", -1) != 0) continue
+            sawSearchResponse = true
             val hits = resp.optJSONArray("releases") ?: resp.optJSONArray("content") ?: continue
+            // Anixart uses title_ru/title_original/title_en/name_ru; exact equality alone
+            // missed "Фрирен, провожающая в последний путь" and similar long localized titles.
+            // Score every visible title with the same matcher used for Shikimori/Kodik.
+            val views = mutableListOf<TitleMatching.CandidateView>()
             for (i in 0 until hits.length()) {
                 val hit = hits.optJSONObject(i) ?: continue
                 val id = hit.optInt("id", 0)
                 if (id <= 0) continue
-                val hitTitles = listOf(
-                    hit.optString("title_ru"), hit.optString("title_original"), hit.optString("title_en")
-                ).map { TitleMatching.normalizeTitle(it) }
-                if (hitTitles.any { it.isNotEmpty() && it in normed }) {
+                val related = hit.optJSONObject("related")
+                val titlesForHit = buildList {
+                    listOf(
+                        "title_ru", "title_original", "title_en", "title_alt",
+                        "name_ru", "name", "title"
+                    ).forEach { key ->
+                        hit.optString(key).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                    related?.optString("name_ru")?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                }.distinct()
+                titlesForHit.forEach { title ->
+                    views += TitleMatching.CandidateView(id.toString(), title)
+                }
+            }
+            for (title in candidates) {
+                val id = TitleMatching.pickBest(views, title)?.toIntOrNull()
+                if (id != null && id > 0) {
                     found = id
+                    KLog.i(TAG, "matched \"$title\" -> release $id (${views.size} title variants)")
                     break
                 }
             }
             if (found != null) break
         }
-        releaseIdCache[cacheKey] = CacheEntry(found, System.currentTimeMillis())
+        // A transient API failure must not poison the negative cache for three minutes:
+        // otherwise one rate-limited title hides Anixart for every subsequent title too.
+        if (found != null || sawSearchResponse) {
+            releaseIdCache[cacheKey] = CacheEntry(found, System.currentTimeMillis())
+        }
         found
     }
 
@@ -508,9 +530,14 @@ object AnixartVideoResolver {
      * схлопывается с одноимёнными рядами других провайдеров), серии — объединение
      * хостов, конкретный хост подбирается в [resolveStream] авто-фолбэком.
      */
-    suspend fun fetchFlatTranslations(shikimoriId: Int, animeTitle: String): List<FlatTranslation> =
+    suspend fun fetchFlatTranslations(
+        shikimoriId: Int,
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): List<FlatTranslation> =
         withContext(Dispatchers.IO) {
             val queries = linkedSetOf(animeTitle.trim())
+            titleAliases.map { it.trim() }.filter { it.isNotEmpty() }.forEach(queries::add)
             runCatching { queries += AnimeStreamResolver.buildAnimeSearchQueries(animeTitle) }
             val releaseId = findReleaseId(queries.toList()) ?: run {
                 KLog.i(TAG, "no anixart release for \"$animeTitle\"")
@@ -545,7 +572,10 @@ object AnixartVideoResolver {
                                 type = dubberType(dubber.isSub),
                                 episodes = united.episodes.map { ep ->
                                     AnimeEpisode(
-                                        number = ep.position,
+                                        // Anixart stores a movie as position 0; the picker/player
+                                        // use 1-based episode numbers, so a raw 0 left movie rows
+                                        // unplayable ("только Shikimori").
+                                        number = if (ep.position == 0) 1 else ep.position,
                                         title = ep.name,
                                         id = ep.position,
                                         maxQuality = united.bestQuality[ep.position]
@@ -580,7 +610,9 @@ object AnixartVideoResolver {
                     ?.data
                     ?: runCatching { fetchEpisodes(ref.releaseId, ref.dubberId, source.id) }
                         .getOrDefault(emptyList())
-                val cached = cachedEpisodes.firstOrNull { it.position == episodeNumber }
+                val cached = cachedEpisodes.firstOrNull {
+                    it.position == episodeNumber || (episodeNumber == 1 && it.position == 0)
+                }
                 if (cached != null) {
                     val stream = resolveEpisodeUrl(cached.url, cached.iframe)
                     if (stream != null) return@withContext stream
@@ -588,7 +620,9 @@ object AnixartVideoResolver {
                 }
                 // Fresh signed target (contains d/s/ip params) is only a fallback: Kodik's
                 // resolver strips those params and uses the clean player URL anyway.
-                val target = fetchTargetUrl(ref.releaseId, source.id, episodeNumber) ?: continue
+                val target = fetchTargetUrl(ref.releaseId, source.id, episodeNumber)
+                    ?: (if (episodeNumber == 1) fetchTargetUrl(ref.releaseId, source.id, 0) else null)
+                    ?: continue
                 val stream = resolveEpisodeUrl(target.url, target.iframe)
                 if (stream != null) return@withContext stream
                 KLog.w(TAG, "host ${source.name} failed r=${ref.releaseId} ep=$episodeNumber, next")

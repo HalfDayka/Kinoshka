@@ -207,6 +207,17 @@ fun KinoApp() {
     ) {
         val navController = rememberNavController()
 
+        // Debug bridge: `curl /open?screen=details&id=...` launches a title without taps.
+        LaunchedEffect(Unit) {
+            if (!BuildConfig.DEBUG) return@LaunchedEffect
+            val activity = context.findActivity() ?: return@LaunchedEffect
+            val debugId = activity.intent.getIntExtra("debug_open_details", 0)
+            if (debugId > 0) {
+                activity.intent.removeExtra("debug_open_details")
+                navController.navigate(detailsRoute(debugId)) { launchSingleTop = true }
+            }
+        }
+
         // Тап по уведомлению скачивания → страница «Загрузки» (счётчик-событие из MainActivity).
         LaunchedEffect(DownloadsNav.openRequest) {
             if (DownloadsNav.openRequest > 0 &&

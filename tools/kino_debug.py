@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Kinoshka debug bridge CLI.
+
+Requires a debug build installed (package hd.kinoshka.app.debug) and adb online.
+Examples:
+  python tools/kino_debug.py state
+  python tools/kino_debug.py resolve --title "Фрирен" --shim 52991 --source ANIXART --ep 1
+  python tools/kino_debug.py health
+  python tools/kino_debug.py open details 301
+  python tools/kino_debug.py play "https://example/master.m3u8" --title "Test"
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+PACKAGE = "hd.kinoshka.app.debug"
+PORT = 18765
+BASE = f"http://127.0.0.1:{PORT}"
+
+
+def adb(*args: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    return subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout)
+
+
+def ensure_app() -> None:
+    adb("forward", f"tcp:{PORT}", f"tcp:{PORT}")
+    pid = adb("shell", "pidof", PACKAGE).stdout.strip()
+    if not pid:
+        adb("shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity")
+        time.sleep(2.0)
+
+
+def request(path: str, query: dict[str, str] | None = None, timeout: int = 90) -> str:
+    ensure_app()
+    url = BASE + path
+    if query:
+        url += "?" + urllib.parse.urlencode(query)
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            return response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as error:
+        body = error.read().decode("utf-8", "replace")
+        raise SystemExit(f"HTTP {error.code}: {body}")
+    except Exception as error:
+        raise SystemExit(f"bridge error: {error}")
+
+
+def print_json(raw: str) -> None:
+    try:
+        print(json.dumps(json.loads(raw), ensure_ascii=False, indent=2))
+    except json.JSONDecodeError:
+        print(raw)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Kinoshka debug bridge")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("state")
+    sub.add_parser("events")
+    sub.add_parser("health")
+
+    resolve = sub.add_parser("resolve")
+    resolve.add_argument("--title", required=True)
+    resolve.add_argument("--shim", type=int, default=0)
+    resolve.add_argument("--kp", type=int, default=0)
+    resolve.add_argument("--source", default="ANIXART")
+    resolve.add_argument("--ep", type=int, default=1)
+    resolve.add_argument("--aliases", default="")
+
+    open_cmd = sub.add_parser("open")
+    open_cmd.add_argument("screen", choices=["details", "anime", "anime_picker"])
+    open_cmd.add_argument("id", type=int)
+
+    play = sub.add_parser("play")
+    play.add_argument("url")
+    play.add_argument("--title", default="Debug stream")
+    play.add_argument("--headers", default="", help="Referer=...|User-Agent=...")
+
+    args = parser.parse_args()
+    if args.command == "state":
+        print_json(request("/state"))
+    elif args.command == "events":
+        print(request("/events"))
+    elif args.command == "health":
+        print_json(request("/health"))
+    elif args.command == "resolve":
+        query = {
+            "title": args.title,
+            "shim": str(args.shim),
+            "kp": str(args.kp),
+            "source": args.source,
+            "ep": str(args.ep),
+        }
+        if args.aliases:
+            query["aliases"] = args.aliases
+        print_json(request("/resolve", query))
+    elif args.command == "open":
+        print(request("/open", {"screen": args.screen, "id": str(args.id)}))
+    elif args.command == "play":
+        query = {"url": args.url, "title": args.title}
+        if args.headers:
+            query["headers"] = args.headers
+        print(request("/play", query))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

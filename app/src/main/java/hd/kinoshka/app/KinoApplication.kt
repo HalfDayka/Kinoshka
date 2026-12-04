@@ -24,6 +24,8 @@ class KinoApplication : Application(), ImageLoaderFactory {
         // Диагностика (краш-хендлер + буфер событий + mpv-логи) — как можно раньше,
         // чтобы ловить даже сбои ранней инициализации.
         hd.kinoshka.app.data.diagnostics.AppDiagnostics.init(this)
+        // Debug-only loopback control API (`/state`, `/resolve`, `/open`); no-op in release.
+        hd.kinoshka.app.debug.DebugBridge.init(this)
 
         // Нативное Rust-ядро: резолверы и turbo-разбор ddbb. libmpv-JNI живёт
         // в общем модуле app.mpvox:mpv-engine и инициализируется KinoMpvLib.

@@ -75,6 +75,7 @@ import hd.kinoshka.app.data.local.AnimeRatingPoint
 import hd.kinoshka.app.data.local.PlaybackUsageStats
 import hd.kinoshka.app.data.local.UserStateStoreBase
 import hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+import hd.kinoshka.app.data.diagnostics.DebugState
 import hd.kinoshka.app.data.model.ANIME_PICKER_SOURCES
 import hd.kinoshka.app.data.model.AnimeEpisode
 import hd.kinoshka.app.data.model.AnimeMediaStream
@@ -145,7 +146,8 @@ private data class AnimePickerSettings(
 )
 
 /** Hard cap for one source's prefetch: the cascade must stay bounded overall. */
-private const val ANIME_SOURCE_TIMEOUT_MS = 25_000L
+// Anixart releases can expose 30+ dubbers; 25s cut Frieren off before its rows arrived.
+private const val ANIME_SOURCE_TIMEOUT_MS = 45_000L
 
 /** Потолок «закодированных» номеров сезонов: season * 100000 + episode. */
 private const val ANIME_ENCODED_EPISODE_START = 100_000
@@ -1315,6 +1317,17 @@ fun AnimePlaybackSelectionSheet(
 
     // Прогрессивная загрузка: каждый источник обновляет только свою запись, страница
     // перерисовывается сразу после первого ответа и не ждёт самого медленного.
+    // Shikimori knows both the romaji and the Russian title. Anixart matches
+    // title_ru/title_original; passing both aliases avoids exact-match misses for shows whose
+    // UI title is the localized one (Attack on Titan, Frieren, A Silent Voice).
+    var shikimoriName by remember(shikimoriId) { mutableStateOf<String?>(null) }
+    var shikimoriRussian by remember(shikimoriId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(shikimoriId, kinopoiskId, animeTitle) {
+        DebugState.screen("anime_picker", mapOf("title" to animeTitle))
+        DebugState.title(animeTitle, shikimoriId, kinopoiskId)
+    }
+
     val sourceStates = remember(shikimoriId, animeTitle, kinopoiskId, imdbId) {
         mutableStateMapOf<String, AnimeSourceLoadState>()
     }
@@ -1338,13 +1351,15 @@ fun AnimePlaybackSelectionSheet(
         val token = (loadTokens[key] ?: 0) + 1
         loadTokens[key] = token
         sourceStates[key] = AnimeSourceLoadState.Loading
+        DebugState.source(source.label, "loading")
         scope.launch {
             val deferred = scope.async(Dispatchers.IO) {
                 val loaded = when {
                     source.builtIn != null -> AnimeStreamResolver.fetchSourceMedia(
                         shikimoriId = shikimoriId,
                         animeTitle = animeTitle,
-                        source = source.builtIn
+                        source = source.builtIn,
+                        titleAliases = listOfNotNull(shikimoriRussian, shikimoriName)
                     )
                     source.custom != null -> AnimeStreamResolver.fetchCustomAnimeTranslations(
                         custom = source.custom,
@@ -1360,7 +1375,7 @@ fun AnimePlaybackSelectionSheet(
             // Timeout does not cancel the underlying fetch, so a retry hits its cache.
             val result = withTimeoutOrNull(ANIME_SOURCE_TIMEOUT_MS) { deferred.await() }
             if (loadTokens[key] != token) return@launch
-            sourceStates[key] = when {
+            val newState = when {
                 result == null -> AnimeSourceLoadState.Failed(
                     if (source.builtIn?.name == "KODIK") "Kodik API не отвечает — включите VPN/прокси"
                     else "Превышено время ожидания"
@@ -1382,6 +1397,15 @@ fun AnimePlaybackSelectionSheet(
                     }
                 }
                 else -> AnimeSourceLoadState.Ready(result)
+            }
+            sourceStates[key] = newState
+            when (newState) {
+                is AnimeSourceLoadState.Ready ->
+                    DebugState.source(source.label, "ready", newState.translations.size)
+                is AnimeSourceLoadState.Empty -> DebugState.source(source.label, "empty")
+                is AnimeSourceLoadState.Failed ->
+                    DebugState.source(source.label, "failed", message = newState.message)
+                AnimeSourceLoadState.Loading -> Unit
             }
         }
     }
@@ -1444,8 +1468,6 @@ fun AnimePlaybackSelectionSheet(
         mutableStateOf<List<AnimeRatingPoint>>(emptyList())
     }
     var currentScore by remember(profileKey, shikimoriId) { mutableStateOf<Double?>(null) }
-    var shikimoriName by remember(shikimoriId) { mutableStateOf<String?>(null) }
-    var shikimoriRussian by remember(shikimoriId) { mutableStateOf<String?>(null) }
     var shikimoriYear by remember(shikimoriId) { mutableStateOf<Int?>(null) }
     // Реальные оценки серий TMDB (ключ — номер серии источника).
     var episodeRatings by remember(profileKey, shikimoriId) {

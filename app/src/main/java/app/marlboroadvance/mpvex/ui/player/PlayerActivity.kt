@@ -58,6 +58,7 @@ import hd.kinoshka.app.data.model.PendingMovieRequestStore
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
+import hd.kinoshka.app.data.diagnostics.DebugState
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.WebmasterStreamSources
@@ -2067,6 +2068,17 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   override fun onFileLoadedEvent() {
     // A pending episode/dub switch finished buffering - drop the loading overlay now.
     AppDiagnostics.event("FILE_LOADED")
+    DebugState.screen("player", mapOf("mode" to currentNativePlaybackMode().name))
+    DebugState.player(
+      mediaId = mediaIdentifier,
+      title = fileName,
+      episode = viewModel.currentAnimeEpisodeNumber.value
+        ?: intent.getIntExtra("anime_current_episode", 0).takeIf { it > 0 },
+      positionSec = viewModel.pos,
+      durationSec = viewModel.duration,
+      paused = viewModel.paused,
+      source = currentAnimeSourceType.name,
+    )
     viewModel.notePlaybackStarted()
     streamLoadRetryAction = null
     streamLoadRetries = 0

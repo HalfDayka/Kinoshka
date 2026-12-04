@@ -288,7 +288,10 @@ object AnimeStreamResolver {
         val entry = prefetchAllMediaCache[cacheKey]
         // The progressive selection page only fills the per-source cache; resolveKodikStream's
         // fast path must see it too, otherwise every episode click re-ran the search cascade.
-        val sourceEntry = sourceMediaCache["${AnimeSourceType.KODIK.name}:$shikimoriId:${animeTitle.trim().lowercase()}"]
+        val kodikPrefix = "${AnimeSourceType.KODIK.name}:$shikimoriId:${animeTitle.trim().lowercase()}:"
+        val sourceEntry = sourceMediaCache.entries
+            .firstOrNull { it.key.startsWith(kodikPrefix) }
+            ?.value
         for (candidate in listOf(entry, sourceEntry)) {
             if (candidate == null) continue
             val age = System.currentTimeMillis() - candidate.timestamp
@@ -314,7 +317,8 @@ object AnimeStreamResolver {
     /** Clears one source's listing + merged prefetch so an explicit retry really hits the network. */
     fun evictSourceMedia(shikimoriId: Int, animeTitle: String, source: AnimeSourceType) {
         val title = animeTitle.trim().lowercase()
-        sourceMediaCache.remove("${source.name}:$shikimoriId:$title")
+        val prefix = "${source.name}:$shikimoriId:$title:"
+        sourceMediaCache.keys.removeIf { it.startsWith(prefix) }
         prefetchAllMediaCache.remove("$shikimoriId:$title")
         if (source == AnimeSourceType.ANIXART) AnixartVideoResolver.evictAll()
         if (source == AnimeSourceType.KODIK) {
@@ -333,8 +337,15 @@ object AnimeStreamResolver {
         AnixartVideoResolver.evictAll()
     }
 
-    suspend fun fetchSourceMedia(shikimoriId: Int, animeTitle: String, source: AnimeSourceType): List<FlatTranslation> {
-        val cacheKey = "${source.name}:$shikimoriId:${animeTitle.trim().lowercase()}"
+    suspend fun fetchSourceMedia(
+        shikimoriId: Int,
+        animeTitle: String,
+        source: AnimeSourceType,
+        titleAliases: List<String> = emptyList(),
+    ): List<FlatTranslation> {
+        val aliasKey = titleAliases.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            .distinct().joinToString("|")
+        val cacheKey = "${source.name}:$shikimoriId:${animeTitle.trim().lowercase()}:$aliasKey"
         sourceMediaCache[cacheKey]?.let { entry ->
             val age = System.currentTimeMillis() - entry.timestamp
             val ttl = when (source) {
@@ -355,7 +366,7 @@ object AnimeStreamResolver {
             AnimeSourceType.ANILIBERTY -> fetchAniLibertyFlatTranslations(shikimoriId, animeTitle)
             AnimeSourceType.ANILIB -> fetchAniLibFlatTranslations(shikimoriId, animeTitle)
             AnimeSourceType.ANISTAR -> fetchAniStarFlatTranslations(animeTitle)
-            AnimeSourceType.ANIXART -> fetchAnixartFlatTranslations(shikimoriId, animeTitle)
+            AnimeSourceType.ANIXART -> fetchAnixartFlatTranslations(shikimoriId, animeTitle, titleAliases)
             AnimeSourceType.SMARTHARD -> fetchSmarthardFlatTranslations(shikimoriId)
             // ddbb/hentai rows exist only in movie/QOM playback lists, never in the anime picker.
             AnimeSourceType.DDBB,
@@ -1091,10 +1102,14 @@ object AnimeStreamResolver {
     // источники → серии, подписанный target в момент воспроизведения
     // (см. AnixartVideoResolver). translationId "releaseId:dubberId:sourceId".
 
-    private suspend fun fetchAnixartFlatTranslations(shikimoriId: Int, animeTitle: String): List<FlatTranslation> =
+    private suspend fun fetchAnixartFlatTranslations(
+        shikimoriId: Int,
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): List<FlatTranslation> =
         withContext(Dispatchers.IO) {
             runCatching {
-                AnixartVideoResolver.fetchFlatTranslations(shikimoriId, animeTitle)
+                AnixartVideoResolver.fetchFlatTranslations(shikimoriId, animeTitle, titleAliases)
             }.getOrElse { e ->
                 KLog.e(TAG, "[Anixart] search failed: ${e.message}")
                 emptyList()
@@ -2245,9 +2260,8 @@ object AnimeStreamResolver {
         client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
                 if (logTag != null) KLog.w(TAG, "$logTag HTTP ${response.code} for $url")
-                if (url.contains("kodik-api.com")) {
-                    kodikApiDeadUntil = System.currentTimeMillis() + KODIK_HOST_COOLDOWN_MS
-                }
+                // Do NOT circuit-break on HTTP status: 401/403/429 usually mean a stale/limited
+                // token, and the next token in the pool may still work (VPN regression).
                 null
             } else response.body.string()
         }

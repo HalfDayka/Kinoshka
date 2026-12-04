@@ -26,8 +26,8 @@ android {
         applicationId = "hd.kinoshka.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 97
-        versionName = "1.2.1-beta.24"
+        versionCode = 98
+        versionName = "1.2.1-beta.25"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -99,6 +99,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Coexists with the signed release build; the debug bridge lives only here.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
