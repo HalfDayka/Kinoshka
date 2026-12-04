@@ -170,7 +170,7 @@ object DebugBridge {
                 DebugState.screen("details", mapOf("id" to id))
                 ctx.startActivity(
                     Intent(ctx, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                         putExtra("debug_open_details", id)
                     }
                 )
