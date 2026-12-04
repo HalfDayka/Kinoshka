@@ -6,12 +6,12 @@ import hd.kinoshka.app.data.model.AnimeMediaStream
 import hd.kinoshka.app.data.model.FlatTranslation
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.util.log.KLog
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
@@ -58,7 +58,10 @@ object AnixartVideoResolver {
 
     private const val LISTING_TTL_MS = 10 * 60 * 1000L
     private const val NEGATIVE_TTL_MS = 3 * 60 * 1000L
-    private const val MAX_PARALLEL = 8
+
+    /** A dead mirror is not retried on every request: 4 dead hosts * 9s was the old 60s hang. */
+    private const val HOST_COOLDOWN_MS = 30_000L
+    private const val RATE_LIMIT_COOLDOWN_MS = 30_000L
 
     /**
      * The working baproxy mirror resolves through plain system DNS in ~0.2s; the global
@@ -100,18 +103,30 @@ object AnixartVideoResolver {
     @Volatile
     private var lastWorkingHost: String? = null
 
+    /** host -> epoch ms until which the host is skipped (timeout/dead/rate-limited). */
+    private val hostCooldownUntil = ConcurrentHashMap<String, Long>()
+
     private fun orderedHosts(): List<String> {
-        val hosts = ApiClient.ANIXART_HOSTS
+        val now = System.currentTimeMillis()
+        val hosts = ApiClient.ANIXART_HOSTS.filter { (hostCooldownUntil[it] ?: 0L) <= now }
         val last = lastWorkingHost?.takeIf { it in hosts } ?: return hosts
         return listOf(last) + hosts.filterNot { it == last }
     }
 
+    private fun coolDown(host: String, durationMs: Long) {
+        hostCooldownUntil[host] = System.currentTimeMillis() + durationMs
+    }
+
     private data class CacheEntry<T>(val data: T, val timestamp: Long)
+
+    /** Warm the likely-first dub's episode URLs after the picker renders, so Play is instant. */
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val releaseIdCache = ConcurrentHashMap<String, CacheEntry<Int?>>()
     private val dubbersCache = ConcurrentHashMap<Int, CacheEntry<List<Dubber>>>()
     private val sourcesCache = ConcurrentHashMap<String, CacheEntry<List<VideoSource>>>()
     private val episodesCache = ConcurrentHashMap<String, CacheEntry<List<Episode>>>()
+    private val sourcesInFlight = ConcurrentHashMap<String, CompletableDeferred<List<VideoSource>>>()
 
     /** Drops cached listings/negative entries after a failed source or a VPN/network switch. */
     fun evictAll() {
@@ -119,6 +134,7 @@ object AnixartVideoResolver {
         dubbersCache.clear()
         sourcesCache.clear()
         episodesCache.clear()
+        sourcesInFlight.clear()
     }
 
     /** Озвучка релиза. */
@@ -127,7 +143,9 @@ object AnixartVideoResolver {
         val name: String,
         val isSub: Boolean,
         val viewCount: Int,
-        val pinned: Boolean
+        val pinned: Boolean,
+        /** `types[].episodes_count` from Anixart; 0 when the mirror omits it. */
+        val episodesCount: Int = 0
     )
 
     /** Источник озвучки (Kodik, Sibnet, Libria, ...). */
@@ -197,23 +215,48 @@ object AnixartVideoResolver {
         var lastError: Exception? = null
         for (host in orderedHosts()) {
             val request = runCatching { requestFor(host) }.getOrNull() ?: continue
-            try {
-                mirrorClient.newCall(request).execute().use { response ->
-                    if (response.code in RETRYABLE_CODES) {
-                        KLog.w(TAG, "$host -> HTTP ${response.code}, next mirror")
-                        return@use
+            var retried = false
+            while (true) {
+                try {
+                    mirrorClient.newCall(request).execute().use { response ->
+                        if (response.code == 429) {
+                            // The demo proxy rate-limits bursts. Back off on this host
+                            // instead of paying for every dead mirror in the list.
+                            coolDown(host, RATE_LIMIT_COOLDOWN_MS)
+                            KLog.w(TAG, "$host -> HTTP 429, backing off")
+                            return@use
+                        }
+                        if (response.code in RETRYABLE_CODES) {
+                            coolDown(host, 60_000L)
+                            KLog.w(TAG, "$host -> HTTP ${response.code}, next mirror")
+                            return@use
+                        }
+                        if (!response.isSuccessful) {
+                            KLog.w(TAG, "$host -> HTTP ${response.code}")
+                            return@use
+                        }
+                        val body = response.body?.string()?.takeIf { it.isNotBlank() }
+                        if (body != null) {
+                            lastWorkingHost = host
+                            hostCooldownUntil.remove(host)
+                        }
+                        return body
                     }
-                    if (!response.isSuccessful) {
-                        KLog.w(TAG, "$host -> HTTP ${response.code}")
-                        return@use
+                } catch (e: Exception) {
+                    lastError = e
+                    // One transient read timeout is common on the demo proxy; retry the same
+                    // host once before cooling it down. Falling through to the dead mirrors
+                    // used to turn this into a 15-25s playback stall.
+                    if (!retried && e is java.io.InterruptedIOException) {
+                        retried = true
+                        KLog.w(TAG, "$host timeout, retrying once")
+                        runCatching { Thread.sleep(600L) }
+                        continue
                     }
-                    val body = response.body?.string()?.takeIf { it.isNotBlank() }
-                    if (body != null) lastWorkingHost = host
-                    return body
+                    coolDown(host, HOST_COOLDOWN_MS)
+                    KLog.w(TAG, "$host failed: ${e.javaClass.simpleName}")
+                    break
                 }
-            } catch (e: Exception) {
-                lastError = e
-                KLog.w(TAG, "$host failed: ${e.javaClass.simpleName}")
             }
         }
         if (lastError != null) KLog.w(TAG, "all mirrors failed, last: ${lastError.javaClass.simpleName}")
@@ -341,7 +384,13 @@ object AnixartVideoResolver {
             dubbersCache[releaseId] = CacheEntry(emptyList(), System.currentTimeMillis())
             return@withContext emptyList()
         }
-        AnixartNative.parseDubbers(resp)?.let { sorted ->
+        // `types[]` already carries the per-dub episode count. Keeping it here is what lets the
+        // picker render every voiceover without the old release->dubber->source->episodes cascade.
+        val counts = dubberEpisodeCounts(resp)
+        AnixartNative.parseDubbers(resp)?.let { native ->
+            val sorted = native.map { dubber ->
+                dubber.copy(episodesCount = counts[dubber.id] ?: dubber.episodesCount)
+            }
             dubbersCache[releaseId] = CacheEntry(sorted, System.currentTimeMillis())
             return@withContext sorted
         }
@@ -356,12 +405,27 @@ object AnixartVideoResolver {
                 name = t.optString("name").ifBlank { "Озвучка $id" },
                 isSub = t.optBoolean("is_sub", false),
                 viewCount = t.optInt("view_count", 0),
-                pinned = t.optBoolean("pinned", false)
+                pinned = t.optBoolean("pinned", false),
+                episodesCount = counts[id] ?: 0
             )
         }
         val sorted = out.sortedWith(compareByDescending<Dubber> { it.pinned }.thenByDescending { it.viewCount })
         dubbersCache[releaseId] = CacheEntry(sorted, System.currentTimeMillis())
         sorted
+    }
+
+    private fun dubberEpisodeCounts(resp: JSONObject): Map<Int, Int> {
+        val types = resp.optJSONArray("types") ?: return emptyMap()
+        val out = HashMap<Int, Int>()
+        for (i in 0 until types.length()) {
+            val t = types.optJSONObject(i) ?: continue
+            val id = t.optInt("id", 0)
+            if (id <= 0) continue
+            val count = t.optInt("episodes_count", 0).takeIf { it > 0 }
+                ?: t.optInt("episode_count", 0)
+            if (count > 0) out[id] = count
+        }
+        return out
     }
 
     /**
@@ -377,6 +441,25 @@ object AnixartVideoResolver {
             if (valid) return@withContext entry.data
             sourcesCache.remove(cacheKey)
         }
+        // The background warm-up and the player's resolve may ask for the same dub at the same
+        // time; share one request instead of paying two proxy timeouts.
+        val pending = CompletableDeferred<List<VideoSource>>()
+        val existing = sourcesInFlight.putIfAbsent(cacheKey, pending)
+        if (existing != null) return@withContext existing.await()
+        try {
+            val result = fetchSourcesNetwork(releaseId, dubberId)
+            sourcesCache[cacheKey] = CacheEntry(result, System.currentTimeMillis())
+            pending.complete(result)
+            result
+        } catch (e: Throwable) {
+            pending.completeExceptionally(e)
+            throw e
+        } finally {
+            sourcesInFlight.remove(cacheKey, pending)
+        }
+    }
+
+    private fun fetchSourcesNetwork(releaseId: Int, dubberId: Int): List<VideoSource> {
         val official = mutableListOf<VideoSource>()
         val resp = getJson("/episode/$releaseId/$dubberId")
         if (resp != null && resp.optInt("code", -1) == 0) {
@@ -395,9 +478,7 @@ object AnixartVideoResolver {
                 }
             }
         }
-        val result = if (official.isNotEmpty()) official else fetchSourcesFromUpdates(releaseId, dubberId)
-        sourcesCache[cacheKey] = CacheEntry(result, System.currentTimeMillis())
-        result
+        return if (official.isNotEmpty()) official else fetchSourcesFromUpdates(releaseId, dubberId)
     }
 
     private fun fetchSourcesFromUpdates(releaseId: Int, dubberId: Int): List<VideoSource> {
@@ -486,7 +567,10 @@ object AnixartVideoResolver {
      * не фильтр: Kodik-варианты остаются фолбэком, когда нативный Kodik-поиск playlist не нашёл.
      */
     fun orderSourcesForResolve(sources: List<VideoSource>): List<VideoSource> =
-        sources.sortedBy { if (it.name.contains("kodik", ignoreCase = true)) 1 else 0 }
+        // Kodik is the one host that reliably resolves without VPN (its player pages are
+        // reachable while kodik-api.com is not). Try it first so Libria/Sibnet failures do
+        // not add their two timeout cycles before the working link.
+        sources.sortedByDescending { if (it.name.contains("kodik", ignoreCase = true)) 1 else 0 }
 
     /**
      * Объединение серий хостов озвучки: список — от самого полного хоста, подсказка
@@ -551,42 +635,41 @@ object AnixartVideoResolver {
             }
             val dubbers = fetchDubbers(releaseId)
             if (dubbers.isEmpty()) return@withContext emptyList()
-            coroutineScope {
-                val semaphore = Semaphore(MAX_PARALLEL)
-                dubbers.map { dubber ->
-                    async {
-                        semaphore.withPermit {
-                            val sources = runCatching { fetchSources(releaseId, dubber.id) }.getOrDefault(emptyList())
-                            if (sources.isEmpty()) return@withPermit null
-                            val perSource = orderSourcesForResolve(sources).map { source ->
-                                runCatching { fetchEpisodes(releaseId, dubber.id, source.id) }
-                                    .getOrDefault(emptyList())
-                            }.filter { it.isNotEmpty() }
-                            if (perSource.isEmpty()) return@withPermit null
-                            val united = unionEpisodes(perSource)
-                            if (united.episodes.isEmpty()) return@withPermit null
-                            FlatTranslation(
-                                source = hd.kinoshka.app.data.model.AnimeSourceType.ANIXART,
-                                translationId = encodeTranslationId(releaseId, dubber.id),
-                                title = dubber.name,
-                                type = dubberType(dubber.isSub),
-                                episodes = united.episodes.map { ep ->
-                                    AnimeEpisode(
-                                        // Anixart stores a movie as position 0; the picker/player
-                                        // use 1-based episode numbers, so a raw 0 left movie rows
-                                        // unplayable ("только Shikimori").
-                                        number = if (ep.position == 0) 1 else ep.position,
-                                        title = ep.name,
-                                        id = ep.position,
-                                        maxQuality = united.bestQuality[ep.position]
-                                            ?: AnimeStreamResolver.qualityFromLink(ep.url)
-                                    )
-                                }
-                            )
-                        }
+            // A popular release has 30+ dubs and each dub may expose 1-3 hosts. Fetching every
+            // /episode/{release}/{dub}/{source} listing took 60s+ and tripped the proxy's 429
+            // limit. /episode/{release} already gives an accurate per-dub episode count, which
+            // is all the picker needs; the actual link is resolved lazily by resolveStream().
+            val releaseEpisodes = listOf(
+                info?.optInt("episodes_released", 0) ?: 0,
+                info?.optInt("episodes_total", 0) ?: 0
+            ).maxOrNull()?.coerceAtLeast(1) ?: 1
+            val rows = dubbers.mapNotNull { dubber ->
+                val count = dubber.episodesCount.takeIf { it > 0 } ?: releaseEpisodes
+                FlatTranslation(
+                    source = hd.kinoshka.app.data.model.AnimeSourceType.ANIXART,
+                    translationId = encodeTranslationId(releaseId, dubber.id),
+                    title = dubber.name,
+                    type = dubberType(dubber.isSub),
+                    episodes = (1..count).map { number ->
+                        AnimeEpisode(number = number, title = "Серия $number")
                     }
-                }.awaitAll().filterNotNull()
+                )
             }
+            // Do not delay the picker for this: after a short pause, fetch the first dub's
+            // source list + episode URLs into the same caches resolveStream() reads. If the
+            // proxy is busy/fails, playback falls back to the normal target path.
+            dubbers.firstOrNull()?.let { top ->
+                prefetchScope.launch {
+                    delay(700L)
+                    runCatching {
+                        val sources = fetchSources(releaseId, top.id)
+                        val source = sources.firstOrNull { it.name.contains("Kodik", true) }
+                            ?: sources.firstOrNull()
+                        if (source != null) fetchEpisodes(releaseId, top.id, source.id)
+                    }
+                }
+            }
+            rows
         }
 
     /**
@@ -603,13 +686,9 @@ object AnixartVideoResolver {
             val candidates = ref.sourceId?.let { only -> allSources.filter { it.id == only } }
                 ?.takeIf { it.isNotEmpty() } ?: orderSourcesForResolve(allSources)
             for (source in candidates) {
-                // The picker already fetched /episode/{release}/{dubber}/{source} and cached the
-                // clean player URLs. Use them before /episode/target: the catalog can be loaded
-                // with VPN, then the user disables VPN and still starts playback from cache.
+                // Prefer a clean player URL if an older picker/prefetch already cached it.
                 val cachedEpisodes = episodesCache["${ref.releaseId}:${ref.dubberId}:${source.id}"]
-                    ?.data
-                    ?: runCatching { fetchEpisodes(ref.releaseId, ref.dubberId, source.id) }
-                        .getOrDefault(emptyList())
+                    ?.data.orEmpty()
                 val cached = cachedEpisodes.firstOrNull {
                     it.position == episodeNumber || (episodeNumber == 1 && it.position == 0)
                 }
@@ -618,13 +697,28 @@ object AnixartVideoResolver {
                     if (stream != null) return@withContext stream
                     KLog.w(TAG, "cached host ${source.name} failed r=${ref.releaseId} ep=$episodeNumber, next")
                 }
-                // Fresh signed target (contains d/s/ip params) is only a fallback: Kodik's
-                // resolver strips those params and uses the clean player URL anyway.
+                // The picker no longer downloads every dub's episode list, so the fast path is
+                // the signed target for just this episode: one small request, no 100-request
+                // catalogue cascade. It is also IP-bound, but it is fetched at play time.
                 val target = fetchTargetUrl(ref.releaseId, source.id, episodeNumber)
                     ?: (if (episodeNumber == 1) fetchTargetUrl(ref.releaseId, source.id, 0) else null)
-                    ?: continue
-                val stream = resolveEpisodeUrl(target.url, target.iframe)
-                if (stream != null) return@withContext stream
+                if (target != null) {
+                    val stream = resolveEpisodeUrl(target.url, target.iframe)
+                    if (stream != null) return@withContext stream
+                }
+                // Last resort for mirrors where /episode/target is unavailable: fetch the
+                // single source's episode list and use its clean URL.
+                val episodes = cachedEpisodes.ifEmpty {
+                    runCatching { fetchEpisodes(ref.releaseId, ref.dubberId, source.id) }
+                        .getOrDefault(emptyList())
+                }
+                val fallback = episodes.firstOrNull {
+                    it.position == episodeNumber || (episodeNumber == 1 && it.position == 0)
+                }
+                if (fallback != null && fallback !== cached) {
+                    val stream = resolveEpisodeUrl(fallback.url, fallback.iframe)
+                    if (stream != null) return@withContext stream
+                }
                 KLog.w(TAG, "host ${source.name} failed r=${ref.releaseId} ep=$episodeNumber, next")
             }
             KLog.w(TAG, "all hosts failed r=${ref.releaseId} d=${ref.dubberId} ep=$episodeNumber")
@@ -705,5 +799,6 @@ object AnixartVideoResolver {
         dubbersCache.clear()
         sourcesCache.clear()
         episodesCache.clear()
+        sourcesInFlight.clear()
     }
 }

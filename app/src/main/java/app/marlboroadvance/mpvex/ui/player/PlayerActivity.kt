@@ -57,6 +57,7 @@ import hd.kinoshka.app.data.model.NativePlaybackMode
 import hd.kinoshka.app.data.model.PendingMovieRequestStore
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.playback.MovieNativeLauncher
+import hd.kinoshka.app.BuildConfig
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
 import hd.kinoshka.app.data.diagnostics.DebugState
 import hd.kinoshka.app.data.source.AnimeStreamResolver
@@ -1801,6 +1802,8 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     value: Long,
   ) {
     when (property) {
+      "time-pos" -> publishDebugPlayer(positionSec = value.toInt())
+      "duration" -> publishDebugPlayer(durationSec = value.toInt())
       "video-params/w",
       "video-params/h" -> {
         // Safety check: don't access MPV during cleanup
@@ -1845,6 +1848,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     when (property) {
       "pause" -> {
         handlePauseStateChange(value)
+        publishDebugPlayer(paused = value)
         // Ensure isReady is set when playback starts
         if (!value && !isReady) {
           isReady = true
@@ -2063,6 +2067,30 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     data: MPVNode?,
   ) {
     routeMpvEvent(eventId, data)
+  }
+
+  private var lastDebugPlayerPublishMs = 0L
+
+  /** Debug-only machine-readable player snapshot; throttled so time-pos does not spam it. */
+  private fun publishDebugPlayer(
+    positionSec: Int? = null,
+    durationSec: Int? = null,
+    paused: Boolean? = null,
+  ) {
+    if (!BuildConfig.DEBUG) return
+    val now = System.currentTimeMillis()
+    if (positionSec != null && now - lastDebugPlayerPublishMs < 900L) return
+    lastDebugPlayerPublishMs = now
+    DebugState.player(
+      mediaId = mediaIdentifier,
+      title = fileName,
+      episode = viewModel.currentAnimeEpisodeNumber.value
+        ?: intent.getIntExtra("anime_current_episode", 0).takeIf { it > 0 },
+      positionSec = positionSec ?: viewModel.pos,
+      durationSec = durationSec ?: viewModel.duration,
+      paused = paused ?: viewModel.paused,
+      source = currentAnimeSourceType.name,
+    )
   }
 
   override fun onFileLoadedEvent() {

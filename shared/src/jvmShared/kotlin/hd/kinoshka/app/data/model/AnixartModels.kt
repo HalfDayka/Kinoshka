@@ -131,7 +131,7 @@ data class AnixartDubber(
     @SerializedName("icon") val icon: String? = null,
     @SerializedName("workers") val workers: String? = null,
     @SerializedName("is_sub") val isSub: Boolean = false,
-    @SerializedName("episode_count") val episodeCount: Int = 0,
+    @SerializedName("episodes_count") val episodeCount: Int = 0,
     @SerializedName("view_count") val viewCount: Int = 0,
     @SerializedName("pinned") val pinned: Boolean = false
 )
@@ -140,7 +140,7 @@ data class AnixartDubber(
 data class AnixartVideoSource(
     @SerializedName("id") val id: Int = 0,
     @SerializedName("name") val name: String? = null,
-    @SerializedName("episode_count") val episodeCount: Int = 0
+    @SerializedName("episodes_count") val episodeCount: Int = 0
 )
 
 /**

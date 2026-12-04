@@ -66,8 +66,16 @@ object AnimeStreamResolver {
     // Новое REST API: /api/anime?search= → /api/episodes?anime_id= → /api/episodes/<id>
     // c players[] (team, translation_type Озвучка/Субтитры, src = ссылка на Kodik-плеер),
     // HLS достаётся уже имеющимся resolveKodikHls.
+    // api.animelib.org/api.anilib.me are NXDOMAIN since the 2026 migration. The live public
+    // catalog API is api.cdnlibs.org/api (the same one the current AnimeLib web/Kodi clients use);
+    // it requires Site-Id: 5 plus a browser Origin/Referer, otherwise it answers 403.
     private val ANILIB_API = listOf(
-        "https://api.animelib.org"
+        "https://api.cdnlibs.org/api"
+    )
+
+    private val ANILIB_HEADERS = mapOf(
+        "Site-Id" to "5",
+        "Accept" to "application/json",
     )
 
     private const val USER_AGENT =
@@ -87,6 +95,17 @@ object AnimeStreamResolver {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Short-timeout client for the black-holed Kodik API; 25s read timeouts made one probe
+     *  take longer than the whole picker budget. */
+    private val kodikClient by lazy {
+        client.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
             .build()
     }
 
@@ -140,6 +159,7 @@ object AnimeStreamResolver {
             AnimeSource(AnimeSourceType.SHIKIMORI, isAvailable = true),
             AnimeSource(AnimeSourceType.ANILIBERTY, isAvailable = true),
             AnimeSource(AnimeSourceType.ANILIB, isAvailable = true),
+            AnimeSource(AnimeSourceType.ANISTAR, isAvailable = true),
             AnimeSource(AnimeSourceType.ANIXART, isAvailable = true)
         )
     }
@@ -361,11 +381,11 @@ object AnimeStreamResolver {
         }
 
         val loaded = when (source) {
-            AnimeSourceType.KODIK -> fetchKodikFlatTranslations(shikimoriId, animeTitle)
+            AnimeSourceType.KODIK -> fetchKodikFlatTranslations(shikimoriId, animeTitle, titleAliases)
             AnimeSourceType.SHIKIMORI -> fetchShikimoriFlatTranslations(shikimoriId, animeTitle)
             AnimeSourceType.ANILIBERTY -> fetchAniLibertyFlatTranslations(shikimoriId, animeTitle)
-            AnimeSourceType.ANILIB -> fetchAniLibFlatTranslations(shikimoriId, animeTitle)
-            AnimeSourceType.ANISTAR -> fetchAniStarFlatTranslations(animeTitle)
+            AnimeSourceType.ANILIB -> fetchAniLibFlatTranslations(shikimoriId, animeTitle, titleAliases)
+            AnimeSourceType.ANISTAR -> fetchAniStarFlatTranslations(animeTitle, titleAliases)
             AnimeSourceType.ANIXART -> fetchAnixartFlatTranslations(shikimoriId, animeTitle, titleAliases)
             AnimeSourceType.SMARTHARD -> fetchSmarthardFlatTranslations(shikimoriId)
             // ddbb/hentai rows exist only in movie/QOM playback lists, never in the anime picker.
@@ -391,10 +411,22 @@ object AnimeStreamResolver {
         return loaded
     }
 
-    private suspend fun fetchKodikFlatTranslations(shikimoriId: Int, animeTitle: String): List<FlatTranslation> = withContext(Dispatchers.IO) {
+    private suspend fun fetchKodikFlatTranslations(
+        shikimoriId: Int,
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): List<FlatTranslation> = withContext(Dispatchers.IO) {
         runCatching {
             KLog.i(TAG, "[Kodik] Starting search...")
-            val results = kodikSearch(shikimoriId, animeTitle, null)
+            // A black-holed kodik-api.com makes every token wait for a 25s socket timeout.
+            // Probe TCP once; when the ISP blocks it, go straight to the AnimeLib-backed
+            // catalog, whose players are real kodikplayer.com embeds.
+            val results = if (kodikApiReachable()) {
+                kodikSearch(shikimoriId, animeTitle, null)
+            } else {
+                KLog.i(TAG, "[Kodik] API host unreachable, using cdnlibs fallback")
+                emptyList()
+            }
             KLog.i(TAG, "[Kodik] Search returned ${results.size} results")
             val translations = results.mapNotNull { result ->
                 val translation = result.optJSONObject("translation")
@@ -422,12 +454,80 @@ object AnimeStreamResolver {
                 } else null
             }
             KLog.i(TAG, "[Kodik] Parsed ${translations.size} translations: ${translations.joinToString { "${it.title} (${it.episodes.size} ep)" }}")
-            mergeTranslations(translations)
+            val direct = mergeTranslations(translations)
+            if (direct.isNotEmpty()) return@runCatching direct
+            KLog.i(TAG, "[Kodik] Direct catalog empty, trying cdnlibs fallback")
+            fetchKodikFromCdnlibs(shikimoriId, animeTitle, titleAliases)
         }.getOrElse { e ->
             KLog.e(TAG, "[Kodik] Search failed: ${e.message}", e)
-            emptyList()
+            runCatching { fetchKodikFromCdnlibs(shikimoriId, animeTitle, titleAliases) }
+                .getOrDefault(emptyList())
         }
     }
+
+    /**
+     * A TCP connect is not enough: the ISP sometimes completes the handshake but black-holes
+     * HTTP. Probe with a short real request; any HTTP answer (even 401/403) means the API is
+     * reachable, while a timeout costs at most 6s instead of the old 50s token cascade.
+     */
+    @Volatile private var kodikHttpOk = false
+    @Volatile private var kodikHttpOkAt = 0L
+
+    private fun kodikApiReachable(): Boolean {
+        if (kodikHostCoolingDown()) return false
+        val now = System.currentTimeMillis()
+        if (kodikHttpOk && now - kodikHttpOkAt < 5 * 60_000L) return true
+        val probeClient = client.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .writeTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
+            .build()
+        val ok = runCatching {
+            val request = Request.Builder()
+                .url("https://kodik-api.com/")
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+            probeClient.newCall(request).execute().use { true }
+        }.getOrDefault(false)
+        kodikHttpOk = ok
+        if (ok) {
+            kodikHttpOkAt = now
+        } else {
+            kodikApiDeadUntil = now + KODIK_HOST_COOLDOWN_MS
+            KLog.i(TAG, "[Kodik] API probe failed, cooldown ${KODIK_HOST_COOLDOWN_MS / 1000}s")
+        }
+        return ok
+    }
+
+    /**
+     * No-VPN Kodik catalog: cdnlibs exposes the same teams through real kodikplayer.com embeds.
+     * Reuse the AniLib team builder (shared release/episode caches), then relabel the rows as
+     * Kodik. Playback is handled by resolveAniLibStream with the same "v<i>|<label>" ids.
+     */
+    private suspend fun fetchKodikFromCdnlibs(
+        shikimoriId: Int,
+        animeTitle: String,
+        titleAliases: List<String>,
+    ): List<FlatTranslation> = withContext(Dispatchers.IO) {
+        val rows = runCatching {
+            buildAniLibTeamTranslations(shikimoriId, animeTitle, titleAliases)
+        }.getOrElse { e ->
+            KLog.w(TAG, "[Kodik] cdnlibs fallback failed: ${e.message}")
+            emptyList()
+        }
+        KLog.i(TAG, "[Kodik] cdnlibs fallback rows: ${rows.size}")
+        rows.map { row ->
+            val id = if (row.translationId == "default" || !row.translationId.contains('|')) {
+                "v0|"
+            } else row.translationId
+            row.copy(source = AnimeSourceType.KODIK, translationId = id)
+        }
+    }
+
+    private fun isCdnlibsTranslationId(id: String): Boolean =
+        id.contains('|') && (id.startsWith("v") || id.startsWith("s"))
 
     private suspend fun fetchAniLibertyFlatTranslations(shikimoriId: Int, animeTitle: String): List<FlatTranslation> = withContext(Dispatchers.IO) {
         runCatching {
@@ -466,9 +566,13 @@ object AnimeStreamResolver {
         }
     }
 
-    private suspend fun fetchAniLibFlatTranslations(shikimoriId: Int, animeTitle: String): List<FlatTranslation> = withContext(Dispatchers.IO) {
+    private suspend fun fetchAniLibFlatTranslations(
+        shikimoriId: Int,
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): List<FlatTranslation> = withContext(Dispatchers.IO) {
         runCatching {
-            buildAniLibTeamTranslations(shikimoriId, animeTitle)
+            buildAniLibTeamTranslations(shikimoriId, animeTitle, titleAliases)
         }.getOrElse { e ->
             KLog.e(TAG, "[AniLib] Search failed: ${e.message}", e)
             emptyList()
@@ -813,7 +917,7 @@ object AnimeStreamResolver {
             AnimeSourceType.SHIKIMORI -> fetchShikimoriEpisodes(shikimoriId, animeTitle, translationId)
             AnimeSourceType.ANILIBERTY -> fetchAniLibertyEpisodes(shikimoriId, animeTitle, translationId)
             AnimeSourceType.ANILIB -> fetchAniLibEpisodes(shikimoriId, animeTitle, translationId)
-            AnimeSourceType.ANISTAR -> fetchAniStarEpisodes(animeTitle)
+            AnimeSourceType.ANISTAR -> fetchAniStarEpisodes(animeTitle, translationId)
             AnimeSourceType.ANIXART -> fetchAnixartEpisodes(shikimoriId, animeTitle, translationId)
             AnimeSourceType.SMARTHARD -> fetchSmarthardEpisodes(shikimoriId, translationId)
             // ddbb/hentai rows are QOM voiceovers with direct links — nothing to fetch here.
@@ -898,7 +1002,7 @@ object AnimeStreamResolver {
             AnimeSourceType.KODIK -> resolveKodikStream(shikimoriId, animeTitle, translationId, episodeNumber)
             AnimeSourceType.SHIKIMORI -> resolveShikimoriStream(shikimoriId, animeTitle, translationId, episodeNumber)
             AnimeSourceType.ANILIBERTY -> resolveAniLibertyStream(shikimoriId, animeTitle, episodeNumber, translationId)
-            AnimeSourceType.ANISTAR -> resolveAniStarStream(animeTitle, episodeNumber)
+            AnimeSourceType.ANISTAR -> resolveAniStarStream(animeTitle, episodeNumber, translationId)
             AnimeSourceType.ANIXART -> resolveAnixartStream(translationId, episodeNumber)
             AnimeSourceType.ANILIB ->
                 if (translationId.startsWith("L")) {
@@ -957,6 +1061,11 @@ object AnimeStreamResolver {
     }
 
     private suspend fun fetchKodikEpisodes(shikimoriId: Int, animeTitle: String, translationId: String): List<AnimeEpisode> = withContext(Dispatchers.IO) {
+        if (isCdnlibsTranslationId(translationId)) {
+            return@withContext fetchKodikFlatTranslations(shikimoriId, animeTitle)
+                .firstOrNull { it.translationId == translationId }
+                ?.episodes.orEmpty()
+        }
         // A Kodik translation.id identifies a *studio*, not a release, so one id spans several
         // catalogue rows (seasons, OVAs, re-uploads) and the search returns up to 10 of them.
         // prefetchAllMedia advertises the union of their episodes (see mergeTranslations), so looking
@@ -976,7 +1085,11 @@ object AnimeStreamResolver {
         episodeNumber: Int
     ): AnimeMediaStream? = withContext(Dispatchers.IO) {
         KLog.i(TAG, "[Kodik] resolveStream: id=$shikimoriId, ep=$episodeNumber, tr=$translationId")
-        // Fast path: prefetchAllMedia already downloaded every translation's episode links —
+        // cdnlibs fallback row (no direct Kodik catalog): resolve the team's player lazily.
+        if (isCdnlibsTranslationId(translationId)) {
+            return@withContext resolveAniLibStream(shikimoriId, animeTitle, episodeNumber, translationId)
+        }
+        // Fast path: prefetchAllMedia already downloaded every translation's episode links -
         // reuse them instead of re-running the whole kodikSearch cascade on every episode click.
         val episodeLink = cachedPrefetchedTranslations(shikimoriId, animeTitle)
             ?.filter { it.translationId == translationId }
@@ -1028,18 +1141,41 @@ object AnimeStreamResolver {
     // v30.astar.bz: своя студия озвучки, статьи DLE с плеером-iframe (см. AniStarResolver).
     // Одна озвучка на статью → один FlatTranslation "Русская озвучка"; номера серий — из меток.
 
-    private suspend fun fetchAniStarFlatTranslations(animeTitle: String): List<FlatTranslation> = withContext(Dispatchers.IO) {
+    private fun aniStarQueries(animeTitle: String, titleAliases: List<String>): List<String> =
+        buildList {
+            // Latin/romaji aliases first: AniStar's DLE search sometimes times out on a
+            // Cyrillic query while the romaji name answers instantly. The guard title is
+            // still the full requested title, so sequel/season checks remain intact.
+            val aliases = titleAliases.map { it.trim() }.filter { it.isNotEmpty() }
+                .sortedBy { alias -> if (alias.any { it in 'A'..'Z' || it in 'a'..'z' }) 0 else 1 }
+            aliases.forEach { alias ->
+                add(alias)
+                addAll(buildAnimeSearchQueries(alias))
+            }
+            addAll(buildAnimeSearchQueries(animeTitle))
+        }.distinct().filter { it.length >= 3 }.take(6)
+
+    private suspend fun fetchAniStarFlatTranslations(
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): List<FlatTranslation> = withContext(Dispatchers.IO) {
         runCatching {
-            val episodes = AniStarResolver.findEpisodes(buildAnimeSearchQueries(animeTitle))
-            if (episodes == null || episodes.isEmpty()) {
+            val catalog = AniStarResolver.findCatalog(
+                aniStarQueries(animeTitle, titleAliases),
+                guardTitle = animeTitle
+            )
+            val episodes = catalog?.episodes
+            if (catalog == null || episodes.isNullOrEmpty()) {
                 KLog.w(TAG, "[AniStar] no episodes found for \"$animeTitle\"")
                 return@runCatching emptyList<FlatTranslation>()
             }
-            KLog.i(TAG, "[AniStar] found \"${episodes.first().label}\"… ${episodes.size} episodes for \"$animeTitle\"")
+            KLog.i(TAG, "[AniStar] ${catalog.articlePath}: ${episodes.size} episodes for \"$animeTitle\"")
             listOf(
                 FlatTranslation(
                     source = AnimeSourceType.ANISTAR,
-                    translationId = ANISTAR_TRANSLATION_ID,
+                    // The article path pins playback to the exact article that produced these
+                    // episodes; a new search could pick an old/dead article or a different season.
+                    translationId = "anistar|${catalog.articlePath}",
                     title = ANISTAR_TITLE,
                     type = "voice",
                     episodes = episodes.map { ep ->
@@ -1058,29 +1194,46 @@ object AnimeStreamResolver {
     }
 
     private suspend fun fetchAniStarTranslations(animeTitle: String): List<AnimeTranslation> = withContext(Dispatchers.IO) {
-        val episodes = runCatching { AniStarResolver.findEpisodes(buildAnimeSearchQueries(animeTitle)) }.getOrNull()
-        if (episodes.isNullOrEmpty()) return@withContext emptyList()
+        val catalog = runCatching {
+            AniStarResolver.findCatalog(buildAnimeSearchQueries(animeTitle), guardTitle = animeTitle)
+        }.getOrNull() ?: return@withContext emptyList()
         listOf(
             AnimeTranslation(
-                id = ANISTAR_TRANSLATION_ID,
+                id = "anistar|${catalog.articlePath}",
                 title = ANISTAR_TITLE,
                 type = "voice",
-                episodesCount = episodes.size
+                episodesCount = catalog.episodes.size
             )
         )
     }
 
-    private suspend fun fetchAniStarEpisodes(animeTitle: String): List<AnimeEpisode> = withContext(Dispatchers.IO) {
-        runCatching { AniStarResolver.findEpisodes(buildAnimeSearchQueries(animeTitle)) }.getOrNull()
+    private suspend fun fetchAniStarEpisodes(
+        animeTitle: String,
+        translationId: String? = null,
+    ): List<AnimeEpisode> = withContext(Dispatchers.IO) {
+        val catalog = if (!translationId.isNullOrBlank() && translationId.startsWith("anistar|")) {
+            AniStarResolver.findCatalogByArticle(translationId.removePrefix("anistar|"))
+        } else {
+            AniStarResolver.findCatalog(buildAnimeSearchQueries(animeTitle), guardTitle = animeTitle)
+        }
+        catalog?.episodes
             ?.map { ep -> AnimeEpisode(number = ep.number, title = ep.label, maxQuality = ep.bestQuality) }
             ?.sortedBy { it.number }
             ?: emptyList()
     }
 
-    private suspend fun resolveAniStarStream(animeTitle: String, episodeNumber: Int): AnimeMediaStream? = withContext(Dispatchers.IO) {
-        KLog.i(TAG, "[AniStar] resolveStream: \"$animeTitle\", ep=$episodeNumber")
-        val episodes = runCatching { AniStarResolver.findEpisodes(buildAnimeSearchQueries(animeTitle)) }.getOrNull()
-            ?: return@withContext null
+    private suspend fun resolveAniStarStream(
+        animeTitle: String,
+        episodeNumber: Int,
+        translationId: String,
+    ): AnimeMediaStream? = withContext(Dispatchers.IO) {
+        KLog.i(TAG, "[AniStar] resolveStream: \"$animeTitle\", ep=$episodeNumber, tr=$translationId")
+        val catalog = if (translationId.startsWith("anistar|")) {
+            AniStarResolver.findCatalogByArticle(translationId.removePrefix("anistar|"))
+        } else {
+            AniStarResolver.findCatalog(buildAnimeSearchQueries(animeTitle), guardTitle = animeTitle)
+        } ?: return@withContext null
+        val episodes = catalog.episodes
         val episode = episodes.firstOrNull { it.number == episodeNumber }
             ?: episodes.getOrNull(episodeNumber - 1)
             ?: run {
@@ -1654,6 +1807,7 @@ object AnimeStreamResolver {
                     val shikimoriUrl = kodikSearchUrl(base, token, "shikimori_id", shikimoriId.toString(), translationId, limit)
                     KLog.d(TAG, "[Kodik] Trying shikimori_id=$shikimoriId on $base (token=${token.take(8)}...)")
                     val body = get(shikimoriUrl, referer = "https://kodik.info/")
+                    if (kodikHostCoolingDown()) break
                     if (body != null) {
                         val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull()
                         if (results != null && results.length() > 0) {
@@ -1672,7 +1826,11 @@ object AnimeStreamResolver {
                 for (query in titleQueries) {
                     val titleUrl = kodikSearchUrl(base, token, "title", query, translationId, limit)
                     KLog.d(TAG, "[Kodik] Trying title=\"$query\" on $base")
-                    val tBody = get(titleUrl, referer = "https://kodik.info/") ?: continue
+                    val tBody = get(titleUrl, referer = "https://kodik.info/")
+                    // A network failure sets the 90s host cooldown; stop the token/query
+                    // cascade immediately instead of paying 8-10s for every query.
+                    if (kodikHostCoolingDown()) break
+                    if (tBody == null) continue
                     val results = runCatching { JSONObject(tBody).optJSONArray("results") }.getOrNull() ?: continue
                     if (results.length() > 0) {
                         // A Kodik title search is fuzzy: querying "Лимонные девочки" returns ~100 rows
@@ -2250,14 +2408,21 @@ object AnimeStreamResolver {
         .trim()
         .replace(Regex("""\s+"""), " ")
 
-    private suspend fun get(url: String, referer: String? = null, logTag: String? = null): String? = runCatching {
+    private suspend fun get(
+        url: String,
+        referer: String? = null,
+        logTag: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): String? = runCatching {
         val builder = Request.Builder()
             .url(url)
             .addHeader("User-Agent", USER_AGENT)
             .addHeader("Accept", "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         if (referer != null) builder.addHeader("Referer", referer)
         if (referer != null) builder.addHeader("Origin", originFrom(referer))
-        client.newCall(builder.build()).execute().use { response ->
+        headers.forEach { (name, value) -> builder.addHeader(name, value) }
+        val http = if (url.contains("kodik-api.com")) kodikClient else client
+        http.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
                 if (logTag != null) KLog.w(TAG, "$logTag HTTP ${response.code} for $url")
                 // Do NOT circuit-break on HTTP status: 401/403/429 usually mean a stale/limited
@@ -2802,10 +2967,26 @@ object AnimeStreamResolver {
             if (System.currentTimeMillis() - entry.timestamp < HLS_CACHE_TTL_MS) return entry.data
             anilibEpisodeCache.remove(episodeId)
         }
-        val body = get("$base/api/episodes/$episodeId", referer = "https://animelib.org/", logTag = "[AniLib]") ?: return null
+        val body = get(
+            "$base/episodes/$episodeId",
+            referer = "https://v5.animelib.org/",
+            logTag = "[AniLib]",
+            headers = ANILIB_HEADERS
+        ) ?: return null
         val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
         anilibEpisodeCache[episodeId] = CacheEntry(json, System.currentTimeMillis())
         return json
+    }
+
+    /** Health probe for the cdnlibs-backed AnimeLib/Kodik-no-VPN catalog. */
+    suspend fun probeCdnlibsCatalog(): Boolean = withContext(Dispatchers.IO) {
+        val body = get(
+            "${ANILIB_API.first()}/anime?q=naruto",
+            referer = "https://v5.animelib.org/",
+            logTag = "[AniLib.Probe]",
+            headers = ANILIB_HEADERS
+        ) ?: return@withContext false
+        body.contains("\"data\"") || body.contains("\"items\"")
     }
 
     /** Shikimori id parsed from the title's shikimori_href ("https://shikimori.io/animes/30276"). */
@@ -2813,12 +2994,22 @@ object AnimeStreamResolver {
         Regex("""/animes/(\d+)""").find(item.optString("shikimori_href"))
             ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 
-    private suspend fun findAniLibRelease(shikimoriId: Int, animeTitle: String): JSONObject? {
+    private suspend fun findAniLibRelease(
+        shikimoriId: Int,
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): JSONObject? {
         KLog.i(TAG, "[AniLib] findRelease: id=$shikimoriId, title=\"$animeTitle\"")
         val cacheKey = "$shikimoriId:$animeTitle"
         anilibReleaseCache[cacheKey]?.let { return it }
 
-        val queries = buildAnimeSearchQueries(animeTitle).ifEmpty { listOf(animeTitle) }
+        // The UI title is often the Russian localization while cdnlibs indexes romaji/English
+        // names. Try the localized title first, then aliases, then the slug cascade.
+        val queries = buildList {
+            add(animeTitle)
+            titleAliases.map { it.trim() }.filter { it.isNotEmpty() }.forEach(::add)
+            addAll(buildAnimeSearchQueries(animeTitle))
+        }.distinct().filter { it.length >= 3 }.take(4)
         for (base in ANILIB_API) {
             // Concurrent query probes (see findAniLibertyRelease): sequential misses dominated
             // the episode sheet's wall time.
@@ -2827,8 +3018,12 @@ object AnimeStreamResolver {
                     async {
                         // The current API ignores "search=" and always answers with a fixed
                         // popular-top list; only "q=" performs a real title lookup.
-                        val body = get("$base/api/anime?q=${enc(query)}", referer = "https://animelib.org/", logTag = "[AniLib]")
-                            ?: return@async null
+                        val body = get(
+                            "$base/anime?q=${enc(query)}",
+                            referer = "https://v5.animelib.org/",
+                            logTag = "[AniLib]",
+                            headers = ANILIB_HEADERS
+                        ) ?: return@async null
                         pickAniLibTitle(body, shikimoriId, animeTitle) ?: return@async null
                     }
                 }.firstNotNullOfOrNull { it.await() }
@@ -2882,7 +3077,12 @@ object AnimeStreamResolver {
             if (System.currentTimeMillis() - entry.timestamp < CACHE_TTL_MS) return entry.data
             anilibEpisodesCache.remove(animeId)
         }
-        val body = get("$base/api/episodes?anime_id=$animeId", referer = "https://animelib.org/", logTag = "[AniLib]")
+        val body = get(
+            "$base/episodes?anime_id=$animeId",
+            referer = "https://v5.animelib.org/",
+            logTag = "[AniLib]",
+            headers = ANILIB_HEADERS
+        )
         val episodes = runCatching {
             val root = JSONObject(body.orEmpty())
             val arr = root.optJSONArray("data") ?: return@runCatching emptyList<AnimeEpisode>()
@@ -2949,17 +3149,15 @@ object AnimeStreamResolver {
      * in the id because player ordering can shift between refetches — matching goes by label first,
      * index second. If no details expose players, fall back to a single row with all episodes.
      */
-    private suspend fun buildAniLibTeamTranslations(shikimoriId: Int, animeTitle: String): List<FlatTranslation> = withContext(Dispatchers.IO) {
+    private suspend fun buildAniLibTeamTranslations(
+        shikimoriId: Int,
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): List<FlatTranslation> = withContext(Dispatchers.IO) {
         KLog.i(TAG, "[AniLib] buildTeamTranslations: id=$shikimoriId, title=\"$animeTitle\"")
         // Легаси anilib.me первым: прямые HLS команд до 4K. Недоступен (нет VPN/блок) — тихий
         // откат на новый api.animelib.org с Kodik-эмбедами (максимум 720p).
-        val legacy = runCatching {
-            withTimeoutOrNull(15_000L) { buildAniLibLegacyTeamTranslations(shikimoriId, animeTitle) }
-        }.getOrNull().orEmpty()
-        if (legacy.isNotEmpty()) return@withContext legacy
-        KLog.i(TAG, "[AniLib] legacy unavailable, falling back to api.animelib.org")
-
-        val release = findAniLibRelease(shikimoriId, animeTitle)
+        val release = findAniLibRelease(shikimoriId, animeTitle, titleAliases)
         if (release == null) {
             KLog.w(TAG, "[AniLib] No release found for \"$animeTitle\"")
             return@withContext emptyList()
@@ -2969,32 +3167,37 @@ object AnimeStreamResolver {
         KLog.i(TAG, "[AniLib] Found: \"${getAniLibTitle(release)}\" (${episodes.size} episodes)")
         if (episodes.isEmpty()) return@withContext emptyList()
 
-        val detailByIds = kotlinx.coroutines.coroutineScope {
-            val sem = Semaphore(6)
-            episodes.mapNotNull { it.id }.map { id ->
-                async { sem.withPermit { id to fetchAniLibEpisodeDetail(base, id) } }
+        // Team lists are stable across episodes. Reading every episode detail (28 requests for a
+        // 28-episode show) before the picker could render was the main AniLib delay. Sample the
+        // first few episodes instead, then resolve the exact player lazily in resolveAniLibStream.
+        val sampleDetails = kotlinx.coroutines.coroutineScope {
+            episodes.take(3).mapNotNull { it.id }.map { id ->
+                async { fetchAniLibEpisodeDetail(base, id) }
             }.awaitAll()
-        }
-        val detailById = HashMap<Int, JSONObject>()
-        for ((id, detail) in detailByIds) detail?.let { detailById[id] = it }
+        }.filterNotNull()
+        if (sampleDetails.isEmpty()) return@withContext emptyList()
 
         data class TeamRow(val kind: String, val label: String, val eps: MutableList<AnimeEpisode>)
         val rows = LinkedHashMap<String, TeamRow>()
 
-        for (ep in episodes) {
-            val detail = ep.id?.let { detailById[it] } ?: continue
-            val players = aniLibPlayers(detail)
-            // Only teams that actually carry a Kodik link for this episode produce playable rows.
-            val usable = players.filter { !aniLibPlayerSrc(it).isNullOrBlank() }
-            for (player in usable) {
+        for (detail in sampleDetails) {
+            for (player in aniLibPlayers(detail)) {
+                val src = aniLibPlayerSrc(player) ?: continue
+                // cdnlibs currently returns Kodik embeds for public (logged-out) traffic. Direct
+                // Animelib HLS needs an account and is intentionally not offered here.
+                if (!src.contains("kodikplayer", ignoreCase = true) &&
+                    !src.contains("kodik.info", ignoreCase = true)
+                ) continue
                 val voice = aniLibPlayerIsVoice(player)
                 val label = aniLibPlayerLabel(player)
                 val key = "${if (voice) 'v' else 's'}|${label.lowercase()}"
-                // The episode object is shared across teams: stamp each row with the quality of
-                // its own player link (Kodik embeds carry their top variant in the path).
-                val rowEpisode = ep.copy(maxQuality = qualityFromLink(aniLibPlayerSrc(player), fallback = KODIK_DEFAULT_QUALITY))
-                rows.getOrPut(key) { TeamRow(if (voice) "voice" else "sub", label, mutableListOf()) }
-                    .eps.add(rowEpisode)
+                val quality = qualityFromLink(src, fallback = KODIK_DEFAULT_QUALITY)
+                val row = rows.getOrPut(key) {
+                    TeamRow(if (voice) "voice" else "sub", label, mutableListOf())
+                }
+                if (row.eps.isEmpty()) {
+                    row.eps.addAll(episodes.map { it.copy(maxQuality = quality) })
+                }
             }
         }
 
@@ -3055,11 +3258,24 @@ object AnimeStreamResolver {
         }
 
         val wantSubs = translationId.startsWith("s") && translationId != "default"
-        val pool = players.filter { aniLibPlayerIsVoice(it) != wantSubs }.ifEmpty { players }
+        val kodikPlayers = players.filter { player ->
+            aniLibPlayerSrc(player)?.let { src ->
+                src.contains("kodikplayer", ignoreCase = true) || src.contains("kodik.info", ignoreCase = true)
+            } == true
+        }
+        val pool = kodikPlayers.filter { aniLibPlayerIsVoice(it) != wantSubs }.ifEmpty { kodikPlayers }
+        if (pool.isEmpty()) {
+            KLog.w(TAG, "[AniLib] episode $episodeId has no Kodik players")
+            return null
+        }
         val requestedLabel = translationId.substringAfter('|', "").takeIf { it.isNotBlank() }
+        val indexed = translationId.drop(1).substringBefore('|').toIntOrNull()?.let { pool.getOrNull(it) }
         val selected = requestedLabel?.let { lbl ->
             pool.firstOrNull { aniLibPlayerLabel(it).equals(lbl, ignoreCase = true) }
-        } ?: translationId.drop(1).substringBefore('|').toIntOrNull()?.let { pool.getOrNull(it) } ?: pool.first()
+        } ?: indexed ?: if (translationId == "default" || requestedLabel == null) pool.first() else run {
+            KLog.w(TAG, "[AniLib] team \"$requestedLabel\" is missing on episode $episodeId")
+            return null
+        }
 
         // Players carry a Kodik embed link ("//kodikplayer.com/seria/…/720p"); reuse the
         // existing Kodik HLS extraction instead of a bespoke scraper.
@@ -3165,7 +3381,7 @@ object AnimeStreamResolver {
         kodikSearchMovieField("kinopoisk_id", id.toString(), 10)
 
     private suspend fun kodikSearchMovieField(key: String, value: String, limit: Int): KodikMovieSearchResult {
-        if (kodikHostCoolingDown()) {
+        if (!kodikApiReachable()) {
             return KodikMovieSearchResult(failure = KodikSearchFailure.NETWORK)
         }
         val tokens = loadKodikTokens()
@@ -3176,7 +3392,7 @@ object AnimeStreamResolver {
             for (base in KODIK_API_BASES) {
                 val url = kodikSearchUrl(base, token, key, value, null, limit)
                 val request = Request.Builder().url(url).addHeader("User-Agent", USER_AGENT).build()
-                val response = runCatching { client.newCall(request).execute() }.getOrElse {
+                val response = runCatching { kodikClient.newCall(request).execute() }.getOrElse {
                     sawNetworkFailure = true
                     kodikApiDeadUntil = System.currentTimeMillis() + KODIK_HOST_COOLDOWN_MS
                     continue

@@ -93,13 +93,21 @@ object SourceHealthChecker {
     /** true + пояснение при живом источнике, false + причина иначе. */
     private suspend fun probe(id: String): Pair<Boolean, String> = when (id) {
         PlaybackSources.KODIK -> {
-            val result = AnimeStreamResolver.kodikSearchMovieByKinopoiskId(PROBE_KINOPOISK_ID)
-            when (result.failure) {
-                AnimeStreamResolver.KodikSearchFailure.NONE ->
-                    if (result.items.isNotEmpty()) true to "OK: найдено ${result.items.size}"
-                    else true to "API отвечает, результатов нет"
-                AnimeStreamResolver.KodikSearchFailure.NETWORK -> false to "Ошибка сети — включите VPN/прокси"
-                AnimeStreamResolver.KodikSearchFailure.PROVIDER -> false to "Провайдер недоступен — включите VPN/прокси"
+            // The no-VPN path is cdnlibs; probing the black-holed kodik-api.com first made
+            // the health check itself take 20-25s. Try the fallback catalog first.
+            if (AnimeStreamResolver.probeCdnlibsCatalog()) {
+                true to "OK: через AnimeLib (VPN не нужен)"
+            } else {
+                val result = AnimeStreamResolver.kodikSearchMovieByKinopoiskId(PROBE_KINOPOISK_ID)
+                when (result.failure) {
+                    AnimeStreamResolver.KodikSearchFailure.NONE ->
+                        if (result.items.isNotEmpty()) true to "OK: найдено ${result.items.size}"
+                        else true to "API отвечает, результатов нет"
+                    AnimeStreamResolver.KodikSearchFailure.NETWORK ->
+                        false to "Kodik API и резервный каталог недоступны"
+                    AnimeStreamResolver.KodikSearchFailure.PROVIDER ->
+                        false to "Kodik API и резервный каталог недоступны"
+                }
             }
         }
         PlaybackSources.SHIKIMORI -> {
@@ -112,25 +120,17 @@ object SourceHealthChecker {
             probeAniLiberty()
         }
         PlaybackSources.ANILIB -> {
-            // Тот же эндпоинт каталога, что у резолвера.
-            val body = httpGet(
-                "https://api.animelib.org/api/anime?q=naruto", "https://animelib.org/"
-            ) ?: return false to "Нет ответа API"
-            val trimmed = body.trim()
-            if (body.contains("\"data\"") || body.contains("\"items\"") || trimmed.startsWith("[") ||
-                (trimmed.startsWith("{") && body.contains("\"id\""))
-            ) {
+            if (AnimeStreamResolver.probeCdnlibsCatalog()) {
                 true to "OK: API отвечает"
             } else {
-                KLog.w(TAG, "health ANILIB unexpected: ${body.take(200).replace(Regex("\\s+"), " ")}")
-                false to "Неожиданный ответ API"
+                false to "Каталог AnimeLib (cdnlibs) не отвечает"
             }
         }
         PlaybackSources.ANISTAR -> {
             // Сначала каталог (несколько популярных тайтлов), затем живость сайта:
             // отсутствие конкретной статьи не означает мёртвый источник.
-            val episodes = AniStarResolver.findEpisodes(listOf("наруто", "naruto", "ван пис", "one piece"))
-            if (!episodes.isNullOrEmpty()) true to "OK: серий ${episodes.size}"
+            val catalog = AniStarResolver.findCatalog(listOf("наруто", "naruto", "ван пис", "one piece"))
+            if (catalog != null && catalog.episodes.isNotEmpty()) true to "OK: серий ${catalog.episodes.size}"
             else if (AniStarResolver.ping()) true to "Сайт отвечает, проба не найдена"
             else false to "Сайт не отвечает"
         }

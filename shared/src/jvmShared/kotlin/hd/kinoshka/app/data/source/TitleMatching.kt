@@ -106,6 +106,8 @@ object TitleMatching {
     // кириллицу за границу слова не считает.
     private val SEASON_TV_REGEX = Regex("\\btv\\s*(\\d{1,2})\\b")
     private val SEASON_TV_RU_REGEX = Regex("(^|\\s)тв\\s*(\\d{1,2})(\\s|$)")
+    // normalizeTitle() transliterates Cyrillic, so "ТВ-2" becomes "tb 2", not "тв 2".
+    private val SEASON_TV_TRANSLIT_REGEX = Regex("(^|\\s)tb\\s*(\\d{1,2})(\\s|$)")
     private val SEASON_S_REGEX = Regex("\\bs(\\d{1,2})\\b")
     private val SEASON_ORDINAL_REGEX = Regex("\\b(\\d{1,2})(?:st|nd|rd|th)\\s+seasons?\\b")
     private val SEASON_WORD_REGEX = Regex("\\bseasons?\\s+(\\d{1,2})\\b")
@@ -155,6 +157,7 @@ object TitleMatching {
         }
         SEASON_TV_REGEX.findAll(normalized).forEach { add(it.groupValues[1].toIntOrNull()) }
         SEASON_TV_RU_REGEX.findAll(normalized).forEach { add(it.groupValues[2].toIntOrNull()) }
+        SEASON_TV_TRANSLIT_REGEX.findAll(normalized).forEach { add(it.groupValues[2].toIntOrNull()) }
         SEASON_S_REGEX.findAll(normalized).forEach { add(it.groupValues[1].toIntOrNull()) }
         SEASON_ORDINAL_REGEX.findAll(normalized).forEach { add(it.groupValues[1].toIntOrNull()) }
         SEASON_WORD_REGEX.findAll(normalized).forEach { add(it.groupValues[1].toIntOrNull()) }
@@ -304,6 +307,44 @@ object TitleMatching {
             .replace(NON_ALNUM_REGEX, " ")
             .trim()
             .replace(SPACES_REGEX, " ")
+
+    /**
+     * Public single-candidate score, mirrors [pickBestNormalized]'s rules. Callers that have
+     * several search queries (Russian + romaji aliases) use it to compare candidates across
+     * queries: an exact romaji match must outrank a weak prefix match on a spin-off.
+     */
+    fun matchScore(
+        item: CandidateView,
+        query: String,
+        guardTitle: String? = null,
+    ): Int {
+        val wanted = normalizeTitle(query)
+        if (wanted.isEmpty()) return -1
+        val candidate = normalizeTitle(item.title)
+        if (candidate.isEmpty()) return -1
+        val wantedKind = parseSeasonKind(wanted)
+        val candidateKind = parseSeasonKind(candidate)
+        if (seasonKindConflict(
+                wantedKind.season, wantedKind.kind, candidateKind.season, candidateKind.kind
+            )
+        ) return -1
+        val guard = guardTitle?.let(::parseSeasonKindRaw)
+        if (guard != null && seasonKindConflict(
+                guard.season, guard.kind, candidateKind.season, candidateKind.kind
+            )
+        ) return -1
+        val cjkWanted = wanted.any { it.code >= 0x2E80 }
+        val minContain = if (cjkWanted) 3 else 6
+        val containRegex =
+            if (wanted.length >= minContain) Regex("(^| )${Regex.escape(wanted)}( |$)") else null
+        return scoreCandidate(
+            candidate,
+            wanted,
+            minContain,
+            containRegex,
+            wanted.replace(" ", "")
+        )
+    }
 
     /**
      * Scores every hit and returns the key of the best one (null when nothing is credible).
