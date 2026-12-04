@@ -93,12 +93,12 @@ object PlaybackSources {
         ),
         PlaybackSourceInfo(
             TURBO, "Turbo",
-            "Прямые ссылки Turbo (ddbb): MP4 до 1080p, много озвучек",
-            setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.TURBO
+            "Прямые ссылки Turbo: embed-хост отвечает 403 из РФ, нужен VPN",
+            setOf(SourceCategory.FILMS), needsVpn = true, animeSourceType = AnimeSourceType.TURBO
         ),
         PlaybackSourceInfo(
             VIDEOCDN, "VideoCDN",
-            "Каталог VideoCDN: фильмы и сериалы по kinopoisk id",
+            "Публичный API VideoCDN больше не работает; источник оставлен для истории",
             setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.VIDEOCDN
         ),
         PlaybackSourceInfo(
@@ -108,8 +108,8 @@ object PlaybackSources {
         ),
         PlaybackSourceInfo(
             VOIDBOOST, "Voidboost",
-            "Бэкенд Rezka: озвучки Voidboost",
-            setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.VOIDBOOST
+            "Бэкенд Rezka: домены .net/.tv не отвечают; нужен VPN",
+            setOf(SourceCategory.FILMS), needsVpn = true, animeSourceType = AnimeSourceType.VOIDBOOST
         ),
         PlaybackSourceInfo(
             ALLOHA, "Alloha",
@@ -123,8 +123,8 @@ object PlaybackSources {
         ),
         PlaybackSourceInfo(
             HDREZKA, "HDRezka",
-            "Прямые ссылки HDRezka: фильмы и сериалы, много озвучек",
-            setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.HDREZKA
+            "HDRezka теперь требует вход/зеркало; без VPN и аккаунта недоступна",
+            setOf(SourceCategory.FILMS), needsVpn = true, animeSourceType = AnimeSourceType.HDREZKA
         ),
         PlaybackSourceInfo(
             RUTUBE, "Rutube",
@@ -143,13 +143,13 @@ object PlaybackSources {
         ),
         PlaybackSourceInfo(
             HENTAI_HENTAIZ, "HentaiZ",
-            "Хентай-источник: оригинал и озвучки",
+            "Хентай-источник: сайт жив, но новый плеер пока не поддерживается",
             setOf(SourceCategory.ADULT), animeSourceType = AnimeSourceType.HENTAI_HENTAIZ
         ),
         PlaybackSourceInfo(
             HENTAI_HANIME1, "Hanime1.me",
-            "Хентай-источник: оригинал с японскими титрами",
-            setOf(SourceCategory.ADULT), animeSourceType = AnimeSourceType.HENTAI_HANIME1
+            "Хентай-источник: оригинал с японскими титрами; нужен VPN",
+            setOf(SourceCategory.ADULT), needsVpn = true, animeSourceType = AnimeSourceType.HENTAI_HANIME1
         ),
         PlaybackSourceInfo(
             HENTAI_OPPAI, "Oppai.Stream",
@@ -171,9 +171,13 @@ object PlaybackSources {
     /** Источники аниме-страницы выбора (порядок как в ANIME_PICKER_SOURCES). */
     val ANIME_IDS: List<String> = listOf(KODIK, SHIKIMORI, ANILIBERTY, ANILIB, ANISTAR, ANIXART)
 
-    /** Источники кино-страницы выбора: только те, что умеют отдавать поток своему плееру. */
+    /**
+     * Источники кино-страницы выбора. Мёртвые/требующие VPN (Turbo, VideoCDN, Voidboost,
+     * HDRezka) остаются в [ALL] и на экране «Источники», но не грузятся по умолчанию:
+     * иначе каждый пикер тратил 15–30 секунд на их таймауты.
+     */
     val MOVIE_IDS: List<String> =
-        listOf(KODIK, HDREZKA, RUTUBE, TURBO, VIDEOCDN, COLLAPS, VOIDBOOST, ALLOHA, VIDEOHUB)
+        listOf(KODIK, RUTUBE, COLLAPS, ALLOHA, VIDEOHUB)
 
     val ADULT_IDS: List<String> = listOf(
         HENTAI_ALLHENTAI, HENTAI_HENTAIDREAM, HENTAI_HENTAIZ, HENTAI_HANIME1, HENTAI_OPPAI,

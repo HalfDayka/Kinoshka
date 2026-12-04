@@ -1272,7 +1272,9 @@ object HentaiStreamResolver {
         probeQualities: Boolean = true
     ): HentaiStream? {
         val body = httpGet(base + path, referer = "$base/") ?: return null
-        val playlistPath = Regex("file:\"(/pl/[^\"]+playlist\\.txt)").find(body)?.groupValues?.get(1)
+        // AllHentai used `file:"/pl/.../playlist.txt"`; HentaiDream now uses a Playerjs
+        // `pl:"/pl/balancer.php?..."` entry whose response is the same JSON episode array.
+        val playlistPath = Regex("""(?:file|pl)\s*:\s*"(/pl/[^"]+)"""").find(body)?.groupValues?.get(1)
             ?: run { KLog.i(TAG, "article has no playerjs playlist"); return null }
         val playlistBody = httpGet(base + playlistPath, referer = "$base/") ?: return null
         val episodes = runCatching {
@@ -2304,13 +2306,13 @@ enum class HentaiProvider(
     ),
     HENTAIZ(
         "HentaiZ",
-        "Оригинал и озвучки, нативные MP4, без VPN; источники кадров",
+        "Сайт жив, но новый плеер пока не поддерживается",
         "RU", false
     ),
     HANIME1(
         "Hanime1.me",
-        "Оригинал с японскими титрами, потоки 480–1080p",
-        "JA", false
+        "Оригинал с японскими титрами, потоки 480–1080p; нужен VPN",
+        "JA", true
     ),
     SMARTHARD(
         "Smarthard",

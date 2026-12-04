@@ -5,6 +5,8 @@ Requires a debug build installed (package hd.kinoshka.app.debug) and adb online.
 Examples:
   python tools/kino_debug.py state
   python tools/kino_debug.py resolve --title "Фрирен" --shim 52991 --source ANIXART --ep 1
+  python tools/kino_debug.py movie --kp 301 --title "Матрица"
+  python tools/kino_debug.py adult --title "Bible Black" --provider HENTFLIX
   python tools/kino_debug.py health
   python tools/kino_debug.py open details 301
   python tools/kino_debug.py play "https://example/master.m3u8" --title "Test"
@@ -23,6 +25,10 @@ import urllib.request
 PACKAGE = "hd.kinoshka.app.debug"
 PORT = 18765
 BASE = f"http://127.0.0.1:{PORT}"
+
+# Russian titles and the JSON state contain characters outside a Windows cp1251 console.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def adb(*args: str, timeout: int = 30) -> subprocess.CompletedProcess:
@@ -75,6 +81,17 @@ def main() -> int:
     resolve.add_argument("--ep", type=int, default=1)
     resolve.add_argument("--aliases", default="")
 
+    movie = sub.add_parser("movie")
+    movie.add_argument("--kp", type=int, required=True)
+    movie.add_argument("--title", default="", help="optional title for logs")
+    movie.add_argument("--series", action="store_true")
+    movie.add_argument("--all", action="store_true", help="also probe dead/VPN-only sources")
+
+    adult = sub.add_parser("adult")
+    adult.add_argument("--title", required=True)
+    adult.add_argument("--ru", default="")
+    adult.add_argument("--provider", default="HENTFLIX")
+
     open_cmd = sub.add_parser("open")
     open_cmd.add_argument("screen", choices=["details", "anime", "anime_picker"])
     open_cmd.add_argument("id", type=int)
@@ -102,6 +119,18 @@ def main() -> int:
         if args.aliases:
             query["aliases"] = args.aliases
         print_json(request("/resolve", query))
+    elif args.command == "movie":
+        query = {"kp": str(args.kp)}
+        if args.series:
+            query["series"] = "1"
+        if args.all:
+            query["all"] = "1"
+        print_json(request("/movie", query, timeout=60))
+    elif args.command == "adult":
+        query = {"title": args.title, "provider": args.provider}
+        if args.ru:
+            query["ru"] = args.ru
+        print_json(request("/adult", query, timeout=90))
     elif args.command == "open":
         print(request("/open", {"screen": args.screen, "id": str(args.id)}))
     elif args.command == "play":

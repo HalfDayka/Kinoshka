@@ -96,7 +96,7 @@ object SourceHealthChecker {
             // The no-VPN path is cdnlibs; probing the black-holed kodik-api.com first made
             // the health check itself take 20-25s. Try the fallback catalog first.
             if (AnimeStreamResolver.probeCdnlibsCatalog()) {
-                true to "OK: через AnimeLib (VPN не нужен)"
+                true to "OK: аниме через AnimeLib; фильмы Kodik — VPN"
             } else {
                 val result = AnimeStreamResolver.kodikSearchMovieByKinopoiskId(PROBE_KINOPOISK_ID)
                 when (result.failure) {
@@ -214,12 +214,22 @@ object SourceHealthChecker {
             else false to "Ничего не найдено для kp=$PROBE_KINOPOISK_ID"
         }
         PlaybackSources.HENTAI_ALLHENTAI -> probeHttpHost("https://allhentai.fun/")
-        PlaybackSources.HENTAI_HENTAIDREAM -> probeHttpHost("https://hentaidream.fun/")
+        PlaybackSources.HENTAI_HENTAIDREAM -> probeHentaiDream()
         PlaybackSources.HENTAI_HENTAIZ -> probeHentaiz()
         PlaybackSources.HENTAI_HANIME1 -> probeHttpHost("https://hanime1.me/")
         PlaybackSources.HENTAI_OPPAI -> probeHttpHost("https://oppai.stream/")
-        PlaybackSources.HENTAI_HENTFLIX -> probeHttpHost("https://v2.hentflix.org/")
-        PlaybackSources.HENTAI_BESTHENTAI -> probeHttpHost("https://besthentaitube.com/")
+        PlaybackSources.HENTAI_HENTFLIX -> probeHentflix()
+        PlaybackSources.HENTAI_BESTHENTAI -> {
+            // The catalog API answers from RU, but every directM3u8Url lives on hanime.tv.
+            // A green card without checking that host sent users into a guaranteed 403.
+            val catalog = probeHttpHost("https://besthentaitube.com/")
+            if (!catalog.first) catalog
+            else if (probeHttpHost("https://hanime.tv/").first) {
+                true to "OK: каталог и HLS-хост отвечают"
+            } else {
+                false to "Каталог жив, но hanime.tv/HLS требуют VPN"
+            }
+        }
         else -> probeCustom(id)
     }
 
@@ -327,18 +337,46 @@ object SourceHealthChecker {
     }
 
     /**
-     * Тот же DLE-поиск, что выполняет резолвер: страница поиска рендерится всегда
-     * (даже с нулём результатов), поэтому HTTP 200 — честный сигнал живости.
+     * Hentaiz still answers search, but its old allData player was removed. Probe a known
+     * title: HTTP 200 alone used to paint the source green while every resolve failed.
      */
     private fun probeHentaiz(): Pair<Boolean, String> {
         val base = "https://ru.hentaiiz.org"
-        val query = runCatching {
-            java.net.URLEncoder.encode("наруто", "UTF-8")
-        }.getOrDefault("naruto")
+        val body = httpGet("$base/1711-chernaya-bibliya.html", "$base/")
+            ?: return false to "Хост не отвечает"
+        return if (body.contains("allData") || body.contains("const allData")) {
+            true to "OK: плеер найден"
+        } else {
+            false to "Сайт отвечает, но новый плеер не поддерживается"
+        }
+    }
+
+    /** HentaiDream: search must return real article links, not just a 200 home page. */
+    private fun probeHentaiDream(): Pair<Boolean, String> {
+        val base = "https://hentaidream.fun"
+        val query = runCatching { java.net.URLEncoder.encode("Библия", "UTF-8") }
+            .getOrDefault("Bible")
         val body = httpGet("$base/index.php?do=search&subaction=search&story=$query", "$base/")
             ?: return false to "Хост не отвечает"
-        return if (body.isNotBlank()) true to "OK: поиск отвечает"
-        else false to "Пустой ответ поиска"
+        val articles = Regex("""href="[^"]+/\d{2,6}-[^"]+\.html"""")
+            .findAll(body).count()
+        return if (articles > 0) true to "OK: поиск отдаёт $articles статей"
+        else false to "Поиск не вернул статей"
+    }
+
+    /** Hentflix's root is 404 by design; its quick-search JSON is the real health signal. */
+    private fun probeHentflix(): Pair<Boolean, String> {
+        val base = "https://v2.hentflix.org"
+        val body = httpGet("$base/search/quick?q=Bible%20Black", "$base/")
+            ?: return false to "Поиск не отвечает"
+        val root = runCatching { org.json.JSONObject(body) }.getOrNull()
+            ?: return false to "Поиск вернул не JSON"
+        val episodes = root.optJSONObject("results")?.optJSONArray("episodes")
+        return if (episodes != null && episodes.length() > 0) {
+            true to "OK: поиск отдаёт ${episodes.length()} серий"
+        } else {
+            false to "Поиск не вернул серий"
+        }
     }
 
     /**

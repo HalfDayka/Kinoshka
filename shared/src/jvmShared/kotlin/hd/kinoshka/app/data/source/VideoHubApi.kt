@@ -270,6 +270,10 @@ object VideoHubApi {
             .url(url)
             .header("Accept", "application/json")
             .header("User-Agent", UA)
+            // The video endpoint rejects requests without a Kinopoisk referer (403);
+            // the playlist endpoint tolerates it, so send it for both.
+            .header("Referer", "https://www.kinopoisk.ru/")
+            .header("Origin", "https://www.kinopoisk.ru")
             .build()
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {

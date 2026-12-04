@@ -14,6 +14,9 @@ import hd.kinoshka.app.data.diagnostics.DebugState
 import hd.kinoshka.app.data.model.AnimeSourceType
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.AnixartVideoResolver
+import hd.kinoshka.app.data.source.DdbbStreamResolver
+import hd.kinoshka.app.data.source.HentaiProvider
+import hd.kinoshka.app.data.source.HentaiStreamResolver
 import hd.kinoshka.app.data.source.PlaybackSources
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -75,7 +78,7 @@ object DebugBridge {
                 "/state" -> json(DebugState.snapshot())
                 "/events" -> json(AppDiagnostics.snapshotEvents())
                 "/health" -> {
-                    val ids = PlaybackSources.MOVIE_IDS + PlaybackSources.ANIME_IDS
+                    val ids = PlaybackSources.MOVIE_IDS + PlaybackSources.ANIME_IDS + PlaybackSources.ADULT_IDS
                     val results = runBlocking(Dispatchers.IO) {
                         hd.kinoshka.app.data.source.SourceHealthChecker.checkAll(ids, 8_000L)
                     }
@@ -91,6 +94,8 @@ object DebugBridge {
                     json(arr.toString())
                 }
                 "/resolve" -> resolve(session.parameters)
+                "/movie" -> movie(session.parameters)
+                "/adult" -> adult(session.parameters)
                 "/open" -> open(session.parameters)
                 "/play" -> play(session.parameters)
                 else -> text(404, "not found")
@@ -158,6 +163,80 @@ object DebugBridge {
             })
         }
         return json(result.toString(2))
+    }
+
+    private fun movie(params: Map<String, List<String>>): Response {
+        val kp = params["kp"]?.firstOrNull()?.toIntOrNull() ?: 0
+        if (kp <= 0) return text(400, "kp required")
+        val series = params["series"]?.firstOrNull() in setOf("1", "true", "series")
+        val includeDead = params["all"]?.firstOrNull() in setOf("1", "true")
+        val disabled = if (includeDead) emptySet() else setOf(
+            PlaybackSources.TURBO,
+            PlaybackSources.VIDEOCDN,
+            PlaybackSources.VOIDBOOST,
+            PlaybackSources.HDREZKA,
+        )
+        val parses = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(40_000L) {
+                DdbbStreamResolver.fetchSourceParses(
+                    kinopoiskId = kp,
+                    disabledIds = disabled,
+                    isSeries = series,
+                )
+            }
+        }.orEmpty()
+        val arr = JSONArray()
+        parses.forEach { parse ->
+            arr.put(JSONObject().apply {
+                put("source", parse.sourceName)
+                put("url", parse.url)
+                put("qualities", JSONObject(parse.qualities as Map<*, *>))
+                put("voices", JSONArray(parse.voiceRows.map { it.first }))
+                put("tracks", parse.tracks.size)
+                put("headers", JSONObject(parse.headers as Map<*, *>))
+            })
+        }
+        return json(JSONObject().apply {
+            put("kp", kp)
+            put("series", series)
+            put("includeDead", includeDead)
+            put("sources", arr)
+        }.toString(2))
+    }
+
+    private fun adult(params: Map<String, List<String>>): Response {
+        val title = params["title"]?.firstOrNull().orEmpty()
+        if (title.isBlank()) return text(400, "title required")
+        val russian = params["ru"]?.firstOrNull()
+        val providerName = params["provider"]?.firstOrNull()?.uppercase() ?: "HENTFLIX"
+        val provider = runCatching { HentaiProvider.valueOf(providerName) }.getOrNull()
+            ?: return text(400, "unknown provider $providerName")
+        val stream = runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(60_000L) {
+                HentaiStreamResolver.resolveFor(provider, title, russian)
+            }
+        }
+        if (stream == null) {
+            return json(JSONObject().apply {
+                put("provider", provider.name)
+                put("title", title)
+                put("stream", JSONObject.NULL)
+            }.toString(2))
+        }
+        return json(JSONObject().apply {
+            put("provider", provider.name)
+            put("title", title)
+            put("url", stream.url)
+            put("quality", stream.quality)
+            put("headers", JSONObject(stream.headers as Map<*, *>))
+            put("episodes", JSONArray(stream.episodes.map { episode ->
+                JSONObject().apply {
+                    put("label", episode.label)
+                    put("url", episode.url)
+                    put("quality", episode.maxQuality ?: "")
+                }
+            }))
+        }.toString(2))
     }
 
     private fun open(params: Map<String, List<String>>): Response {

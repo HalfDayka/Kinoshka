@@ -557,9 +557,11 @@ object WebmasterStreamSources {
     internal suspend fun resolveCollaps(kinopoiskId: Int): DdbbStreamResolver.SourceParse? =
         withContext(Dispatchers.IO) {
             if (kinopoiskId <= 0) return@withContext null
-            val embedUrl = "https://api.delivembd.ws/embed/kp/$kinopoiskId"
-            val headers = mapOf("Referer" to "https://api.delivembd.ws/", "User-Agent" to USER_AGENT)
-            val html = fetchHtml(embedUrl, "https://api.delivembd.ws/")
+            // api.delivembd.ws is black-holed; the current Collaps embed lives on ortified.
+            val collapsBase = "https://api.ortified.ws"
+            val embedUrl = "$collapsBase/embed/kp/$kinopoiskId"
+            val headers = mapOf("Referer" to "$collapsBase/", "User-Agent" to USER_AGENT)
+            val html = fetchHtml(embedUrl, "$collapsBase/")
             if (html == null) {
                 KLog.w(TAG, "collaps: embed fetch failed for kp=$kinopoiskId")
                 return@withContext null
