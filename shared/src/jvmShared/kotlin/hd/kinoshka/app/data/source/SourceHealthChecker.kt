@@ -98,8 +98,8 @@ object SourceHealthChecker {
                 AnimeStreamResolver.KodikSearchFailure.NONE ->
                     if (result.items.isNotEmpty()) true to "OK: найдено ${result.items.size}"
                     else true to "API отвечает, результатов нет"
-                AnimeStreamResolver.KodikSearchFailure.NETWORK -> false to "Ошибка сети"
-                AnimeStreamResolver.KodikSearchFailure.PROVIDER -> false to "Провайдер недоступен"
+                AnimeStreamResolver.KodikSearchFailure.NETWORK -> false to "Ошибка сети — включите VPN/прокси"
+                AnimeStreamResolver.KodikSearchFailure.PROVIDER -> false to "Провайдер недоступен — включите VPN/прокси"
             }
         }
         PlaybackSources.SHIKIMORI -> {
@@ -137,7 +137,7 @@ object SourceHealthChecker {
         PlaybackSources.ANIXART -> {
             // Проба — живость API каталога, а не наличие тайтла: пустая выдача тоже ответ.
             if (AnixartVideoResolver.ping()) true to "OK: API отвечает"
-            else false to "API не отвечает"
+            else false to "API не отвечает — включите VPN/прокси"
         }
         PlaybackSources.SMARTHARD -> {
             val records = SmarthardApi.loadRecords(PROBE_SHIKIMORI_ID)

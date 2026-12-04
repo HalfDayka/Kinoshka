@@ -163,11 +163,15 @@ object ApiClient {
 
     /** Зеркала Anixart по приоритету (порядок важен и для AnixartVideoResolver). */
     val ANIXART_HOSTS = listOf(
-        "api-s.anixsekai.com", // основной (приложение, AnixartJS-дефолт)
+        // Проверено 2026-12-04 без VPN: этот прокси отвечает 200 и отдаёт реальный
+        // JSON (search/release/episode/target). Остальные хосты либо висят до
+        // таймаута, либо получают 403 от DDoS-Guard. Прокси первым, чтобы пикер
+        // не тратил 60+ секунд на мёртвые зеркала.
+        "baproxy-demo.ds1nc.ru",
+        "api-s.anixsekai.com",
         "api.anixsekai.com",
         "api.anixart.app",
-        "api.anixart.tv", // заблокирован в РФ — только через VPN/DNS
-        "baproxy-demo.ds1nc.ru" // прокси, 09.09.2026 мёртв — последний шанс
+        "api.anixart.tv"
     )
 
     private fun buildAnixartApi(cacheDir: File): AnixartApi {

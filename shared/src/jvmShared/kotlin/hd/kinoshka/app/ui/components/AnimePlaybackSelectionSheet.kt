@@ -1361,20 +1361,47 @@ fun AnimePlaybackSelectionSheet(
             val result = withTimeoutOrNull(ANIME_SOURCE_TIMEOUT_MS) { deferred.await() }
             if (loadTokens[key] != token) return@launch
             sourceStates[key] = when {
-                result == null -> AnimeSourceLoadState.Failed("Превышено время ожидания")
-                result.isEmpty() -> AnimeSourceLoadState.Empty
+                result == null -> AnimeSourceLoadState.Failed(
+                    if (source.builtIn?.name == "KODIK") "Kodik API не отвечает — включите VPN/прокси"
+                    else "Превышено время ожидания"
+                )
+                result.isEmpty() -> {
+                    // Distinguish a genuine «нет серий» from a blocked API: empty Kodik/Anixart
+                    // used to render as an inert row with no retry button, so users waited for
+                    // a VPN or restarted the app. Probe the provider only in the empty case.
+                    val builtIn = source.builtIn
+                    val health = if (builtIn != null) {
+                        runCatching {
+                            hd.kinoshka.app.data.source.SourceHealthChecker.check(builtIn.name, 8_000L)
+                        }.getOrNull()
+                    } else null
+                    if (health != null && !health.ok) {
+                        AnimeSourceLoadState.Failed(health.message)
+                    } else {
+                        AnimeSourceLoadState.Empty
+                    }
+                }
                 else -> AnimeSourceLoadState.Ready(result)
             }
         }
     }
 
     fun retrySource(source: AnimePickerSource) {
+        val builtIn = source.builtIn
+        if (builtIn != null) {
+            hd.kinoshka.app.data.source.AnimeStreamResolver.evictSourceMedia(
+                shikimoriId = shikimoriId,
+                animeTitle = animeTitle,
+                source = builtIn,
+            )
+        }
         sourceStates.remove(source.key)
         startedSources.remove(source.key)
         startSource(source)
     }
 
     fun retryAllSources() {
+        hd.kinoshka.app.data.source.AnimeStreamResolver.evictAllSourceCaches()
         pickerSources.forEach { source ->
             if (sourceStates[source.key] !is AnimeSourceLoadState.Ready) {
                 sourceStates.remove(source.key)

@@ -13,6 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -59,9 +60,23 @@ object AnixartVideoResolver {
     private const val NEGATIVE_TTL_MS = 3 * 60 * 1000L
     private const val MAX_PARALLEL = 5
 
+    /**
+     * The working baproxy mirror resolves through plain system DNS in ~0.2s; the global
+     * DoH-first resolver can burn the whole call timeout on blocked resolver IPs. Keep DoH
+     * for the streaming hosts, but use the system resolver for the demo proxy.
+     */
+    private val anixartDns = object : Dns {
+        override fun lookup(hostname: String): List<java.net.InetAddress> =
+            if (hostname.endsWith("ds1nc.ru", ignoreCase = true)) {
+                Dns.SYSTEM.lookup(hostname)
+            } else {
+                hd.kinoshka.app.utils.DohFallbackDns.lookup(hostname)
+            }
+    }
+
     private val client by lazy {
         OkHttpClient.Builder()
-            .dns(hd.kinoshka.app.utils.DohFallbackDns)
+            .dns(anixartDns)
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -71,12 +86,40 @@ object AnixartVideoResolver {
             .build()
     }
 
+    /** Mirror fallback must fit inside the picker's 25s budget: 4-5 dead hosts × 15s never did. */
+    private val mirrorClient by lazy {
+        client.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(9, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Last mirror that actually answered; retried first so a working proxy is not buried again. */
+    @Volatile
+    private var lastWorkingHost: String? = null
+
+    private fun orderedHosts(): List<String> {
+        val hosts = ApiClient.ANIXART_HOSTS
+        val last = lastWorkingHost?.takeIf { it in hosts } ?: return hosts
+        return listOf(last) + hosts.filterNot { it == last }
+    }
+
     private data class CacheEntry<T>(val data: T, val timestamp: Long)
 
     private val releaseIdCache = ConcurrentHashMap<String, CacheEntry<Int?>>()
     private val dubbersCache = ConcurrentHashMap<Int, CacheEntry<List<Dubber>>>()
     private val sourcesCache = ConcurrentHashMap<String, CacheEntry<List<VideoSource>>>()
     private val episodesCache = ConcurrentHashMap<String, CacheEntry<List<Episode>>>()
+
+    /** Drops cached listings/negative entries after a failed source or a VPN/network switch. */
+    fun evictAll() {
+        releaseIdCache.clear()
+        dubbersCache.clear()
+        sourcesCache.clear()
+        episodesCache.clear()
+    }
 
     /** Озвучка релиза. */
     data class Dubber(
@@ -152,16 +195,21 @@ object AnixartVideoResolver {
 
     private fun executeWithMirrors(requestFor: (host: String) -> Request): String? {
         var lastError: Exception? = null
-        for (host in ApiClient.ANIXART_HOSTS) {
+        for (host in orderedHosts()) {
             val request = runCatching { requestFor(host) }.getOrNull() ?: continue
             try {
-                client.newCall(request).execute().use { response ->
-                    if (response.code in RETRYABLE_CODES) return@use
+                mirrorClient.newCall(request).execute().use { response ->
+                    if (response.code in RETRYABLE_CODES) {
+                        KLog.w(TAG, "$host -> HTTP ${response.code}, next mirror")
+                        return@use
+                    }
                     if (!response.isSuccessful) {
                         KLog.w(TAG, "$host -> HTTP ${response.code}")
                         return@use
                     }
-                    return response.body?.string()?.takeIf { it.isNotBlank() }
+                    val body = response.body?.string()?.takeIf { it.isNotBlank() }
+                    if (body != null) lastWorkingHost = host
+                    return body
                 }
             } catch (e: Exception) {
                 lastError = e
@@ -178,6 +226,7 @@ object AnixartVideoResolver {
                 .url(urlFor(host, path, query))
                 .header("User-Agent", APP_USER_AGENT)
                 .header("Accept", "application/json")
+                .header("Api-Version", "v2")
                 .get()
                 .build()
         } ?: return null
@@ -524,6 +573,21 @@ object AnixartVideoResolver {
             val candidates = ref.sourceId?.let { only -> allSources.filter { it.id == only } }
                 ?.takeIf { it.isNotEmpty() } ?: orderSourcesForResolve(allSources)
             for (source in candidates) {
+                // The picker already fetched /episode/{release}/{dubber}/{source} and cached the
+                // clean player URLs. Use them before /episode/target: the catalog can be loaded
+                // with VPN, then the user disables VPN and still starts playback from cache.
+                val cachedEpisodes = episodesCache["${ref.releaseId}:${ref.dubberId}:${source.id}"]
+                    ?.data
+                    ?: runCatching { fetchEpisodes(ref.releaseId, ref.dubberId, source.id) }
+                        .getOrDefault(emptyList())
+                val cached = cachedEpisodes.firstOrNull { it.position == episodeNumber }
+                if (cached != null) {
+                    val stream = resolveEpisodeUrl(cached.url, cached.iframe)
+                    if (stream != null) return@withContext stream
+                    KLog.w(TAG, "cached host ${source.name} failed r=${ref.releaseId} ep=$episodeNumber, next")
+                }
+                // Fresh signed target (contains d/s/ip params) is only a fallback: Kodik's
+                // resolver strips those params and uses the clean player URL anyway.
                 val target = fetchTargetUrl(ref.releaseId, source.id, episodeNumber) ?: continue
                 val stream = resolveEpisodeUrl(target.url, target.iframe)
                 if (stream != null) return@withContext stream

@@ -94,6 +94,16 @@ object AnimeStreamResolver {
     private var kodikTokensCache: List<String>? = null
 
     @Volatile
+    private var kodikTokensLoadedAt: Long = 0L
+
+    /** 90s circuit breaker for a black-holed Kodik API host (live: 25s timeout × 6 tokens). */
+    @Volatile
+    private var kodikApiDeadUntil: Long = 0L
+
+    private const val KODIK_TOKENS_TTL_MS = 30 * 60 * 1000L
+    private const val KODIK_HOST_COOLDOWN_MS = 90_000L
+
+    @Volatile
     private var lastWorkingKodikToken: String? = null
 
     @Volatile
@@ -117,6 +127,9 @@ object AnimeStreamResolver {
     private val kodikHlsCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry<Map<String, String>>>()
 
     private const val CACHE_TTL_MS = 10 * 60 * 1000L // 10 minutes cache
+    // Anixart/Kodik catalog discovery may require VPN while playback must be direct. Keep the
+    // discovered dubs/episode links long enough for the user to disable VPN and press play.
+    private const val CATALOG_TTL_WITH_VPN_MS = 60 * 60 * 1000L
     private const val NEGATIVE_CACHE_TTL_MS = 3 * 60 * 1000L
     private const val HLS_CACHE_TTL_MS = 30 * 60 * 1000L
 
@@ -298,11 +311,37 @@ object AnimeStreamResolver {
      * render each provider as soon as it answers instead of waiting for the slowest one.
      * Empty results are negative-cached with the shorter TTL, like the merged prefetch.
      */
+    /** Clears one source's listing + merged prefetch so an explicit retry really hits the network. */
+    fun evictSourceMedia(shikimoriId: Int, animeTitle: String, source: AnimeSourceType) {
+        val title = animeTitle.trim().lowercase()
+        sourceMediaCache.remove("${source.name}:$shikimoriId:$title")
+        prefetchAllMediaCache.remove("$shikimoriId:$title")
+        if (source == AnimeSourceType.ANIXART) AnixartVideoResolver.evictAll()
+        if (source == AnimeSourceType.KODIK) {
+            kodikTokensCache = null
+            kodikApiDeadUntil = 0L
+        }
+    }
+
+    /** Full reset for «Повторить все» and network/VPN changes. */
+    fun evictAllSourceCaches() {
+        sourceMediaCache.clear()
+        prefetchAllMediaCache.clear()
+        kodikTokensCache = null
+        kodikApiDeadUntil = 0L
+        kodikHlsCache.clear()
+        AnixartVideoResolver.evictAll()
+    }
+
     suspend fun fetchSourceMedia(shikimoriId: Int, animeTitle: String, source: AnimeSourceType): List<FlatTranslation> {
         val cacheKey = "${source.name}:$shikimoriId:${animeTitle.trim().lowercase()}"
         sourceMediaCache[cacheKey]?.let { entry ->
             val age = System.currentTimeMillis() - entry.timestamp
-            val stillValid = if (entry.data.isEmpty()) age < NEGATIVE_CACHE_TTL_MS else age < CACHE_TTL_MS
+            val ttl = when (source) {
+                AnimeSourceType.ANIXART, AnimeSourceType.KODIK -> CATALOG_TTL_WITH_VPN_MS
+                else -> CACHE_TTL_MS
+            }
+            val stillValid = if (entry.data.isEmpty()) age < NEGATIVE_CACHE_TTL_MS else age < ttl
             if (stillValid) {
                 return entry.data
             } else {
@@ -1577,7 +1616,14 @@ object AnimeStreamResolver {
         )
     }
 
+    private fun kodikHostCoolingDown(): Boolean =
+        System.currentTimeMillis() < kodikApiDeadUntil
+
     private suspend fun kodikSearch(shikimoriId: Int, animeTitle: String, translationId: String?): List<JSONObject> {
+        if (kodikHostCoolingDown()) {
+            KLog.i(TAG, "[Kodik] API host cooling down, skipping search")
+            return emptyList()
+        }
         val limit = if (translationId == null) 100 else 10
         val tokens = loadKodikTokens()
         KLog.i(TAG, "[Kodik] tokens loaded: ${tokens.size}, translationId=$translationId, limit=$limit")
@@ -1586,7 +1632,9 @@ object AnimeStreamResolver {
         } ?: tokens
 
         for (token in orderedTokens) {
+            if (kodikHostCoolingDown()) break
             for (base in KODIK_API_BASES) {
+                if (kodikHostCoolingDown()) break
                 if (shikimoriId > 0) {
                     val shikimoriUrl = kodikSearchUrl(base, token, "shikimori_id", shikimoriId.toString(), translationId, limit)
                     KLog.d(TAG, "[Kodik] Trying shikimori_id=$shikimoriId on $base (token=${token.take(8)}...)")
@@ -1642,8 +1690,13 @@ object AnimeStreamResolver {
         return emptyList()
     }
 
-    private suspend fun loadKodikTokens(): List<String> = withContext(Dispatchers.IO) {
-        kodikTokensCache?.let { return@withContext it }
+    private suspend fun loadKodikTokens(forceRefresh: Boolean = false): List<String> = withContext(Dispatchers.IO) {
+        val cached = kodikTokensCache
+        if (!forceRefresh && cached != null &&
+            System.currentTimeMillis() - kodikTokensLoadedAt < KODIK_TOKENS_TTL_MS
+        ) {
+            return@withContext cached
+        }
 
         val remote = runCatching {
             val body = get("https://raw.githubusercontent.com/YaNesyTortiK/AnimeParsers/main/kdk_tokns/tokens.json")
@@ -1652,6 +1705,7 @@ object AnimeStreamResolver {
 
         val tokens = (remote + KODIK_TOKEN_FALLBACKS).distinct()
         kodikTokensCache = tokens
+        kodikTokensLoadedAt = System.currentTimeMillis()
         tokens
     }
 
@@ -2191,11 +2245,17 @@ object AnimeStreamResolver {
         client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) {
                 if (logTag != null) KLog.w(TAG, "$logTag HTTP ${response.code} for $url")
+                if (url.contains("kodik-api.com")) {
+                    kodikApiDeadUntil = System.currentTimeMillis() + KODIK_HOST_COOLDOWN_MS
+                }
                 null
             } else response.body.string()
         }
     }.onFailure { e ->
         if (logTag != null) KLog.w(TAG, "$logTag ${e.javaClass.simpleName}: ${e.message} for $url")
+        if (url.contains("kodik-api.com")) {
+            kodikApiDeadUntil = System.currentTimeMillis() + KODIK_HOST_COOLDOWN_MS
+        }
     }.getOrNull()
 
     /**
@@ -3053,9 +3113,12 @@ object AnimeStreamResolver {
     }
 
     internal suspend fun kodikSearchByKinopoiskId(kinopoiskId: Int): List<JSONObject> {
+        if (kodikHostCoolingDown()) return emptyList()
         val tokens = loadKodikTokens()
         for (token in tokens) {
+            if (kodikHostCoolingDown()) break
             for (base in KODIK_API_BASES) {
+                if (kodikHostCoolingDown()) break
                 val url = kodikSearchUrl(base, token, "kinopoisk_id", kinopoiskId.toString(), null, 10)
                 val body = get(url, referer = "https://kodik.info/") ?: continue
                 val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: continue
@@ -3088,22 +3151,31 @@ object AnimeStreamResolver {
         kodikSearchMovieField("kinopoisk_id", id.toString(), 10)
 
     private suspend fun kodikSearchMovieField(key: String, value: String, limit: Int): KodikMovieSearchResult {
+        if (kodikHostCoolingDown()) {
+            return KodikMovieSearchResult(failure = KodikSearchFailure.NETWORK)
+        }
         val tokens = loadKodikTokens()
         var sawProviderFailure = false
         var sawNetworkFailure = false
         for (token in tokens) {
+            if (kodikHostCoolingDown()) break
             for (base in KODIK_API_BASES) {
                 val url = kodikSearchUrl(base, token, key, value, null, limit)
                 val request = Request.Builder().url(url).addHeader("User-Agent", USER_AGENT).build()
                 val response = runCatching { client.newCall(request).execute() }.getOrElse {
                     sawNetworkFailure = true
+                    kodikApiDeadUntil = System.currentTimeMillis() + KODIK_HOST_COOLDOWN_MS
                     continue
                 }
                 response.use {
                     val body = it.body.string()
                     if (!it.isSuccessful) {
                         val error = runCatching { JSONObject(body).optString("error") }.getOrDefault("")
-                        if (error.contains("токен", ignoreCase = true) || it.code >= 500) sawProviderFailure = true
+                        if (error.contains("токен", ignoreCase = true) || it.code >= 500 ||
+                            it.code == 401 || it.code == 403 || it.code == 429
+                        ) {
+                            sawProviderFailure = true
+                        }
                         continue
                     }
                     val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull()

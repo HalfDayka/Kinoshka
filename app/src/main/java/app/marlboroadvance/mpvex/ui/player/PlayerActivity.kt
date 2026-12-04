@@ -248,7 +248,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
             }
           }
           override fun onWatchedCommitted(mediaId: String, snapshot: app.mpvox.player.api.PlaybackSnapshot) {
-            commitTitleLevelProgress(finalWatched = true)
+            commitTitleLevelProgress(finalWatched = true, mediaId = mediaId)
           }
         },
     )
@@ -367,10 +367,18 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   internal val featureViewModel: PlayerViewModel
     get() = viewModel
 
+  /**
+   * Identity of the NEXT file. It must not replace [mediaIdentifier] until mpv reports the new
+   * file loaded: the old episode is still playing while its replacement is resolved, and
+   * onPause/onStop during that window would otherwise save the old position under the new
+   * episode's id (progress bleed between episodes).
+   */
+  private var pendingMediaIdentifier: String? = null
+
   internal var pendingMovieMediaIdentifier: String
-    get() = mediaIdentifier
+    get() = pendingMediaIdentifier ?: mediaIdentifier
     set(value) {
-      mediaIdentifier = value
+      pendingMediaIdentifier = value
     }
   internal var autoStallStrikes = 0
 
@@ -1560,7 +1568,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     // бесшовно переоткрывал тот же рунг (жалоба: Auto играет 720 — выбор 720 перезапускал видео).
     currentPlayingUrl = url
     fileName = "$animeTitle • Серия $episodeNumber"
-    mediaIdentifier = stableKinoshkaIdentifier(episodeOverride = episodeNumber)
+    pendingMovieMediaIdentifier = stableKinoshkaIdentifier(episodeOverride = episodeNumber)
       ?: getMediaIdentifierFromUri(Uri.parse(url), fileName)
     MPVLib.setPropertyString("media-title", fileName)
     applyAnimeTransportOptions(sourceType == AnimeSourceType.ANILIBERTY)
@@ -2205,6 +2213,19 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   override fun onBeforeFileLoaded() {
     // video-params of the previous file are stale until the new one reports its own
     viewModel.setVideoResolution(null, null)
+
+    // The old file is gone now; it is safe to key saves by the new episode. Clear the
+    // previous file's position/duration synchronously so a simultaneous onPause cannot
+    // persist them under the new id.
+    val nextId = pendingMediaIdentifier
+    if (nextId != null) {
+      pendingMediaIdentifier = null
+      if (nextId != mediaIdentifier) {
+        mediaIdentifier = nextId
+        viewModel.setPropertyPollingEnabled(false)
+        viewModel.setPropertyPollingEnabled(true)
+      }
+    }
   }
 
   override fun shouldForceMediaTitle(): Boolean = fileName.isNotBlank()
@@ -2283,8 +2304,20 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    * completed; native series persist season/episode position and auto-complete when the final
    * episode of the run was watched through.
    */
-  private fun commitTitleLevelProgress(finalWatched: Boolean) {
+  private fun commitTitleLevelProgress(
+    finalWatched: Boolean,
+    mediaId: String = mediaIdentifier,
+  ) {
     if (!finalWatched) return
+    // A save of the outgoing episode can finish after the player already points at the next
+    // one. The old code used the live context here and marked the NEXT episode watched, moving
+    // the previous episode's progress onto it. Only the identity that was actually saved may
+    // update title-level progress.
+    val currentId = stableKinoshkaIdentifier()
+    if (currentId != null && mediaId != currentId) {
+      Log.i(TAG, "Skipping title progress for stale media=$mediaId (current=$currentId)")
+      return
+    }
     val store = UserStateStore(this@PlayerActivity)
 
     when (currentNativePlaybackMode()) {
@@ -2887,6 +2920,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     pendingResolveInFlight = false
     pendingSeekPosition = null
     pendingAudioTrackIndex = null
+    pendingMediaIdentifier = null
     currentAnimeStream = null
     qomActiveStream = null
     movieSeriesContext = null
