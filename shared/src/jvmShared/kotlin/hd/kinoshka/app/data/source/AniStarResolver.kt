@@ -161,7 +161,16 @@ object AniStarResolver {
         val guardTitle = requestedTitle ?: attempts.firstOrNull()
         data class Scored(val article: Article, val score: Int)
         val byPath = LinkedHashMap<String, Scored>()
+        var latinCandidateSeen = false
         for (query in attempts) {
+            val isLatinQuery = query.any { it in 'A'..'Z' || it in 'a'..'z' }
+            // Once a romaji/English alias produced candidates, do not also spend 25s on a
+            // Cyrillic DLE query. The alias is authoritative and the original is only needed
+            // when the Latin query returned nothing.
+            if (!isLatinQuery && latinCandidateSeen) {
+                KLog.i(TAG, "anistar skip slow cyrillic query \"$query\" (latin alias matched)")
+                continue
+            }
             val articles = runCatching { searchArticles(base, query) }
                 .onFailure { KLog.w(TAG, "search failed for \"$query\": ${it.javaClass.simpleName}") }
                 .getOrDefault(emptyList())
@@ -185,6 +194,7 @@ object AniStarResolver {
                     byPath[article.path] = Scored(article, score)
                 }
             }
+            if (isLatinQuery && byPath.isNotEmpty()) latinCandidateSeen = true
         }
         val ordered = byPath.values.sortedByDescending { it.score }
         for (candidate in ordered.take(6)) {
