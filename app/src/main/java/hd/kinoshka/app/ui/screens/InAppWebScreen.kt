@@ -157,7 +157,7 @@ private suspend fun fetchKodikEmbedUrl(shikimoriId: Int): String? = withContext(
                 val request = Request.Builder()
                     .url(apiUrl)
                     .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                    .addHeader("Referer", "https://shikimori.io/")
+                    .addHeader("Referer", "https://shiki-mori.com/")
                     .build()
 
                 val response = kodikClient.newCall(request).execute()
@@ -203,7 +203,7 @@ private suspend fun fetchKodikEmbedFromPage(shikimoriId: Int): String? = withCon
             val request = Request.Builder()
                 .url(url)
                 .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                .addHeader("Referer", "https://shikimori.io/animes/$shikimoriId")
+                .addHeader("Referer", "https://shiki-mori.com/animes/$shikimoriId")
                 .build()
             val response = kodikClient.newCall(request).execute()
             if (!response.isSuccessful) continue
@@ -1018,7 +1018,7 @@ private fun extractShikimoriId(url: String): Int? {
     if (param != null) return param.toIntOrNull()
     val segments = uri.pathSegments
     val last = segments.lastOrNull()?.toIntOrNull()
-    return if (url.contains("shikimori")) last else null
+    return if (url.contains("shikimori", ignoreCase = true) || url.contains("shiki-mori", ignoreCase = true)) last else null
 }
 
 // Known ad/tracking hosts blocked in WebView. Matched against the URL HOST only.

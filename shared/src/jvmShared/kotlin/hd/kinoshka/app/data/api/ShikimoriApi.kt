@@ -62,8 +62,7 @@ interface ShikimoriApi {
 
     /**
      * HTML-страница аниме (не API): жанры и темы лежат в разметке ссылками
-     * /animes/genre/<id> и /animes/theme/<id>. Base URL — https://shikimori.io/,
-     * зеркала подставляет shikimoriFallbackInterceptor.
+     * /animes/genre/<id> и /animes/theme/<id>. Base URL — https://shiki-mori.com/.
      */
     @GET("animes/{id}")
     suspend fun animePage(

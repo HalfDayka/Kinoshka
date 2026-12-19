@@ -5635,7 +5635,7 @@ private fun DetailsTopBar(
                             onClick = {
                                 showActionsMenu = false
                                 val shareUrl = if (isAnime) {
-                                    item.webUrl ?: "https://shikimori.io/animes/${item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET}"
+                                    item.webUrl ?: "https://shiki-mori.com/animes/${item.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET}"
                                 } else {
                                     item.webUrl ?: "https://www.kinopoisk.ru/film/${item.kinopoiskId}/"
                                 }

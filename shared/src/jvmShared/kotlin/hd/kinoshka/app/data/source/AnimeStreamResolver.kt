@@ -1994,7 +1994,7 @@ object AnimeStreamResolver {
 
     suspend fun resolveKodikHls(episodeUrl: String): Map<String, String> {
         KLog.d(TAG, "[Kodik] resolveHls: $episodeUrl")
-        val outerResult = fetchHtmlWithDomainFallbacks(episodeUrl, referer = "https://shikimori.one/")
+        val outerResult = fetchHtmlWithDomainFallbacks(episodeUrl, referer = "https://shiki-mori.com/")
             ?: run {
                 KLog.e(TAG, "[Kodik] resolveHls: HTML fetch failed for all domains")
                 return emptyMap()
@@ -2453,7 +2453,7 @@ object AnimeStreamResolver {
             "https://w.kdkonl.com/find-player?$idType=$id"
         )
         for (url in mirrors) {
-            val html = get(url, referer = "https://shikimori.one/") ?: continue
+            val html = get(url, referer = "https://shiki-mori.com/") ?: continue
             extractKodikPlayerLink(html)?.let { link ->
                 return@withContext JSONObject().apply {
                     put("link", link)
@@ -2989,7 +2989,7 @@ object AnimeStreamResolver {
         body.contains("\"data\"") || body.contains("\"items\"")
     }
 
-    /** Shikimori id parsed from the title's shikimori_href ("https://shikimori.io/animes/30276"). */
+    /** Shikimori id parsed from the title's shikimori_href ("https://shiki-mori.com/animes/30276"). */
     private fun aniLibShikiId(item: JSONObject): Int =
         Regex("""/animes/(\d+)""").find(item.optString("shikimori_href"))
             ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0

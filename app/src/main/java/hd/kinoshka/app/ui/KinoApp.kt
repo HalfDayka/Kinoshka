@@ -2293,10 +2293,10 @@ fun KinoApp() {
                                     },
                                     betaUpdatesEnabled = betaUpdatesEnabled,
                                     onBetaUpdatesChanged = setBetaUpdates,
-                                    onOpenGithub = { openInBrowser("https://github.com/HalfyDay/Kinoshka") },
+                                    onOpenGithub = { openInBrowser("https://github.com/HalfDayka/Kinoshka") },
                                     onOpenTelegram = { openInBrowser(TELEGRAM_URL) },
                                     onOpen4Pda = { openInBrowser(FOURPDA_URL) },
-                                    onOpenShikimori = { openInBrowser("https://shikimori.io") },
+                                    onOpenShikimori = { openInBrowser("https://shiki-mori.com") },
                                     // Настоящая лаунчер-иконка: адаптивный icon нельзя отдать
                                     // painterResource, рисуем drawable в bitmap и режем круг.
                                     appIcon = {

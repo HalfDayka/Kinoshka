@@ -367,7 +367,7 @@ internal fun AnimeCommentsScreen(
         color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold
     )
-    val animeUrl = "https://shikimori.io/animes/$shikimoriId"
+    val animeUrl = "https://shiki-mori.com/animes/$shikimoriId"
     val threads = remember(state.comments) { buildCommentThreads(state.comments) }
     var viewerImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var viewerIndex by remember { mutableIntStateOf(-1) }

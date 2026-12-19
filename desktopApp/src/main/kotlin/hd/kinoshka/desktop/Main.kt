@@ -1091,10 +1091,10 @@ fun main(args: Array<String>) = application {
                                     desktopUpdate = null
                                     checkDesktopUpdate(manual = true)
                                 },
-                                onOpenGithub = { openInBrowser("https://github.com/HalfyDay/Kinoshka") },
+                                onOpenGithub = { openInBrowser("https://github.com/HalfDayka/Kinoshka") },
                                 onOpenTelegram = { openInBrowser("https://t.me/Kinoshka_HalfDay") },
                                 onOpen4Pda = { openInBrowser("https://4pda.to/forum/index.php?showtopic=1125992") },
-                                onOpenShikimori = { openInBrowser("https://shikimori.io") },
+                                onOpenShikimori = { openInBrowser("https://shiki-mori.com") },
                                 appVersion = DesktopBuildInfo.displayVersion
                             )
                         }
@@ -1177,7 +1177,7 @@ fun main(args: Array<String>) = application {
                     }
                     if (showShikimoriLogin) {
                         var code by remember { mutableStateOf("") }
-                        val authUrl = "https://shikimori.io/oauth/authorize?client_id=" +
+                        val authUrl = "https://shiki-mori.com/oauth/authorize?client_id=" +
                             "${DesktopBuildInfo.shikimoriClientId}" +
                             "&redirect_uri=urn:ietf:wg:oauth:2.0:oob&response_type=code&scope=user_rates"
                         AlertDialog(
@@ -1670,7 +1670,7 @@ private data class DesktopReleaseCheck(
 
 /** Minimal GitHub latest-release check for the PC build (no APK install APIs). */
 private fun checkDesktopRelease(): DesktopReleaseCheck = runCatching {
-    val connection = java.net.URI("https://api.github.com/repos/HalfyDay/Kinoshka/releases/latest")
+    val connection = java.net.URI("https://api.github.com/repos/HalfDayka/Kinoshka/releases/latest")
         .toURL()
         .openConnection() as java.net.HttpURLConnection
     connection.connectTimeout = 10_000

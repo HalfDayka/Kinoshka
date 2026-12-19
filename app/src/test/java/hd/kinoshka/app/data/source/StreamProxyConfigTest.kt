@@ -59,7 +59,7 @@ class StreamProxyConfigTest {
         StreamProxyConfig.proxyUrl = "socks5://127.0.0.1:1080"
         val via = StreamProxyConfig.okHttpProxy("https://rutracker.org/forum/login.php")!!
         assertEquals(Proxy.Type.SOCKS, via.type())
-        assertNull(StreamProxyConfig.okHttpProxy("https://shikimori.one/api/x"))
+        assertNull(StreamProxyConfig.okHttpProxy("https://shiki-mori.com/api/x"))
         StreamProxyConfig.proxyUrl = null
         assertNull(StreamProxyConfig.okHttpProxy("https://rutracker.org/forum/login.php"))
     }

@@ -42,7 +42,7 @@ data class ShikimoriImage(
 
         if (rawPath == null) return null
 
-        return if (rawPath.startsWith("/")) "https://shikimori.io$rawPath" else rawPath
+        return if (rawPath.startsWith("/")) "https://shiki-mori.com$rawPath" else rawPath
     }
 
     fun getFullOriginalUrl(animeId: Int? = null): String? =
@@ -299,7 +299,7 @@ data class ShikimoriAnimeDetails(
             ratingAwaitCount = null,
             ratingRfCritics = null,
             ratingRfCriticsVoteCount = null,
-            webUrl = "https://shikimori.io${url ?: "/animes/$id"}",
+            webUrl = "https://shiki-mori.com${url ?: "/animes/$id"}",
             year = yearInt,
             filmLength = duration,
             slogan = sloganStr,
@@ -336,7 +336,7 @@ data class ShikimoriScreenshot(
     @SerializedName("original") val original: String,
     @SerializedName("preview") val preview: String
 ) {
-    fun getFullOriginalUrl(): String = if (original.startsWith("/")) "https://shikimori.io$original" else original
+    fun getFullOriginalUrl(): String = if (original.startsWith("/")) "https://shiki-mori.com$original" else original
     fun getFullPreviewUrl(): String = getFullOriginalUrl()
 }
 
@@ -393,7 +393,7 @@ val ShikimoriWhoami.displayAvatarUrl: String?
                 img.x160 ?: img.preview ?: img.x96 ?: img.x48 ?: img.original
             else -> avatar?.takeIf { !it.contains("missing", ignoreCase = true) }
         } ?: return null
-        return if (raw.startsWith("/")) "https://shikimori.io$raw" else raw
+        return if (raw.startsWith("/")) "https://shiki-mori.com$raw" else raw
     }
 
 data class ShikimoriUserRate(

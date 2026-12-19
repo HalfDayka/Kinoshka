@@ -30,9 +30,9 @@ object ShikimoriVideoApi {
     /**
      * cdnvideohub checks this referer for /sv/video. It is only an HTTP header
      * value, not a request to the site, so a blocked mirror does not matter.
-     * Keep the primary working host from the app's Shikimori mirror list.
+     * Keep the canonical Shikimori host.
      */
-    const val REFERER = "https://shikimori.io/"
+    const val REFERER = "https://shiki-mori.com/"
 
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"

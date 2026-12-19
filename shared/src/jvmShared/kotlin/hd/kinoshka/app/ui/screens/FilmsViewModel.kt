@@ -581,7 +581,7 @@ class FilmsViewModel(
 
         /** Ручные склейки релиз Anixart -> shikimoriId (разбор 09.09: сезоны/фильмы
          *  под одинаковыми названиями + синонимы честных промахов). Все id сверены
-         *  с shikimori.io/api 09.09. Пин поверх id-карты и мемоизации промахов. */
+         *  с shiki-mori.com/api 09.09. Пин поверх id-карты и мемоизации промахов. */
         val ANIXART_PINNED_MAP: Map<Int, Int> = mapOf(
             // Сезоны, склеенные в S1-запись.
             1275 to 21881, // SAO TV-2 (2014)
@@ -2291,7 +2291,7 @@ class FilmsViewModel(
                     KLog.d("ShikimoriSync", "User info fetched: id=${whoami.id}, nickname=${whoami.nickname}")
                     // whoami.avatar is always the tiny x48 version; image.x160 is the largest one
                     val rawAvatar = whoami.image?.x160 ?: whoami.avatar ?: whoami.image?.original
-                    val fullAvatar = if (rawAvatar?.startsWith("/") == true) "https://shikimori.io$rawAvatar" else rawAvatar
+                    val fullAvatar = if (rawAvatar?.startsWith("/") == true) "https://shiki-mori.com$rawAvatar" else rawAvatar
                     shikimoriAuthStore?.saveSession(
                         token = tokenResponse.accessToken,
                         refresh = tokenResponse.refreshToken,
@@ -2315,7 +2315,7 @@ class FilmsViewModel(
     }
 
     fun saveShikimoriSession(token: String, userId: Int, nickname: String, avatarUrl: String?) {
-        val fullAvatar = if (avatarUrl?.startsWith("/") == true) "https://shikimori.io$avatarUrl" else avatarUrl
+        val fullAvatar = if (avatarUrl?.startsWith("/") == true) "https://shiki-mori.com$avatarUrl" else avatarUrl
         shikimoriAuthStore?.saveSession(
             token = token,
             refresh = null,

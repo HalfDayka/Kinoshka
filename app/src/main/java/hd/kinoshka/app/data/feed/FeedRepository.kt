@@ -1362,7 +1362,7 @@ class FeedRepository(
         private val DEFAULT_GENRE_NAMES = setOf(
             "фантастика", "боевик", "триллер", "комедия", "драма", "приключения", "мультфильм"
         )
-        private const val SHIKI_GENRES_URL = "https://shikimori.io/api/genres"
+        private const val SHIKI_GENRES_URL = "https://shiki-mori.com/api/genres"
         private const val SHIKI_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         private const val SHIKI_ECCHI_FALLBACK = 9

@@ -1045,7 +1045,7 @@ internal fun ShikimoriWebLoginDialog(
     // Без скоупа user_rates Shikimori отклоняет создание/обновление/удаление оценок (403):
     // библиотека тогда только читалась, а любые правки «не сохранялись». Существующим
     // пользователям нужен перелогин — токены со старым (пустым) скоупом права не получат.
-    val oauthUrl = "https://shikimori.io/oauth/authorize?client_id=$clientId&redirect_uri=urn:ietf:wg:oauth:2.0:oob&response_type=code&scope=user_rates"
+    val oauthUrl = "https://shiki-mori.com/oauth/authorize?client_id=$clientId&redirect_uri=urn:ietf:wg:oauth:2.0:oob&response_type=code&scope=user_rates"
 
     Dialog(
         onDismissRequest = onDismiss,

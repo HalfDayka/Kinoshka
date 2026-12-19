@@ -65,34 +65,8 @@ object ApiClient {
     }
 
     private val shikimoriFallbackInterceptor = Interceptor { chain ->
-        val request = chain.request()
-        // .io is the canonical API host, but RU ISPs/DNS resolvers regularly block or
-        // poison it. Try every known mirror in a ring instead of one alternate: a single
-        // failed .io → .one hop used to leave news/calendar empty for the whole session.
-        val hosts = listOf("shikimori.io", "shikimori.one", "shikimori.me")
-        val start = hosts.indexOf(request.url.host).let { if (it >= 0) it else 0 }
-        var lastError: java.io.IOException? = null
-        for (offset in hosts.indices) {
-            val host = hosts[(start + offset) % hosts.size]
-            val target = if (host == request.url.host) {
-                request
-            } else {
-                request.newBuilder()
-                    .url(request.url.newBuilder().host(host).build())
-                    .build()
-            }
-            try {
-                val response = chain.proceed(target)
-                if (response.code in 500..599 && offset < hosts.lastIndex) {
-                    response.close()
-                    continue
-                }
-                return@Interceptor response
-            } catch (e: java.io.IOException) {
-                lastError = e
-            }
-        }
-        throw lastError ?: java.io.IOException("Shikimori API is unreachable")
+        // Shikimori is served from the canonical shiki-mori.com host.
+        chain.proceed(chain.request())
     }
 
     private val rateLimitRetryInterceptor = Interceptor { chain ->
@@ -345,7 +319,7 @@ object ApiClient {
             .build()
 
         return Retrofit.Builder()
-            .baseUrl("https://shikimori.io/")
+            .baseUrl("https://shiki-mori.com/")
             .client(client)
             .addConverterFactory(GsonConverterFactory.create())
             .build()

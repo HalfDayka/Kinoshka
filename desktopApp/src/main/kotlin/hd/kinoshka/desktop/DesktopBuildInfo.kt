@@ -27,7 +27,7 @@ object DesktopBuildInfo {
     )
     val releasesUrl: String = props.getProperty(
         "releasesUrl",
-        "https://github.com/HalfyDay/Kinoshka/releases"
+        "https://github.com/HalfDayka/Kinoshka/releases"
     )
     val shikimoriClientId: String = props.getProperty("shikimoriClientId", "")
     val shikimoriClientSecret: String = props.getProperty("shikimoriClientSecret", "")

@@ -21,10 +21,8 @@ fun buildImageUrlFallbacks(rawUrl: String?): List<String> {
 
     if (str.contains("smarthard.net") && animeId != null && animeId > 0) {
         val shikimoriMirrors = listOf(
-            "https://shikimori.io/system/animes/original/$animeId.jpg",
-            "https://shikimori.io/system/animes/original/$animeId.png",
-            "https://shikimori.one/system/animes/original/$animeId.jpg",
-            "https://shikimori.one/system/animes/original/$animeId.png",
+            "https://shiki-mori.com/system/animes/original/$animeId.jpg",
+            "https://shiki-mori.com/system/animes/original/$animeId.png",
         )
         if (AnimePosterHealth.smarthardBlocked) {
             // The HD mirror already failed this session: skip it entirely so grids
@@ -35,26 +33,34 @@ fun buildImageUrlFallbacks(rawUrl: String?): List<String> {
         } else {
             urls.addAll(shikimoriMirrors)
         }
-    } else if (str.contains("shikimori")) {
+    } else if (isShikimoriUrl(str)) {
         val otherExt = when {
             str.contains(".png", ignoreCase = true) -> str.replace(Regex("""(?i)\.png($|\?)"""), ".jpg$1")
             str.contains(".jpg", ignoreCase = true) -> str.replace(Regex("""(?i)\.jpg($|\?)"""), ".png$1")
             else -> null
         }
-        if (str.contains("shikimori.io")) {
-            urls.add(str.replace("shikimori.io", "shikimori.one"))
-            otherExt?.let { urls.add(it.replace("shikimori.io", "shikimori.one")) }
-        } else if (str.contains("shikimori.one")) {
-            urls.add(str.replace("shikimori.one", "shikimori.io"))
-            otherExt?.let { urls.add(it.replace("shikimori.one", "shikimori.io")) }
+        // Legacy saved links may still point at older Shikimori hosts: rewrite them
+        // to the canonical host, and keep the extension-swap fallback on that host.
+        val canonical = LEGACY_SHIKIMORI_HOST_REGEX.replace(str, SHIKIMORI_HOST)
+        val canonicalOtherExt = otherExt?.let { LEGACY_SHIKIMORI_HOST_REGEX.replace(it, SHIKIMORI_HOST) }
+        if (canonical != str) {
+            urls.add(canonical)
+            canonicalOtherExt?.let { urls.add(it) }
+        } else {
+            otherExt?.let { urls.add(it) }
         }
-        otherExt?.let { urls.add(it) }
         if (animeId != null && animeId > 0 && !AnimePosterHealth.smarthardBlocked) {
             urls.add("https://smarthard.net/static/animes/$animeId.jpeg")
         }
     }
     return urls.distinct()
 }
+
+private const val SHIKIMORI_HOST = "shiki-mori.com"
+private val LEGACY_SHIKIMORI_HOST_REGEX = Regex("""(?i)shikimori\.[a-z]+""")
+
+private fun isShikimoriUrl(url: String): Boolean =
+    url.contains("shikimori", ignoreCase = true) || url.contains("shiki-mori", ignoreCase = true)
 
 /**
  * HD-постер аниме — тот же, что страница тайтла (smarthard HD, 240KB+):
@@ -64,7 +70,7 @@ fun buildImageUrlFallbacks(rawUrl: String?): List<String> {
  */
 fun preferHdAnimePosterUrl(rawUrl: String?): String? {
     val str = rawUrl ?: return null
-    if (!str.contains("shikimori") && !str.contains("smarthard.net")) return null
+    if (!isShikimoriUrl(str) && !str.contains("smarthard.net")) return null
     if (str.contains("smarthard.net")) return str
     val animeId = Regex("""/animes/(?:original/|preview/|x96/|x48/)?(\d+)\.jpe?g""")
         .find(str)?.groupValues?.get(1)?.toIntOrNull()

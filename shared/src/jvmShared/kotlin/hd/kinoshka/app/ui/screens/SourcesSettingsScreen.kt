@@ -97,7 +97,7 @@ import kotlinx.coroutines.withContext
 
 /** Инструкция для разработчиков JS-плагинов (контракт manifest/resolve). */
 private const val JS_PLUGIN_DEV_DOCS_URL =
-    "https://github.com/HalfyDay/Kinoshka/blob/main/docs/js-plugins/README.md"
+    "https://github.com/HalfDayka/Kinoshka/blob/main/docs/js-plugins/README.md"
 /** Репозиторий-витрина JS-плагинов. */
 private const val JS_PLUGIN_REPO_URL = "https://github.com/HalfyDay/kinoshka-plugins"
 /** Telegram-чат: сюда присылать свои расширения на модерацию для каталога. */

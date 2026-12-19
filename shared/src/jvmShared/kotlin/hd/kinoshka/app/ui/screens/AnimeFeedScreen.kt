@@ -956,23 +956,27 @@ private fun topicTags(topic: ShikimoriTopic): List<String> {
 }
 
 /**
- * Shikimori-ID аниме из ссылки вида /animes/21-... (любое зеркало shikimori).
+ * Shikimori-ID аниме из ссылки вида /animes/21-... (новый хост shiki-mori.com
+ * или старые ссылки на зеркала shikimori).
  * Манга/люди — null, у приложения для них нет экранов (персонажи — отдельно).
  */
+private fun isShikimoriUrl(url: String): Boolean =
+    url.contains("shikimori", ignoreCase = true) || url.contains("shiki-mori", ignoreCase = true)
+
 private fun shikimoriAnimeId(url: String): Int? {
-    if (!url.contains("shikimori", ignoreCase = true)) return null
+    if (!isShikimoriUrl(url)) return null
     return Regex("""/animes/(\d+)""").find(url)?.groupValues?.get(1)?.toIntOrNull()
 }
 
 /** Shikimori-ID персонажа из ссылки вида /characters/143982-... */
 private fun shikimoriCharacterId(url: String): Int? {
-    if (!url.contains("shikimori", ignoreCase = true)) return null
+    if (!isShikimoriUrl(url)) return null
     return Regex("""/characters/(\d+)""").find(url)?.groupValues?.get(1)?.toIntOrNull()
 }
 
 /** Студия из ссылки вида /animes/studio/103(-Slug...): id + человекочитаемое имя. */
 private fun shikimoriStudio(url: String): Pair<Int, String>? {
-    if (!url.contains("shikimori", ignoreCase = true)) return null
+    if (!isShikimoriUrl(url)) return null
     val m = Regex("""/animes/studio/(\d+)(?:-([^/?#\s]+))?""").find(url) ?: return null
     val id = m.groupValues[1].toIntOrNull() ?: return null
     val name = m.groupValues[2].replace("-", " ").trim().takeIf { it.isNotBlank() } ?: "Студия"
@@ -986,7 +990,7 @@ private fun absShikiUrl(raw: String?): String? {
     return when {
         u.startsWith("http") -> u
         u.startsWith("//") -> "https:$u"
-        u.startsWith("/") -> "https://shikimori.io$u"
+        u.startsWith("/") -> "https://shiki-mori.com$u"
         else -> u
     }
 }
