@@ -41,6 +41,11 @@ import `is`.xyz.mpv.MPVNode
 import `is`.xyz.mpv.Utils
 import hd.kinoshka.app.data.api.ApiClient
 import hd.kinoshka.app.data.download.toAnimeMediaStream
+import hd.kinoshka.app.data.jellyfin.JellyfinApi
+import hd.kinoshka.app.data.jellyfin.JellyfinOutcome
+import hd.kinoshka.app.data.jellyfin.JellyfinPlaybackReportTracker
+import hd.kinoshka.app.data.jellyfin.JellyfinSession
+import hd.kinoshka.app.data.jellyfin.JellyfinSessionStore
 import hd.kinoshka.app.data.local.ShikimoriAuthStore
 import hd.kinoshka.app.data.local.UserFilmStatus
 import hd.kinoshka.app.data.local.UserStateStore
@@ -258,6 +263,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
           }
           override fun onWatchedCommitted(mediaId: String, snapshot: app.mpvox.player.api.PlaybackSnapshot) {
             commitTitleLevelProgress(finalWatched = true, mediaId = mediaId)
+            reportJellyfinWatchedIfNeeded(mediaId)
           }
         },
     )
@@ -362,6 +368,14 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   // sustained stalls step the stream down the quality ladder (best-first) preserving position.
   internal var qualityWatchdogJob: kotlinx.coroutines.Job? = null
   internal var currentPlayingUrl: String? = null
+
+  // Jellyfin progress reporting: item id comes from the "jellyfin_item_id" intent extra set
+  // only by JellyfinScreens; null for every other source (all Jellyfin hooks are gated on it).
+  @Volatile private var jellyfinItemId: String? = null
+  private val jellyfinProgressTracker = JellyfinPlaybackReportTracker()
+  private val jellyfinItemIdByMedia = java.util.concurrent.ConcurrentHashMap<String, String>()
+  private val jellyfinReportLock = Any()
+  private var jellyfinReportTail: Job? = null
 
   /** PENDING controller access to the shared player fields. */
   internal var pendingMovieFileName: String
@@ -685,6 +699,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       fileName = intent.data?.lastPathSegment ?: "Unknown Video"
     }
     mediaIdentifier = getMediaIdentifier(intent, fileName)
+    applyJellyfinIntent(intent)
 
     // Set network options and headers before the demuxer opens the stream.
     if (intent.getBooleanExtra("vod_stream", false)) {
@@ -761,6 +776,12 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onDestroy() {
     Log.d(TAG, "PlayerActivity onDestroy")
+    // Final stopped for a closed player (isFinishing): capture position before cleanupMPV().
+    // Skipped on rotation/config changes (isFinishing == false). Duplicate stopped at the same
+    // position as onStop is throttled by the tracker.
+    if (isFinishing && jellyfinItemId != null) {
+      reportJellyfinStoppedIfNeeded(currentJellyfinPositionMs())
+    }
     NetworkChangeMonitor.removeListener(networkRecoveryListener)
 
     if (isFinishing) {
@@ -819,6 +840,8 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onPause() {
     isResumedFlag = false
+    val jellyfinPositionMs =
+      if (jellyfinItemId != null && !isFinishing) currentJellyfinPositionMs() else 0L
     runCatching {
       val isInPip = isInPictureInPictureMode || pipTransitionInProgress
       val shouldPause = (!audioPreferences.automaticBackgroundPlayback.get() && !isManualBackgroundPlayback) || 
@@ -843,6 +866,11 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       if (!isFinishing) {
         saveVideoPlaybackState(fileName)
       }
+      // User left to background / overlay: report paused progress (not stopped); closing the
+      // player (isFinishing) is covered by the stopped report in onStop/onDestroy.
+      if (jellyfinItemId != null && !isFinishing) {
+        reportJellyfinPausedIfNeeded(jellyfinPositionMs)
+      }
     }.onFailure { e ->
       Log.e(TAG, "Error during onPause", e)
     }
@@ -851,6 +879,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   }
 
   override fun onStop() {
+    val jellyfinPositionMs = if (jellyfinItemId != null) currentJellyfinPositionMs() else 0L
     runCatching {
       pipHelper.onStop()
       saveVideoPlaybackState(fileName)
@@ -873,6 +902,13 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
         !isManualBackgroundPlayback && !audioPreferences.automaticBackgroundPlayback.get()
       ) {
         viewModel.pause()
+      }
+      // Left the screen (or closing): Jellyfin saves the position and updates "Continue".
+      // PiP keeps playing in the background, and config changes are not a real stop.
+      if (jellyfinItemId != null &&
+        !isInPictureInPictureMode && !pipTransitionInProgress && !isChangingConfigurations
+      ) {
+        reportJellyfinStoppedIfNeeded(jellyfinPositionMs)
       }
     }.onFailure { e ->
       Log.e(TAG, "Error during onStop", e)
@@ -2165,6 +2201,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       source = currentAnimeSourceType.name,
     )
     viewModel.notePlaybackStarted()
+    if (jellyfinItemId != null) jellyfinProgressTracker.notePlaybackStarted()
     streamLoadRetryAction = null
     streamLoadRetries = 0
     finishStreamLoadIndicator()
@@ -2971,6 +3008,8 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       fileName = intent.data?.lastPathSegment ?: "Unknown Video"
     }
     mediaIdentifier = getMediaIdentifier(intent, fileName)
+    finishActiveJellyfinItem()
+    applyJellyfinIntent(intent)
 
     // Reset or apply source-specific transport state before opening the new file.
     applyAnimeTransportOptions(intent.getBooleanExtra("anime_disable_http_reuse", false))
@@ -3039,6 +3078,11 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     PlaybackAttemptRuntime.cancelActive()
     // Persist the outgoing title's position while the identifiers still point at it.
     flushOutgoingEpisodeProgress()
+    // Report the outgoing Jellyfin item stopped while mpv still holds its position, then
+    // clear the per-title Jellyfin state; the new item id is applied after mediaIdentifier.
+    finishActiveJellyfinItem()
+    jellyfinItemId = null
+    jellyfinProgressTracker.reset(null)
 
     // Drop per-title playback state; the builders below repopulate it.
     cancelNextEpisodeCountdown()
@@ -3104,6 +3148,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       fileName = intent.data?.lastPathSegment ?: "Unknown Video"
     }
     mediaIdentifier = getMediaIdentifier(intent, fileName)
+    applyJellyfinIntent(intent)
     runCatching { MPVLib.setPropertyString("media-title", fileName) }
 
     val playableUri = getPlayableUri(intent)
@@ -3528,7 +3573,120 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     }.getOrNull()
   }
 
+  // ==================== Jellyfin progress reporting ====================
+
+  private fun readJellyfinItemId(intent: Intent): String? =
+    intent.getStringExtra("jellyfin_item_id")?.trim()?.takeIf { it.isNotEmpty() }
+
+  /** Applies the launch/switch intent's Jellyfin item id (null for all non-Jellyfin titles). */
+  private fun applyJellyfinIntent(intent: Intent) {
+    jellyfinItemId = readJellyfinItemId(intent)
+    jellyfinProgressTracker.reset(jellyfinItemId)
+    val itemId = jellyfinItemId ?: return
+    val mediaId = mediaIdentifier
+    if (mediaId.isNotBlank()) {
+      jellyfinItemIdByMedia[mediaId] = itemId
+    }
+  }
+
+  /** mpv `time-pos` is in seconds; the Jellyfin API takes milliseconds. */
+  private fun currentJellyfinPositionMs(): Long {
+    val seconds = runCatching { MPVLib.getPropertyDouble("time-pos") }.getOrNull() ?: return 0L
+    if (!seconds.isFinite() || seconds <= 0.0) return 0L
+    return (seconds * 1000.0).toLong().coerceAtLeast(0L)
+  }
+
+  /** Reports the outgoing Jellyfin item stopped before switching titles in-place. */
+  private fun finishActiveJellyfinItem() {
+    val itemId = jellyfinItemId ?: return
+    val positionMs = currentJellyfinPositionMs()
+    if (!jellyfinProgressTracker.shouldReportStopped(positionMs)) return
+    reportJellyfinStoppedAsync(itemId, positionMs)
+  }
+
+  private fun reportJellyfinPausedIfNeeded(positionMs: Long) {
+    val itemId = jellyfinItemId ?: return
+    if (!jellyfinProgressTracker.shouldReportPausedProgress(positionMs)) return
+    enqueueJellyfinReport {
+      sendJellyfinReport("progress") { session ->
+        JellyfinApi.reportPlaybackProgress(
+          session = session,
+          itemId = itemId,
+          positionMs = positionMs,
+          isPaused = true
+        )
+      }
+    }
+  }
+
+  private fun reportJellyfinStoppedIfNeeded(positionMs: Long) {
+    val itemId = jellyfinItemId ?: return
+    if (!jellyfinProgressTracker.shouldReportStopped(positionMs)) return
+    reportJellyfinStoppedAsync(itemId, positionMs)
+  }
+
+  private fun reportJellyfinStoppedAsync(itemId: String, positionMs: Long) {
+    enqueueJellyfinReport {
+      sendJellyfinReport("stopped") { session ->
+        JellyfinApi.reportPlaybackStopped(
+          session = session,
+          itemId = itemId,
+          positionMs = positionMs
+        )
+      }
+    }
+  }
+
+  /** Called from the playback-state save callback when local progress became watched. */
+  private fun reportJellyfinWatchedIfNeeded(mediaId: String) {
+    val itemId = jellyfinItemIdByMedia[mediaId] ?: return
+    if (!jellyfinProgressTracker.shouldMarkPlayed(itemId)) return
+    enqueueJellyfinReport {
+      sendJellyfinReport("played") { session ->
+        JellyfinApi.markPlayed(session = session, itemId = itemId, played = true)
+      }
+    }
+  }
+
+  /**
+   * Serializes Jellyfin reports in lifecycle order (e.g. progress(paused) before stopped) on a
+   * process-wide IO scope that survives onDestroy, so the final stopped is not cancelled with
+   * the activity/lifecycleScope. Never blocks the main thread; all failures are swallowed.
+   */
+  private fun enqueueJellyfinReport(task: suspend () -> Unit) {
+    synchronized(jellyfinReportLock) {
+      val previous = jellyfinReportTail
+      jellyfinReportTail = jellyfinReportScope.launch {
+        previous?.join()
+        task()
+      }
+    }
+  }
+
+  private suspend fun sendJellyfinReport(
+    label: String,
+    call: suspend (JellyfinSession) -> JellyfinOutcome<Unit>
+  ) {
+    try {
+      val session = JellyfinSessionStore(applicationContext).load() ?: return
+      when (val outcome = call(session)) {
+        is JellyfinOutcome.Success -> Unit
+        is JellyfinOutcome.Failure -> {
+          val reason = outcome.httpStatus?.let { "HTTP $it" } ?: outcome.code.name
+          AppDiagnostics.event("jellyfin progress $label failed: $reason")
+        }
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      AppDiagnostics.event("jellyfin progress $label failed: ${e.javaClass.simpleName}")
+    }
+  }
+
   companion object {
+    /** Lives longer than the Activity: final stopped in onDestroy must not be cancelled. */
+    private val jellyfinReportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     /**
      * Intent action used to return playback result data to the calling activity.
      */

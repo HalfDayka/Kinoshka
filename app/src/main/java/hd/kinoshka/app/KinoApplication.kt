@@ -118,14 +118,25 @@ class KinoApplication : Application(), ImageLoaderFactory {
         hd.kinoshka.app.data.source.JsPluginStore.init(filesDir)
         // Кэш витрины каталога плагинов — там же.
         hd.kinoshka.app.data.source.PluginCatalog.init(filesDir)
-        // Подписанная удалённая конфигурация источников (эксперимент): публичный ключ
-        // пока не зашит — провайдер возвращает null, поэтому кэш/сеть не применяются.
-        // При включении эксперимента сюда подставляется PEM/DER публичного ключа.
+        // Подписанная удалённая конфигурация источников: публичный ключ берётся из
+        // BuildConfig.REMOTE_CONFIG_PUBLIC_KEY (пусто по умолчанию — доставка выключена,
+        // сеть не используется, кэш не применяется). При заданном ключе конфиг
+        // обновляется в фоне после init и переживает перезапуск через кэш.
+        val remoteConfigPublicKey = BuildConfig.REMOTE_CONFIG_PUBLIC_KEY.trim()
+        val remoteConfigPublicKeyOrNull = remoteConfigPublicKey.takeIf { it.isNotEmpty() }
         hd.kinoshka.app.data.source.RemoteConfigStore.configureVerification(
-            publicKeyProvider = { null },
+            publicKeyProvider = { remoteConfigPublicKeyOrNull },
             appVersionCodeProvider = { BuildConfig.VERSION_CODE }
         )
         hd.kinoshka.app.data.source.RemoteConfigStore.init(filesDir)
+        runCatching {
+            hd.kinoshka.app.data.source.RemoteConfigUpdater.refreshInBackground(
+                scope = appScope,
+                publicKey = remoteConfigPublicKey,
+                appVersionCode = BuildConfig.VERSION_CODE,
+                url = BuildConfig.REMOTE_CONFIG_URL
+            )
+        }
         // Каталог hanime (теги/трейлер/кадры 18+) больше не греется на старте:
         // он нужен только разделу «Хентай» и грузится при его открытии.
 

@@ -196,7 +196,8 @@ data class NativePlayerArgs(
     val translations: List<FlatTranslation> = emptyList(),
     val currentTranslationId: String? = null,
     val movieSeriesContext: MovieSeriesPlaybackContext? = null,
-    val playbackMode: NativePlaybackMode = NativePlaybackMode.ANIME
+    val playbackMode: NativePlaybackMode = NativePlaybackMode.ANIME,
+    val jellyfinItemId: String? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1697,7 +1698,7 @@ fun KinoApp() {
                                         jellyfinSession = newSession
                                     },
                                     onBack = { navController.popBackStack() },
-                                    onPlay = { stream, title, episodeTitle, episodeNumber ->
+                                    onPlay = { stream, itemId, title, episodeTitle, episodeNumber ->
                                         val playerTitle = when {
                                             episodeTitle.isNotBlank() ->
                                                 "$title • Серия $episodeNumber ($episodeTitle)"
@@ -1713,7 +1714,8 @@ fun KinoApp() {
                                             episodeNumber = episodeNumber,
                                             episodeTitle = episodeTitle,
                                             sourceType = "JELLYFIN",
-                                            playbackMode = NativePlaybackMode.QUALITY_ONLY_MOVIE
+                                            playbackMode = NativePlaybackMode.QUALITY_ONLY_MOVIE,
+                                            jellyfinItemId = itemId
                                         )
                                     }
                                 )
@@ -2456,6 +2458,7 @@ fun KinoApp() {
                             currentTranslationId = args.currentTranslationId,
                             movieSeriesContext = args.movieSeriesContext,
                             playbackMode = args.playbackMode,
+                            jellyfinItemId = args.jellyfinItemId,
                             onBack = { activeNativePlayerArgs = null }
                         )
                     }

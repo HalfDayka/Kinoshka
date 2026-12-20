@@ -967,4 +967,180 @@ class JellyfinApiTest {
         assertFalse(ioFailure.message.contains("tok-123"))
         assertFalse(ioFailure.message.contains("jelly.example"))
     }
+
+    // --- playback progress reporting ---------------------------------------------------
+
+    @Test
+    fun `reportPlaybackProgress posts progress payload with token header`() = runBlocking {
+        val transport = RecordingTransport { JellyfinHttpResponse(200, "") }
+        val outcome = JellyfinApi.reportPlaybackProgress(
+            session = session(),
+            itemId = "  item/42  ",
+            positionMs = 12_345L,
+            isPaused = true,
+            transport = transport
+        )
+        assertEquals(JellyfinOutcome.Success(Unit), outcome)
+
+        val request = transport.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("http://jelly.example:8096/Sessions/Playing/Progress", request.url)
+        assertEquals("application/json", request.headers["Content-Type"])
+        assertEquals("application/json", request.headers["Accept"])
+        assertEquals("tok-123", request.headers["X-Emby-Token"])
+        assertFalse(request.url.contains("tok-123"))
+
+        val body = JSONObject(request.body!!)
+        assertEquals("item/42", body.getString("ItemId"))
+        assertEquals(123_450_000L, body.getLong("PositionTicks"))
+        assertTrue(body.getBoolean("IsPaused"))
+        assertEquals("DirectPlay", body.getString("PlayMethod"))
+        assertEquals(4, body.length())
+    }
+
+    @Test
+    fun `reportPlaybackStopped accepts 204 and sends only stopped fields`() = runBlocking {
+        val transport = RecordingTransport { JellyfinHttpResponse(204, "") }
+        assertEquals(
+            JellyfinOutcome.Success(Unit),
+            JellyfinApi.reportPlaybackStopped(
+                session = session(token = "tok-stop"),
+                itemId = "item-7",
+                positionMs = 90_000L,
+                transport = transport
+            )
+        )
+
+        val request = transport.requests.single()
+        assertEquals("POST", request.method)
+        assertEquals("http://jelly.example:8096/Sessions/Playing/Stopped", request.url)
+        assertEquals("application/json", request.headers["Content-Type"])
+        assertEquals("application/json", request.headers["Accept"])
+        assertEquals("tok-stop", request.headers["X-Emby-Token"])
+        assertFalse(request.url.contains("tok-stop"))
+
+        val body = JSONObject(request.body!!)
+        assertEquals("item-7", body.getString("ItemId"))
+        assertEquals(900_000_000L, body.getLong("PositionTicks"))
+        assertEquals("DirectPlay", body.getString("PlayMethod"))
+        assertFalse(body.has("IsPaused"))
+        assertEquals(3, body.length())
+    }
+
+    @Test
+    fun `playback reports clamp negative and overflowing positions`() = runBlocking {
+        val progressTransport = RecordingTransport { JellyfinHttpResponse(204, "") }
+        assertEquals(
+            JellyfinOutcome.Success(Unit),
+            JellyfinApi.reportPlaybackProgress(
+                session = session(),
+                itemId = "item-1",
+                positionMs = -5_000L,
+                transport = progressTransport
+            )
+        )
+        val negativeBody = JSONObject(progressTransport.requests.single().body!!)
+        assertEquals(0L, negativeBody.getLong("PositionTicks"))
+        assertFalse(negativeBody.getBoolean("IsPaused"))
+
+        val stoppedTransport = RecordingTransport { JellyfinHttpResponse(200, "{}") }
+        assertEquals(
+            JellyfinOutcome.Success(Unit),
+            JellyfinApi.reportPlaybackStopped(
+                session = session(),
+                itemId = "item-1",
+                positionMs = Long.MAX_VALUE,
+                transport = stoppedTransport
+            )
+        )
+        val overflowBody = JSONObject(stoppedTransport.requests.single().body!!)
+        val expectedMaxTicks = (Long.MAX_VALUE / 10_000L) * 10_000L
+        assertEquals(expectedMaxTicks, overflowBody.getLong("PositionTicks"))
+        assertTrue(overflowBody.getLong("PositionTicks") > 0L)
+    }
+
+    @Test
+    fun `playback reports map http and network errors without leaking secrets`() = runBlocking {
+        val cases = listOf(
+            401 to SourceErrorCode.AUTH_REQUIRED,
+            403 to SourceErrorCode.ACCESS_DENIED,
+            500 to SourceErrorCode.HTTP_SERVER_ERROR
+        )
+        for ((status, expectedCode) in cases) {
+            val progressTransport = RecordingTransport {
+                JellyfinHttpResponse(status, "tok-123 jelly.example body")
+            }
+            val progressFailure = JellyfinApi.reportPlaybackProgress(
+                session(), "item-1", 1_000L, transport = progressTransport
+            ).requireFailure()
+            assertEquals("progress status $status", expectedCode, progressFailure.code)
+            assertEquals(status, progressFailure.httpStatus)
+            assertFalse(progressFailure.message.contains("tok-123"))
+            assertFalse(progressFailure.message.contains("jelly.example"))
+
+            val stoppedTransport = RecordingTransport {
+                JellyfinHttpResponse(status, "tok-123 jelly.example body")
+            }
+            val stoppedFailure = JellyfinApi.reportPlaybackStopped(
+                session(), "item-1", 1_000L, transport = stoppedTransport
+            ).requireFailure()
+            assertEquals("stopped status $status", expectedCode, stoppedFailure.code)
+            assertEquals(status, stoppedFailure.httpStatus)
+            assertFalse(stoppedFailure.message.contains("tok-123"))
+            assertFalse(stoppedFailure.message.contains("jelly.example"))
+        }
+
+        val progressIo = JellyfinApi.reportPlaybackProgress(
+            session(),
+            "item-1",
+            1_000L,
+            transport = RecordingTransport { throw IOException("failed http://jelly.example:8096 tok-123") }
+        ).requireFailure()
+        assertEquals(SourceErrorCode.NETWORK_UNAVAILABLE, progressIo.code)
+        assertNull(progressIo.httpStatus)
+        assertFalse(progressIo.message.contains("tok-123"))
+        assertFalse(progressIo.message.contains("jelly.example"))
+
+        val stoppedIo = JellyfinApi.reportPlaybackStopped(
+            session(),
+            "item-1",
+            1_000L,
+            transport = RecordingTransport { throw IOException("failed http://jelly.example:8096 tok-123") }
+        ).requireFailure()
+        assertEquals(SourceErrorCode.NETWORK_UNAVAILABLE, stoppedIo.code)
+        assertNull(stoppedIo.httpStatus)
+        assertFalse(stoppedIo.message.contains("tok-123"))
+        assertFalse(stoppedIo.message.contains("jelly.example"))
+    }
+
+    @Test
+    fun `playback reports reject blank item id and keep reverse proxy base url`() = runBlocking {
+        val blankTransport = RecordingTransport { JellyfinHttpResponse(204, "") }
+        val blankProgress = JellyfinApi.reportPlaybackProgress(
+            session(), "   ", 1_000L, transport = blankTransport
+        ).requireFailure()
+        val blankStopped = JellyfinApi.reportPlaybackStopped(
+            session(), "", 1_000L, transport = blankTransport
+        ).requireFailure()
+        assertEquals(SourceErrorCode.UNKNOWN, blankProgress.code)
+        assertEquals(SourceErrorCode.UNKNOWN, blankStopped.code)
+        assertNull(blankProgress.httpStatus)
+        assertNull(blankStopped.httpStatus)
+        assertTrue(blankTransport.requests.isEmpty())
+
+        val proxyTransport = RecordingTransport { JellyfinHttpResponse(200, "") }
+        assertEquals(
+            JellyfinOutcome.Success(Unit),
+            JellyfinApi.reportPlaybackProgress(
+                session = session(baseUrl = "http://jelly.example:8096/jellyfin/"),
+                itemId = "item-1",
+                positionMs = 1_000L,
+                transport = proxyTransport
+            )
+        )
+        assertEquals(
+            "http://jelly.example:8096/jellyfin/Sessions/Playing/Progress",
+            proxyTransport.requests.single().url
+        )
+    }
 }

@@ -516,6 +516,26 @@ object RemoteConfigStore {
         persist = true
     )
 
+    /**
+     * То же, что [applySigned], но с явным публичным ключом (PEM или base64 DER) —
+     * без чтения провайдера [configureVerification] и без изменения глобальной
+     * конфигурации. Используется сетевым updater'ом, чтобы не мутировать store
+     * ради передачи ключа.
+     */
+    @Synchronized
+    fun applySignedWithKey(
+        envelopeJson: String,
+        publicKey: String,
+        nowMs: Long = System.currentTimeMillis(),
+        appVersionCode: Int = appVersionCodeProvider()
+    ): RemoteConfigApplyResult = applyEnvelopeLocked(
+        envelopeJson = envelopeJson,
+        nowMs = nowMs,
+        appVersionCode = appVersionCode,
+        persist = true,
+        publicKeyOverride = publicKey
+    )
+
     /** Текущая конфигурация; built-in defaults, если подписанный конфиг не применён. */
     fun current(): RemoteSourceConfig = currentConfig ?: RemoteSourceConfig.BUILT_IN_DEFAULTS
 
@@ -621,7 +641,8 @@ object RemoteConfigStore {
         envelopeJson: String,
         nowMs: Long,
         appVersionCode: Int,
-        persist: Boolean
+        persist: Boolean,
+        publicKeyOverride: String? = null
     ): RemoteConfigApplyResult {
         if (envelopeJson.isEmpty()) {
             return RemoteConfigApplyResult.Rejected("invalid envelope")
@@ -636,7 +657,7 @@ object RemoteConfigStore {
             return RemoteConfigApplyResult.Rejected("invalid envelope")
         }
 
-        val publicKey = publicKeyProvider()
+        val publicKey = publicKeyOverride ?: publicKeyProvider()
         if (publicKey.isNullOrBlank()) {
             return RemoteConfigApplyResult.Rejected("missing public key")
         }

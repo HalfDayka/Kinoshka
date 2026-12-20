@@ -26,8 +26,8 @@ android {
         applicationId = "hd.kinoshka.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 108
-        versionName = "1.2.1-beta.35"
+        versionCode = 109
+        versionName = "1.2.1-beta.36"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -96,6 +96,49 @@ android {
             ?: System.getenv("YOUTUBE_API_KEY")
             ?: "").trim().removeSurrounding("\"").removeSurrounding("'")
         buildConfigField("String", "YOUTUBE_API_KEY", "\"$youtubeApiKey\"")
+
+        // Подписанная удалённая конфигурация источников (без исполняемого кода).
+        // URL: local.properties / -PREMOTE_CONFIG_URL / env REMOTE_CONFIG_URL.
+        val remoteConfigUrlRaw = (project.findProperty("REMOTE_CONFIG_URL") as String?)
+            ?: localProps.getProperty("REMOTE_CONFIG_URL")
+            ?: System.getenv("REMOTE_CONFIG_URL")
+            ?: "https://kinoshka.tw1.su/kinoshka/remote-config.json"
+        val remoteConfigUrl = remoteConfigUrlRaw.trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+        // Публичный ключ EC P-256: base64 DER SubjectPublicKeyInfo одной строкой или PEM
+        // (переводы строк допустимы; литеральные "\n" также разворачиваются). Пусто =
+        // доставка выключена (сеть не используется).
+        val remoteConfigPublicKeyRaw = (project.findProperty("REMOTE_CONFIG_PUBLIC_KEY") as String?)
+            ?: localProps.getProperty("REMOTE_CONFIG_PUBLIC_KEY")
+            ?: System.getenv("REMOTE_CONFIG_PUBLIC_KEY")
+            ?: ""
+        val remoteConfigPublicKey = remoteConfigPublicKeyRaw.trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .replace("\r\n", "\n")
+            .replace("\\n", "\n")
+            .trim()
+        fun buildConfigString(value: String): String = buildString {
+            append('"')
+            for (ch in value) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (ch.code < 0x20) {
+                        append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        append(ch)
+                    }
+                }
+            }
+            append('"')
+        }
+        buildConfigField("String", "REMOTE_CONFIG_URL", buildConfigString(remoteConfigUrl))
+        buildConfigField("String", "REMOTE_CONFIG_PUBLIC_KEY", buildConfigString(remoteConfigPublicKey))
     }
 
     buildTypes {

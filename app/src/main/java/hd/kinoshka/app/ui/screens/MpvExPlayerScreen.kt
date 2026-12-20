@@ -37,6 +37,8 @@ fun MpvExPlayerScreen(
     currentTranslationId: String? = null,
     movieSeriesContext: MovieSeriesPlaybackContext? = null,
     playbackMode: NativePlaybackMode = NativePlaybackMode.ANIME,
+    // Jellyfin item id: PlayerActivity reports playback progress/played back to Jellyfin only when set.
+    jellyfinItemId: String? = null,
     onBack: () -> Unit,
     onNextEpisode: (() -> Unit)? = null,
     onPrevEpisode: (() -> Unit)? = null
@@ -51,7 +53,8 @@ fun MpvExPlayerScreen(
     } ?: "-"
     LaunchedEffect(
         streamUrl, animeTitle, episodeNumber, episodeTitle, shikimoriId, kinopoiskId,
-        sourceType, currentTranslationId, playbackMode, seriesKey, episodes.size, translations.size
+        sourceType, currentTranslationId, playbackMode, seriesKey, episodes.size, translations.size,
+        jellyfinItemId
     ) {
         // PENDING_MOVIE launches with no stream yet: PlayerActivity opens immediately, shows its
         // loading overlay and resolves the stream itself (setPendingMovieExtras).
@@ -126,6 +129,9 @@ fun MpvExPlayerScreen(
             putExtra("movie_kinopoisk_id", kinopoiskId)
             putExtra("anime_title", animeTitle)
             putExtra("anime_source_type", sourceType)
+            if (!jellyfinItemId.isNullOrBlank()) {
+                putExtra("jellyfin_item_id", jellyfinItemId.trim())
+            }
             putExtra("anime_disable_http_reuse", sourceType == "ANILIBERTY")
             // Трейлеры — конечное VOD: плеер не должен навешивать reconnect-харденинг
             // (см. PlayerActivity, демuxer-lavf-o).

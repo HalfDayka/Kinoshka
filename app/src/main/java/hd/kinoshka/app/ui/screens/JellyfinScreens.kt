@@ -98,7 +98,13 @@ fun JellyfinScreen(
     deviceId: String,
     onSessionChanged: (JellyfinSession?) -> Unit,
     onBack: () -> Unit,
-    onPlay: (JellyfinStream, title: String, episodeTitle: String, episodeNumber: Int) -> Unit
+    onPlay: (
+        JellyfinStream,
+        itemId: String,
+        title: String,
+        episodeTitle: String,
+        episodeNumber: Int
+    ) -> Unit
 ) {
     if (session == null) {
         JellyfinLoginScreen(
@@ -293,7 +299,7 @@ private fun JellyfinLibraryScreen(
     session: JellyfinSession,
     onLogout: () -> Unit,
     onBack: () -> Unit,
-    onPlay: (JellyfinStream, String, String, Int) -> Unit
+    onPlay: (JellyfinStream, String, String, String, Int) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
@@ -483,6 +489,7 @@ private fun JellyfinLibraryScreen(
                         JellyfinItemType.MOVIE -> {
                             onPlay(
                                 JellyfinApi.stream(session, item.id),
+                                item.id,
                                 item.name.trim().ifBlank { "Фильм" },
                                 "",
                                 1
@@ -613,7 +620,7 @@ private fun JellyfinSeriesContent(
     series: JellyfinItem,
     topPad: Dp,
     onBackToList: () -> Unit,
-    onPlay: (JellyfinStream, String, String, Int) -> Unit
+    onPlay: (JellyfinStream, String, String, String, Int) -> Unit
 ) {
     var seasons by remember { mutableStateOf<List<JellyfinSeasonOption>>(emptyList()) }
     var seasonsLoading by remember { mutableStateOf(true) }
@@ -844,6 +851,7 @@ private fun JellyfinSeriesContent(
                         onClick = {
                             onPlay(
                                 JellyfinApi.stream(session, episode.id),
+                                episode.id,
                                 series.name.trim().ifBlank { "Сериал" },
                                 episode.name,
                                 episode.episodeNumber

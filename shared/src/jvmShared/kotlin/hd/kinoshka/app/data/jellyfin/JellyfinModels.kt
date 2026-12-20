@@ -2,6 +2,7 @@ package hd.kinoshka.app.data.jellyfin
 
 import hd.kinoshka.app.data.source.SourceErrorCode
 import java.util.Locale
+import kotlin.math.abs
 
 private const val JELLYFIN_TICKS_PER_SECOND = 10_000_000L
 
@@ -202,5 +203,91 @@ private fun formatClock(totalSeconds: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format(Locale.US, "%d:%02d", totalMinutes, seconds)
+    }
+}
+
+/**
+ * Чистый (без Android/сети) учёт того, какие отчёты о воспроизведении Jellyfin
+ * имеет смысл отправить из жизненного цикла плеера.
+ *
+ * Плеер вызывает методы и с главного потока, и из IO-колбэка сохранения
+ * прогресса, поэтому методы синхронизированы. Позиции — в миллисекундах.
+ *
+ * - [reset] задаёт активный `itemId` и сбрасывает прогресс/остановку прошлого
+ *   тайтла (набор уже отмеченных `markPlayed` id сохраняется на сессию плеера).
+ * - [shouldReportPausedProgress] — progress(isPaused=true) при уходе в фон:
+ *   только для активного элемента, с позицией > 0 и не чаще изменения на
+ *   [progressMinDeltaMs].
+ * - [shouldReportStopped] — stopped при закрытии/остановке: только если
+ *   воспроизведение реально начиналось (`FILE_LOADED` или позиция > 0) и такая
+ *   позиция ещё не отправлялась (с точностью до [stoppedMinDeltaMs]).
+ * - [shouldMarkPlayed] — `markPlayed(true)` не больше одного раза на `itemId`
+ *   за сессию плеера.
+ */
+class JellyfinPlaybackReportTracker(
+    private val progressMinDeltaMs: Long = 1_000L,
+    private val stoppedMinDeltaMs: Long = 1_000L
+) {
+    private var itemId: String? = null
+    private var playbackStarted: Boolean = false
+    private var lastProgressPositionMs: Long = NO_POSITION
+    private var lastStoppedPositionMs: Long = NO_POSITION
+    private val markedPlayedItemIds = HashSet<String>()
+
+    @Synchronized
+    fun reset(itemId: String?) {
+        this.itemId = normalizeItemId(itemId)
+        playbackStarted = false
+        lastProgressPositionMs = NO_POSITION
+        lastStoppedPositionMs = NO_POSITION
+    }
+
+    @Synchronized
+    fun activeItemId(): String? = itemId
+
+    /** mpv реально открыл файл (FILE_LOADED): stopped можно слать и при time-pos = 0. */
+    @Synchronized
+    fun notePlaybackStarted() {
+        if (itemId != null) playbackStarted = true
+    }
+
+    @Synchronized
+    fun shouldReportPausedProgress(positionMs: Long): Boolean {
+        if (itemId == null) return false
+        if (positionMs <= 0L) return false
+        playbackStarted = true
+        val last = lastProgressPositionMs
+        if (last != NO_POSITION && abs(positionMs - last) < progressMinDeltaMs) {
+            return false
+        }
+        lastProgressPositionMs = positionMs
+        return true
+    }
+
+    @Synchronized
+    fun shouldReportStopped(positionMs: Long): Boolean {
+        if (itemId == null) return false
+        val position = positionMs.coerceAtLeast(0L)
+        if (position > 0L) playbackStarted = true
+        if (!playbackStarted) return false
+        val last = lastStoppedPositionMs
+        if (last != NO_POSITION && abs(position - last) < stoppedMinDeltaMs) {
+            return false
+        }
+        lastStoppedPositionMs = position
+        return true
+    }
+
+    @Synchronized
+    fun shouldMarkPlayed(forItemId: String): Boolean {
+        val id = normalizeItemId(forItemId) ?: return false
+        return markedPlayedItemIds.add(id)
+    }
+
+    private fun normalizeItemId(value: String?): String? =
+        value?.trim()?.takeIf { it.isNotEmpty() }
+
+    private companion object {
+        const val NO_POSITION = -1L
     }
 }

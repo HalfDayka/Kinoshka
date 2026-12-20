@@ -31,6 +31,7 @@ private val JELLYFIN_STAGE = SourceStage.ENDPOINT
 private const val MAX_RESPONSE_BYTES = 2L * 1024L * 1024L
 private const val CONNECT_TIMEOUT_SECONDS = 6L
 private const val READ_TIMEOUT_SECONDS = 10L
+private const val JELLYFIN_TICKS_PER_MILLISECOND = 10_000L
 
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
@@ -370,6 +371,86 @@ object JellyfinApi {
             method = if (played) "POST" else "DELETE",
             url = url,
             headers = apiHeaders(session)
+        )
+        val response = send(transport, request)
+        return when (response) {
+            is JellyfinOutcome.Failure -> response
+            is JellyfinOutcome.Success -> JellyfinOutcome.Success(Unit)
+        }
+    }
+
+    /**
+     * Отчёт о текущей позиции воспроизведения:
+     * `POST /Sessions/Playing/Progress` (`ItemId`, `PositionTicks`, `IsPaused`,
+     * `PlayMethod = DirectPlay`).
+     *
+     * Любой 2xx (200/204) — успех; тело ответа игнорируется. Ошибки 401/403/5xx и
+     * сетевые исключения классифицируются так же, как остальные запросы [JellyfinApi].
+     * [positionMs] отрицательный/переполняющий безопасно ограничивается (0..MAX/10000).
+     * Токен передаётся только заголовком `X-Emby-Token` и не попадает в URL/сообщения.
+     */
+    suspend fun reportPlaybackProgress(
+        session: JellyfinSession,
+        itemId: String,
+        positionMs: Long,
+        isPaused: Boolean = false,
+        transport: JellyfinTransport = defaultTransport
+    ): JellyfinOutcome<Unit> {
+        val id = itemId.trim()
+        if (id.isEmpty()) {
+            return JellyfinOutcome.Failure(SourceErrorCode.UNKNOWN, null, "Invalid item id")
+        }
+        val body = JSONObject()
+            .put("ItemId", id)
+            .put("PositionTicks", positionMsToTicks(positionMs))
+            .put("IsPaused", isPaused)
+            .put("PlayMethod", "DirectPlay")
+            .toString()
+        return postPlaybackReport(transport, session, "/Sessions/Playing/Progress", body)
+    }
+
+    /**
+     * Отчёт об остановке воспроизведения:
+     * `POST /Sessions/Playing/Stopped` (`ItemId`, `PositionTicks`,
+     * `PlayMethod = DirectPlay`).
+     *
+     * Любой 2xx (200/204) — успех; ошибки и ограничение позиции — как у
+     * [reportPlaybackProgress]. Токен не попадает в URL/тело/сообщения.
+     */
+    suspend fun reportPlaybackStopped(
+        session: JellyfinSession,
+        itemId: String,
+        positionMs: Long,
+        transport: JellyfinTransport = defaultTransport
+    ): JellyfinOutcome<Unit> {
+        val id = itemId.trim()
+        if (id.isEmpty()) {
+            return JellyfinOutcome.Failure(SourceErrorCode.UNKNOWN, null, "Invalid item id")
+        }
+        val body = JSONObject()
+            .put("ItemId", id)
+            .put("PositionTicks", positionMsToTicks(positionMs))
+            .put("PlayMethod", "DirectPlay")
+            .toString()
+        return postPlaybackReport(transport, session, "/Sessions/Playing/Stopped", body)
+    }
+
+    private fun positionMsToTicks(positionMs: Long): Long {
+        val safeMs = positionMs.coerceIn(0L, Long.MAX_VALUE / JELLYFIN_TICKS_PER_MILLISECOND)
+        return safeMs * JELLYFIN_TICKS_PER_MILLISECOND
+    }
+
+    private suspend fun postPlaybackReport(
+        transport: JellyfinTransport,
+        session: JellyfinSession,
+        path: String,
+        body: String
+    ): JellyfinOutcome<Unit> {
+        val request = JellyfinHttpRequest(
+            method = "POST",
+            url = "${sessionBase(session)}$path",
+            headers = apiHeaders(session) + mapOf("Content-Type" to "application/json"),
+            body = body
         )
         val response = send(transport, request)
         return when (response) {
