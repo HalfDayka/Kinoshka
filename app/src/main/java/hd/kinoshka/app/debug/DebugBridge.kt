@@ -20,6 +20,7 @@ import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.HentaiProvider
 import hd.kinoshka.app.data.source.HentaiStreamResolver
 import hd.kinoshka.app.data.source.PlaybackSources
+import hd.kinoshka.app.data.source.RemoteConfigStore
 import hd.kinoshka.app.data.source.SourceCircuitBreaker
 import hd.kinoshka.app.data.source.SourceHealth
 import hd.kinoshka.app.data.source.SourceHealthChecker
@@ -89,6 +90,7 @@ object DebugBridge {
                 "/circuits" -> circuits()
                 "/passive-health" -> passiveHealth()
                 "/health" -> health(session.parameters)
+                "/remote-config" -> json(RemoteConfigStore.statusJson())
                 "/resolve" -> resolve(session.parameters)
                 "/movie" -> movie(session.parameters)
                 "/alloha" -> alloha(session.parameters)
@@ -282,17 +284,21 @@ object DebugBridge {
     /**
      * Health-check источников. Query: `deep` (1/true/yes — глубокая проверка),
      * опционально `source` или `id` — проверить только один источник.
+     * Таймаут — `healthTimeoutMs` активной удалённой конфигурации (5..60 с),
+     * иначе прежние 8 с.
      */
     private fun health(params: Map<String, List<String>>): Response {
         val deep = params["deep"]?.firstOrNull()?.trim()?.lowercase() in setOf("1", "true", "yes")
         val singleId = (params["source"]?.firstOrNull() ?: params["id"]?.firstOrNull())
             ?.trim()?.takeIf { it.isNotEmpty() }
+        val healthTimeoutMs = RemoteConfigStore.healthTimeoutMs()?.coerceIn(5_000L, 60_000L)
+            ?: 8_000L
         val results: List<SourceHealth> = runBlocking(Dispatchers.IO) {
             if (singleId != null) {
-                listOf(SourceHealthChecker.check(singleId, 8_000L, deep))
+                listOf(SourceHealthChecker.check(singleId, healthTimeoutMs, deep))
             } else {
                 val ids = PlaybackSources.MOVIE_IDS + PlaybackSources.ANIME_IDS + PlaybackSources.ADULT_IDS
-                SourceHealthChecker.checkAll(ids, 8_000L, deep).values.toList()
+                SourceHealthChecker.checkAll(ids, healthTimeoutMs, deep).values.toList()
             }
         }
         val arr = JSONArray()

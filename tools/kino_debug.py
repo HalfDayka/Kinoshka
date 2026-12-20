@@ -14,6 +14,7 @@ Examples:
   python tools/kino_debug.py last-attempt
   python tools/kino_debug.py circuits
   python tools/kino_debug.py passive-health
+  python tools/kino_debug.py remote-config
   python tools/kino_debug.py open details 301
   python tools/kino_debug.py play "https://example/master.m3u8" --title "Test"
 """
@@ -85,6 +86,7 @@ def main() -> int:
     sub.add_parser("last-attempt")
     sub.add_parser("circuits")
     sub.add_parser("passive-health")
+    sub.add_parser("remote-config")
 
     resolve = sub.add_parser("resolve")
     resolve.add_argument("--title", required=True)
@@ -146,6 +148,8 @@ def main() -> int:
         print_json(request("/circuits"))
     elif args.command == "passive-health":
         print_json(request("/passive-health"))
+    elif args.command == "remote-config":
+        print_json(request("/remote-config"))
     elif args.command == "resolve":
         query = {
             "title": args.title,

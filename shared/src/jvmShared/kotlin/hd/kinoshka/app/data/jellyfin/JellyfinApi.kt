@@ -84,10 +84,10 @@ val defaultTransport: JellyfinTransport
 object JellyfinApi {
     private const val ITEM_FIELDS =
         "Overview,OriginalTitle,ProductionYear,RunTimeTicks,CommunityRating," +
-            "PrimaryImageAspectRatio,SeriesId,SeasonId,IndexNumber,ParentIndexNumber"
+            "PrimaryImageAspectRatio,SeriesId,SeasonId,IndexNumber,ParentIndexNumber,UserData"
     private const val SEASON_FIELDS =
-        "Overview,ProductionYear,RunTimeTicks,PrimaryImageAspectRatio,IndexNumber,ParentIndexNumber"
-    private const val EPISODE_FIELDS = "Overview,RunTimeTicks,IndexNumber,ParentIndexNumber"
+        "Overview,ProductionYear,RunTimeTicks,PrimaryImageAspectRatio,IndexNumber,ParentIndexNumber,UserData"
+    private const val EPISODE_FIELDS = "Overview,RunTimeTicks,IndexNumber,ParentIndexNumber,UserData"
 
     /** Тот же OkHttp-транспорт, что и топ-левел [defaultTransport]. */
     val defaultTransport: JellyfinTransport
@@ -222,7 +222,8 @@ object JellyfinApi {
     /**
      * `GET /Users/{userId}/Items` с фильтрами и постраничностью.
      *
-     * Токен передаётся только заголовком `X-Emby-Token`, не в URL.
+     * Возвращает только список элементов страницы (совместимая обёртка над
+     * [fetchItemsPage]); токен передаётся только заголовком `X-Emby-Token`, не в URL.
      */
     suspend fun fetchItems(
         session: JellyfinSession,
@@ -233,7 +234,38 @@ object JellyfinApi {
         startIndex: Int = 0,
         limit: Int = 60,
         transport: JellyfinTransport = defaultTransport
-    ): JellyfinOutcome<List<JellyfinItem>> {
+    ): JellyfinOutcome<List<JellyfinItem>> =
+        when (
+            val page = fetchItemsPage(
+                session = session,
+                parentId = parentId,
+                includeItemTypes = includeItemTypes,
+                searchTerm = searchTerm,
+                recursive = recursive,
+                startIndex = startIndex,
+                limit = limit,
+                transport = transport
+            )
+        ) {
+            is JellyfinOutcome.Success -> JellyfinOutcome.Success(page.value.items)
+            is JellyfinOutcome.Failure -> page
+        }
+
+    /**
+     * `GET /Users/{userId}/Items` с постраничностью: возвращает элементы страницы
+     * вместе с `TotalRecordCount` (null, если сервер его не прислал) и `StartIndex`.
+     */
+    suspend fun fetchItemsPage(
+        session: JellyfinSession,
+        parentId: String? = null,
+        includeItemTypes: List<JellyfinItemType> = listOf(JellyfinItemType.MOVIE, JellyfinItemType.SERIES),
+        searchTerm: String? = null,
+        recursive: Boolean = true,
+        startIndex: Int = 0,
+        limit: Int = 60,
+        transport: JellyfinTransport = defaultTransport
+    ): JellyfinOutcome<JellyfinPage> {
+        val requestedStartIndex = startIndex.coerceAtLeast(0)
         val types = includeItemTypes
             .mapNotNull { it.jellyfinQueryName() }
             .distinct()
@@ -248,7 +280,7 @@ object JellyfinApi {
         if (term.isNotEmpty()) params += "SearchTerm=${urlEncode(term)}"
         val parent = parentId?.trim().orEmpty()
         if (parent.isNotEmpty()) params += "ParentId=${urlEncode(parent)}"
-        params += "StartIndex=${startIndex.coerceAtLeast(0)}"
+        params += "StartIndex=$requestedStartIndex"
         params += "Limit=${limit.coerceAtLeast(0)}"
         val url = "${sessionBase(session)}/Users/${urlEncode(session.userId)}/Items?" +
             params.joinToString("&")
@@ -260,7 +292,8 @@ object JellyfinApi {
         val response = send(transport, request)
         return when (response) {
             is JellyfinOutcome.Failure -> response
-            is JellyfinOutcome.Success -> parseItemsJson(response.value.body)
+            is JellyfinOutcome.Success ->
+                parseItemsPageJson(response.value.body, fallbackStartIndex = requestedStartIndex)
         }
     }
 
@@ -312,6 +345,36 @@ object JellyfinApi {
         return when (response) {
             is JellyfinOutcome.Failure -> response
             is JellyfinOutcome.Success -> parseEpisodesJson(response.value.body)
+        }
+    }
+
+    /**
+     * Отметить элемент просмотренным/непросмотренным:
+     * `POST /Users/{userId}/PlayedItems/{itemId}` (played = true) или `DELETE` (false).
+     *
+     * Любой 2xx (200/204) — успех; тело ответа игнорируется. Ошибки 401/403/5xx и
+     * сетевые исключения классифицируются так же, как остальные запросы [JellyfinApi].
+     */
+    suspend fun markPlayed(
+        session: JellyfinSession,
+        itemId: String,
+        played: Boolean = true,
+        transport: JellyfinTransport = defaultTransport
+    ): JellyfinOutcome<Unit> {
+        val id = itemId.trim()
+        if (id.isEmpty()) {
+            return JellyfinOutcome.Failure(SourceErrorCode.UNKNOWN, null, "Invalid item id")
+        }
+        val url = "${sessionBase(session)}/Users/${urlEncode(session.userId)}/PlayedItems/${urlEncode(id)}"
+        val request = JellyfinHttpRequest(
+            method = if (played) "POST" else "DELETE",
+            url = url,
+            headers = apiHeaders(session)
+        )
+        val response = send(transport, request)
+        return when (response) {
+            is JellyfinOutcome.Failure -> response
+            is JellyfinOutcome.Success -> JellyfinOutcome.Success(Unit)
         }
     }
 
@@ -454,14 +517,42 @@ object JellyfinApi {
         } catch (e: Exception) {
             return JellyfinOutcome.Failure(SourceErrorCode.PARSE_FAILED, null, "Malformed items response")
         }
-        val array = root.optJSONArray("Items") ?: return JellyfinOutcome.Success(emptyList())
+        return JellyfinOutcome.Success(parseItemsArray(root))
+    }
+
+    /**
+     * Разбирает страницу `Items[]` вместе с `TotalRecordCount` и `StartIndex`.
+     * Отсутствующий/null `TotalRecordCount` → null, битый JSON —
+     * [SourceErrorCode.PARSE_FAILED]. Отрицательный `TotalRecordCount` считается
+     * мусором и даёт null; `StartIndex` при отсутствии/мусоре — [fallbackStartIndex].
+     */
+    fun parseItemsPageJson(
+        json: String,
+        fallbackStartIndex: Int = 0
+    ): JellyfinOutcome<JellyfinPage> {
+        val root = try {
+            JSONObject(json)
+        } catch (e: Exception) {
+            return JellyfinOutcome.Failure(SourceErrorCode.PARSE_FAILED, null, "Malformed items response")
+        }
+        val items = parseItemsArray(root)
+        val totalCount = root.optIntLoose("TotalRecordCount")?.takeIf { it >= 0 }
+        val startIndex = root.optIntLoose("StartIndex")?.takeIf { it >= 0 }
+            ?: fallbackStartIndex.coerceAtLeast(0)
+        return JellyfinOutcome.Success(
+            JellyfinPage(items = items, totalCount = totalCount, startIndex = startIndex)
+        )
+    }
+
+    private fun parseItemsArray(root: JSONObject): List<JellyfinItem> {
+        val array = root.optJSONArray("Items") ?: return emptyList()
         val items = ArrayList<JellyfinItem>(array.length())
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val item = parseItem(obj) ?: continue
             items += item
         }
-        return JellyfinOutcome.Success(items)
+        return items
     }
 
     /**
@@ -487,13 +578,17 @@ object JellyfinApi {
             val episodeNumber = obj.optIntLoose("IndexNumber")
                 ?: obj.optIntLoose("EpisodeNumber")
                 ?: 0
+            val userData = parseUserData(obj)
             episodes += JellyfinEpisode(
                 id = id,
                 name = obj.optString("Name").trim(),
                 seasonNumber = seasonNumber,
                 episodeNumber = episodeNumber,
                 overview = obj.optStringNonBlank("Overview"),
-                runtimeTicks = obj.optLongLoose("RunTimeTicks")
+                runtimeTicks = obj.optLongLoose("RunTimeTicks"),
+                played = userData.played,
+                playbackPositionTicks = userData.playbackPositionTicks,
+                primaryImageTag = parsePrimaryImageTag(obj)
             )
         }
         episodes.sortWith(compareBy<JellyfinEpisode> { it.seasonNumber }.thenBy { it.episodeNumber })
@@ -516,10 +611,8 @@ object JellyfinApi {
             JellyfinItemType.EPISODE -> indexNumber ?: obj.optIntLoose("EpisodeNumber")
             else -> null
         }
-        val imageTags = obj.optJSONObject("ImageTags")
-        val primaryImageTag = imageTags?.optString("Primary").orEmpty().trim()
-            .ifEmpty { obj.optString("PrimaryImageTag").trim() }
-            .ifEmpty { null }
+        val primaryImageTag = parsePrimaryImageTag(obj)
+        val userData = parseUserData(obj)
         return JellyfinItem(
             id = id,
             name = obj.optString("Name").trim(),
@@ -534,8 +627,43 @@ object JellyfinApi {
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
             indexNumber = indexNumber,
-            parentIndexNumber = parentIndexNumber
+            parentIndexNumber = parentIndexNumber,
+            played = userData.played,
+            playbackPositionTicks = userData.playbackPositionTicks
         )
+    }
+
+    private fun parsePrimaryImageTag(obj: JSONObject): String? {
+        val imageTags = obj.optJSONObject("ImageTags")
+        val fromTags = if (imageTags != null && !imageTags.isNull("Primary")) {
+            imageTags.optString("Primary").trim()
+        } else {
+            ""
+        }
+        if (fromTags.isNotEmpty()) return fromTags
+        if (!obj.has("PrimaryImageTag") || obj.isNull("PrimaryImageTag")) return null
+        return obj.optString("PrimaryImageTag").trim().ifEmpty { null }
+    }
+
+    private data class ParsedUserData(
+        val played: Boolean,
+        val playbackPositionTicks: Long?
+    )
+
+    private fun parseUserData(obj: JSONObject): ParsedUserData {
+        val userData = obj.optJSONObject("UserData") ?: return ParsedUserData(false, null)
+        val rawPlayed = userData.opt("Played")
+        val played = when (rawPlayed) {
+            is Boolean -> rawPlayed
+            is Number -> rawPlayed.toInt() != 0
+            is String -> {
+                val text = rawPlayed.trim().lowercase(Locale.ROOT)
+                text == "true" || text == "1"
+            }
+            else -> false
+        }
+        val position = userData.optLongLoose("PlaybackPositionTicks")?.takeIf { it >= 0L }
+        return ParsedUserData(played = played, playbackPositionTicks = position)
     }
 
     private fun parseItemType(raw: String?): JellyfinItemType =

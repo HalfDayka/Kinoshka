@@ -1,14 +1,17 @@
 package hd.kinoshka.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -32,6 +36,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,6 +55,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -66,7 +73,10 @@ import hd.kinoshka.app.data.jellyfin.JellyfinItemType
 import hd.kinoshka.app.data.jellyfin.JellyfinOutcome
 import hd.kinoshka.app.data.jellyfin.JellyfinSession
 import hd.kinoshka.app.data.jellyfin.JellyfinStream
+import hd.kinoshka.app.data.jellyfin.formatPosition
+import hd.kinoshka.app.data.jellyfin.progressFraction
 import hd.kinoshka.app.data.source.SourceErrorCode
+import hd.kinoshka.app.ui.components.KinoshkaAsyncImage
 import hd.kinoshka.app.ui.tv.tvFocusable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +84,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
+
+private const val JELLYFIN_PAGE_SIZE = 60
 
 /**
  * MVP-экран Jellyfin: вход по логину/паролю, каталог фильмов и сериалов, сезоны/эпизоды
@@ -282,12 +295,19 @@ private fun JellyfinLibraryScreen(
     onBack: () -> Unit,
     onPlay: (JellyfinStream, String, String, Int) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf("") }
     var items by remember { mutableStateOf<List<JellyfinItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var endReached by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var loadMoreError by remember { mutableStateOf<String?>(null) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var markingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var reloadTick by remember { mutableIntStateOf(0) }
+    var catalogGeneration by remember { mutableIntStateOf(0) }
     var selectedSeries by remember { mutableStateOf<JellyfinItem?>(null) }
 
     // Debounce поиска: эффект сбрасывается при каждом изменении строки.
@@ -299,20 +319,34 @@ private fun JellyfinLibraryScreen(
     }
 
     LaunchedEffect(session, debouncedQuery, reloadTick) {
+        catalogGeneration++
         isLoading = true
+        isLoadingMore = false
         loadError = null
+        loadMoreError = null
+        actionError = null
         items = emptyList()
+        endReached = false
         val outcome = jellyfinCall {
-            JellyfinApi.fetchItems(
+            JellyfinApi.fetchItemsPage(
                 session = session,
                 includeItemTypes = listOf(JellyfinItemType.MOVIE, JellyfinItemType.SERIES),
                 searchTerm = debouncedQuery.ifBlank { null },
-                limit = 60
+                startIndex = 0,
+                limit = JELLYFIN_PAGE_SIZE
             )
         }
         when (outcome) {
             is JellyfinOutcome.Success -> {
-                items = outcome.value
+                val page = outcome.value
+                val loaded = page.items.distinctBy { it.id }
+                items = loaded
+                endReached = !jellyfinHasMore(
+                    loadedCount = loaded.size,
+                    totalCount = page.totalCount,
+                    lastPageSize = page.items.size,
+                    limit = JELLYFIN_PAGE_SIZE
+                )
                 loadError = null
             }
             is JellyfinOutcome.Failure -> {
@@ -321,6 +355,86 @@ private fun JellyfinLibraryScreen(
             }
         }
         isLoading = false
+    }
+
+    fun loadMore() {
+        if (isLoading || isLoadingMore || endReached) return
+        val generation = catalogGeneration
+        val requestQuery = debouncedQuery
+        val startIndex = items.size
+        isLoadingMore = true
+        loadMoreError = null
+        scope.launch {
+            val outcome = jellyfinCall {
+                JellyfinApi.fetchItemsPage(
+                    session = session,
+                    includeItemTypes = listOf(JellyfinItemType.MOVIE, JellyfinItemType.SERIES),
+                    searchTerm = requestQuery.ifBlank { null },
+                    startIndex = startIndex,
+                    limit = JELLYFIN_PAGE_SIZE
+                )
+            }
+            // Пока шёл запрос, поиск/повторная загрузка могли сбросить каталог.
+            if (generation != catalogGeneration) return@launch
+            when (outcome) {
+                is JellyfinOutcome.Success -> {
+                    val page = outcome.value
+                    val merged = (items + page.items).distinctBy { it.id }
+                    items = merged
+                    endReached = page.items.isEmpty() || !jellyfinHasMore(
+                        loadedCount = merged.size,
+                        totalCount = page.totalCount,
+                        lastPageSize = page.items.size,
+                        limit = JELLYFIN_PAGE_SIZE
+                    )
+                    loadMoreError = null
+                }
+                is JellyfinOutcome.Failure -> {
+                    loadMoreError = jellyfinErrorMessage(outcome, isAuth = false)
+                }
+            }
+            isLoadingMore = false
+        }
+    }
+
+    fun togglePlayed(item: JellyfinItem) {
+        if (item.id in markingIds) return
+        val target = !item.played
+        markingIds = markingIds + item.id
+        actionError = null
+        scope.launch {
+            val outcome = jellyfinCall {
+                JellyfinApi.markPlayed(session = session, itemId = item.id, played = target)
+            }
+            when (outcome) {
+                is JellyfinOutcome.Success -> {
+                    items = items.map { current ->
+                        if (current.id != item.id) {
+                            current
+                        } else {
+                            current.copy(
+                                played = target,
+                                playbackPositionTicks = if (target) current.playbackPositionTicks else null
+                            )
+                        }
+                    }
+                    selectedSeries = selectedSeries?.let { current ->
+                        if (current.id != item.id) {
+                            current
+                        } else {
+                            current.copy(
+                                played = target,
+                                playbackPositionTicks = if (target) current.playbackPositionTicks else null
+                            )
+                        }
+                    }
+                }
+                is JellyfinOutcome.Failure -> {
+                    actionError = jellyfinErrorMessage(outcome, isAuth = false)
+                }
+            }
+            markingIds = markingIds - item.id
+        }
     }
 
     if (selectedSeries != null) {
@@ -347,13 +461,22 @@ private fun JellyfinLibraryScreen(
         val series = selectedSeries
         if (series == null) {
             JellyfinCatalogContent(
+                session = session,
                 topPad = topPad,
                 query = query,
                 onQueryChange = { query = it },
                 items = items,
                 isLoading = isLoading,
+                isLoadingMore = isLoadingMore,
+                hasMore = !endReached,
+                loadMoreError = loadMoreError,
+                actionError = actionError,
                 error = loadError,
+                markingIds = markingIds,
                 onRetry = { reloadTick++ },
+                onLoadMore = { loadMore() },
+                onDismissActionError = { actionError = null },
+                onTogglePlayed = { togglePlayed(it) },
                 onOpenItem = { item ->
                     when (item.type) {
                         JellyfinItemType.SERIES -> selectedSeries = item
@@ -385,13 +508,22 @@ private fun JellyfinLibraryScreen(
 
 @Composable
 private fun JellyfinCatalogContent(
+    session: JellyfinSession,
     topPad: Dp,
     query: String,
     onQueryChange: (String) -> Unit,
     items: List<JellyfinItem>,
     isLoading: Boolean,
+    isLoadingMore: Boolean,
+    hasMore: Boolean,
+    loadMoreError: String?,
+    actionError: String?,
     error: String?,
+    markingIds: Set<String>,
     onRetry: () -> Unit,
+    onLoadMore: () -> Unit,
+    onDismissActionError: () -> Unit,
+    onTogglePlayed: (JellyfinItem) -> Unit,
     onOpenItem: (JellyfinItem) -> Unit
 ) {
     val focusManager = LocalFocusManager.current
@@ -420,6 +552,14 @@ private fun JellyfinCatalogContent(
                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })
             )
         }
+        if (actionError != null) {
+            item(key = "catalog_action_error") {
+                JellyfinActionErrorBanner(
+                    message = actionError,
+                    onDismiss = onDismissActionError
+                )
+            }
+        }
         when {
             error != null -> item(key = "catalog_error") {
                 JellyfinErrorCard(message = error, onRetry = onRetry)
@@ -436,8 +576,32 @@ private fun JellyfinCatalogContent(
                     }
                 )
             }
-            else -> items(items, key = { it.id }) { item ->
-                JellyfinCatalogRow(item = item, onClick = { onOpenItem(item) })
+            else -> {
+                items(items, key = { it.id }) { item ->
+                    JellyfinCatalogRow(
+                        session = session,
+                        item = item,
+                        marking = item.id in markingIds,
+                        onClick = { onOpenItem(item) },
+                        onTogglePlayed = { onTogglePlayed(item) }
+                    )
+                }
+                when {
+                    loadMoreError != null -> item(key = "catalog_load_more_error") {
+                        JellyfinErrorCard(message = loadMoreError, onRetry = onLoadMore)
+                    }
+                    isLoadingMore -> item(key = "catalog_load_more_loading") {
+                        JellyfinLoadingRow("Загрузка ещё…")
+                    }
+                    hasMore -> item(key = "catalog_load_more") {
+                        OutlinedButton(
+                            onClick = onLoadMore,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                        ) {
+                            Text("Загрузить ещё")
+                        }
+                    }
+                }
             }
         }
     }
@@ -461,6 +625,39 @@ private fun JellyfinSeriesContent(
     var episodesLoading by remember { mutableStateOf(false) }
     var episodesError by remember { mutableStateOf<String?>(null) }
     var episodesReloadTick by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var markingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun toggleEpisodePlayed(episode: JellyfinEpisode) {
+        if (episode.id in markingIds) return
+        val target = !episode.played
+        markingIds = markingIds + episode.id
+        actionError = null
+        scope.launch {
+            val outcome = jellyfinCall {
+                JellyfinApi.markPlayed(session = session, itemId = episode.id, played = target)
+            }
+            when (outcome) {
+                is JellyfinOutcome.Success -> {
+                    episodes = episodes.map { current ->
+                        if (current.id != episode.id) {
+                            current
+                        } else {
+                            current.copy(
+                                played = target,
+                                playbackPositionTicks = if (target) current.playbackPositionTicks else null
+                            )
+                        }
+                    }
+                }
+                is JellyfinOutcome.Failure -> {
+                    actionError = jellyfinErrorMessage(outcome, isAuth = false)
+                }
+            }
+            markingIds = markingIds - episode.id
+        }
+    }
 
     LaunchedEffect(session, series.id, seasonsReloadTick) {
         seasonsLoading = true
@@ -551,11 +748,28 @@ private fun JellyfinSeriesContent(
                     series.year?.takeIf { it > 0 }?.let { add(it.toString()) }
                     series.rating?.let { add(String.format(Locale.US, "★ %.1f", it)) }
                 }.joinToString(" · ")
-                Text(
-                    text = meta,
+                Column(
                     modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    JellyfinProgressStatus(
+                        played = series.played,
+                        fraction = progressFraction(series),
+                        positionText = formatPosition(series.playbackPositionTicks, series.runtimeTicks)
+                    )
+                }
+            }
+        }
+        if (actionError != null) {
+            item(key = "series_action_error") {
+                JellyfinActionErrorBanner(
+                    message = actionError.orEmpty(),
+                    onDismiss = { actionError = null }
                 )
             }
         }
@@ -583,6 +797,7 @@ private fun JellyfinSeriesContent(
                                     selectedSeason = season.number
                                     episodes = emptyList()
                                     episodesError = null
+                                    actionError = null
                                     episodesLoading = true
                                 }
                             }
@@ -623,7 +838,9 @@ private fun JellyfinSeriesContent(
                 }
                 else -> items(episodes, key = { it.id }) { episode ->
                     JellyfinEpisodeRow(
+                        session = session,
                         episode = episode,
+                        marking = episode.id in markingIds,
                         onClick = {
                             onPlay(
                                 JellyfinApi.stream(session, episode.id),
@@ -631,7 +848,8 @@ private fun JellyfinSeriesContent(
                                 episode.name,
                                 episode.episodeNumber
                             )
-                        }
+                        },
+                        onTogglePlayed = { toggleEpisodePlayed(episode) }
                     )
                 }
             }
@@ -651,7 +869,13 @@ private fun JellyfinItem.toSeasonOption(): JellyfinSeasonOption? {
 // --- Элементы списков ----------------------------------------------------------------------
 
 @Composable
-private fun JellyfinCatalogRow(item: JellyfinItem, onClick: () -> Unit) {
+private fun JellyfinCatalogRow(
+    session: JellyfinSession,
+    item: JellyfinItem,
+    marking: Boolean,
+    onClick: () -> Unit,
+    onTogglePlayed: () -> Unit
+) {
     val shape = RoundedCornerShape(20.dp)
     Card(
         modifier = Modifier
@@ -667,10 +891,16 @@ private fun JellyfinCatalogRow(item: JellyfinItem, onClick: () -> Unit) {
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            JellyfinPoster(
+                session = session,
+                itemId = item.id,
+                imageTag = item.primaryImageTag,
+                fallbackLabel = item.name
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -695,7 +925,17 @@ private fun JellyfinCatalogRow(item: JellyfinItem, onClick: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                JellyfinProgressStatus(
+                    played = item.played,
+                    fraction = progressFraction(item),
+                    positionText = formatPosition(item.playbackPositionTicks, item.runtimeTicks)
+                )
             }
+            JellyfinPlayedToggle(
+                played = item.played,
+                marking = marking,
+                onClick = onTogglePlayed
+            )
             Icon(
                 imageVector = if (item.type == JellyfinItemType.SERIES) {
                     Icons.AutoMirrored.Filled.KeyboardArrowRight
@@ -711,7 +951,13 @@ private fun JellyfinCatalogRow(item: JellyfinItem, onClick: () -> Unit) {
 }
 
 @Composable
-private fun JellyfinEpisodeRow(episode: JellyfinEpisode, onClick: () -> Unit) {
+private fun JellyfinEpisodeRow(
+    session: JellyfinSession,
+    episode: JellyfinEpisode,
+    marking: Boolean,
+    onClick: () -> Unit,
+    onTogglePlayed: () -> Unit
+) {
     val shape = RoundedCornerShape(18.dp)
     Card(
         modifier = Modifier
@@ -727,10 +973,18 @@ private fun JellyfinEpisodeRow(episode: JellyfinEpisode, onClick: () -> Unit) {
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            if (!episode.primaryImageTag.isNullOrBlank()) {
+                JellyfinPoster(
+                    session = session,
+                    itemId = episode.id,
+                    imageTag = episode.primaryImageTag,
+                    fallbackLabel = episode.name
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -752,6 +1006,11 @@ private fun JellyfinEpisodeRow(episode: JellyfinEpisode, onClick: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                JellyfinProgressStatus(
+                    played = episode.played,
+                    fraction = progressFraction(episode),
+                    positionText = formatPosition(episode.playbackPositionTicks, episode.runtimeTicks)
+                )
                 val overview = episode.overview?.trim().orEmpty()
                 if (overview.isNotEmpty()) {
                     Text(
@@ -763,12 +1022,157 @@ private fun JellyfinEpisodeRow(episode: JellyfinEpisode, onClick: () -> Unit) {
                     )
                 }
             }
+            JellyfinPlayedToggle(
+                played = episode.played,
+                marking = marking,
+                onClick = onTogglePlayed
+            )
             Icon(
                 imageVector = Icons.Filled.PlayArrow,
                 contentDescription = "Смотреть",
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(24.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun JellyfinPoster(
+    session: JellyfinSession,
+    itemId: String,
+    imageTag: String?,
+    fallbackLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val posterModifier = modifier.size(width = 56.dp, height = 80.dp).clip(shape)
+    val model = remember(session.baseUrl, session.accessToken, itemId, imageTag) {
+        imageTag?.takeIf { it.isNotBlank() }?.let { tag ->
+            JellyfinApi.imageUrl(
+                session = session,
+                itemId = itemId,
+                tag = tag,
+                maxHeight = 360
+            )
+        }
+    }
+    if (model != null) {
+        KinoshkaAsyncImage(
+            model = model,
+            contentDescription = null,
+            modifier = posterModifier,
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Box(
+            modifier = posterModifier.background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = fallbackLabel.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun JellyfinPlayedToggle(
+    played: Boolean,
+    marking: Boolean,
+    onClick: () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = !marking
+    ) {
+        if (marking) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = if (played) {
+                    "Отметить непросмотренным"
+                } else {
+                    "Отметить просмотренным"
+                },
+                tint = if (played) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun JellyfinProgressStatus(
+    played: Boolean,
+    fraction: Float?,
+    positionText: String?
+) {
+    val label = jellyfinProgressLabel(played, fraction, positionText) ?: return
+    if (played) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary
+        )
+        return
+    }
+    val value = fraction?.coerceIn(0f, 1f) ?: return
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        LinearProgressIndicator(
+            progress = { value },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(99.dp)),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            drawStopIndicator = {}
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
+private fun JellyfinActionErrorBanner(message: String, onDismiss: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = message,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            TextButton(onClick = onDismiss) {
+                Text("Скрыть")
+            }
         }
     }
 }
@@ -866,6 +1270,47 @@ internal fun formatRuntimeMinutes(runtimeTicks: Long?): String? {
     val minutes = (totalSeconds + 30L) / 60L
     if (minutes <= 0L) return null
     return "$minutes мин"
+}
+
+/**
+ * Есть ли следующая страница каталога: при известном `totalCount` — пока
+ * загружено меньше, иначе — если последняя страница была полной (`limit`).
+ * Пустая страница всегда завершает пагинацию.
+ */
+internal fun jellyfinHasMore(
+    loadedCount: Int,
+    totalCount: Int?,
+    lastPageSize: Int,
+    limit: Int = JELLYFIN_PAGE_SIZE
+): Boolean {
+    if (lastPageSize <= 0) return false
+    if (totalCount != null) return loadedCount < totalCount
+    return lastPageSize >= limit
+}
+
+/**
+ * Подпись прогресса для строки каталога/эпизода: «Просмотрено» для
+ * отмеченного элемента, иначе «Прогресс N%» (+ позиция, если есть).
+ * null — прогресса нет, строку не показываем.
+ */
+internal fun jellyfinProgressLabel(
+    played: Boolean,
+    fraction: Float?,
+    positionText: String?
+): String? {
+    if (played) return "Просмотрено"
+    val value = fraction ?: return null
+    if (value <= 0f) return null
+    val percent = (value * 100f).roundToInt().coerceIn(0, 100)
+    return buildString {
+        append("Прогресс ")
+        append(percent)
+        append('%')
+        if (!positionText.isNullOrBlank()) {
+            append(" · ")
+            append(positionText)
+        }
+    }
 }
 
 /**

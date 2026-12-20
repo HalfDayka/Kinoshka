@@ -5,6 +5,26 @@ param(
     [string]$NotesPath = ""
 )
 
+function Resolve-NewestArtifact {
+    param(
+        [string[]]$Candidates,
+        [string]$Label
+    )
+    $selected = $null
+    foreach ($candidate in $Candidates) {
+        if (Test-Path -LiteralPath $candidate) {
+            $item = Get-Item -LiteralPath $candidate
+            if ($null -eq $selected -or $item.LastWriteTimeUtc -gt $selected.LastWriteTimeUtc) {
+                $selected = $item
+            }
+        }
+    }
+    if ($null -eq $selected) {
+        throw ("Missing $Label. Searched:`n  " + ($Candidates -join "`n  "))
+    }
+    return $selected
+}
+
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
@@ -30,17 +50,24 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Unit tests failed" }
     }
 
-    $apkSource = Join-Path $root ".tmp-build\app\outputs\apk\release\app-release.apk"
-    $msiSource = Join-Path $root ".tmp-build\desktopApp\compose\binaries\main\msi\Kinoshka-$msiVersion.msi"
+    $apkCandidates = @(
+        (Join-Path $root ".tmp-build\app\outputs\apk\release\app-release.apk"),
+        (Join-Path $root "app\build\outputs\apk\release\app-release.apk")
+    )
+    $msiCandidates = @(
+        (Join-Path $root ".tmp-build\desktopApp\compose\binaries\main\msi\Kinoshka-$msiVersion.msi"),
+        (Join-Path $root "desktopApp\build\compose\binaries\main\msi\Kinoshka-$msiVersion.msi")
+    )
 
     if (-not $SkipBuild) {
         Write-Host "== Release APK + MSI =="
         & .\gradlew.bat ":app:assembleRelease" ":desktopApp:packageMsi" @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw "Release build failed" }
     }
-    foreach ($source in @($apkSource, $msiSource)) {
-        if (-not (Test-Path $source)) { throw "Missing release artifact: $source" }
-    }
+    $apkItem = Resolve-NewestArtifact -Candidates $apkCandidates -Label "release APK"
+    $msiItem = Resolve-NewestArtifact -Candidates $msiCandidates -Label "release MSI"
+    $apkSource = $apkItem.FullName
+    $msiSource = $msiItem.FullName
 
     $apkName = "kinoshka-v$versionName.apk"
     $msiName = "Kinoshka-$versionName.msi"

@@ -1,6 +1,9 @@
 package hd.kinoshka.app.data.jellyfin
 
 import hd.kinoshka.app.data.source.SourceErrorCode
+import java.util.Locale
+
+private const val JELLYFIN_TICKS_PER_SECOND = 10_000_000L
 
 /**
  * Сессия Jellyfin, полученная после успешного `AuthenticateByName`.
@@ -38,7 +41,8 @@ enum class JellyfinItemType {
  * Числовые поля могут отсутствовать в ответе сервера, поэтому все они
  * nullable. Для эпизода [seasonNumber] дублирует `ParentIndexNumber`, а
  * [episodeNumber] — `IndexNumber`; исходные значения также сохранены в
- * [indexNumber] и [parentIndexNumber].
+ * [indexNumber] и [parentIndexNumber]. [played] и [playbackPositionTicks]
+ * приходят из `UserData` (просмотрено/позиция просмотра пользователя).
  */
 data class JellyfinItem(
     val id: String,
@@ -54,7 +58,9 @@ data class JellyfinItem(
     val seasonNumber: Int?,
     val episodeNumber: Int?,
     val indexNumber: Int?,
-    val parentIndexNumber: Int?
+    val parentIndexNumber: Int?,
+    val played: Boolean = false,
+    val playbackPositionTicks: Long? = null
 )
 
 /** Эпизод сериала Jellyfin; [seasonNumber] и [episodeNumber] уже нормализованы. */
@@ -64,7 +70,21 @@ data class JellyfinEpisode(
     val seasonNumber: Int,
     val episodeNumber: Int,
     val overview: String?,
-    val runtimeTicks: Long?
+    val runtimeTicks: Long?,
+    val played: Boolean = false,
+    val playbackPositionTicks: Long? = null,
+    val primaryImageTag: String? = null
+)
+
+/**
+ * Страница каталога Jellyfin: [items] — элементы страницы, [totalCount] —
+ * `TotalRecordCount` (null, если сервер его не прислал), [startIndex] —
+ * `StartIndex` ответа (fallback — запрошенный индекс).
+ */
+data class JellyfinPage(
+    val items: List<JellyfinItem>,
+    val totalCount: Int?,
+    val startIndex: Int
 )
 
 /**
@@ -124,4 +144,63 @@ data class JellyfinHttpResponse(
 ) {
     override fun toString(): String =
         "JellyfinHttpResponse(code=$code, bodyLength=${body.length})"
+}
+
+// --- Чистые помощники прогресса/просмотра ------------------------------------------------
+
+/**
+ * Доля просмотра элемента для UI (0f..1f) или null, если прогресса нет.
+ *
+ * - [JellyfinItem.played] = true → `1f` (даже если позиция отсутствует);
+ * - позиция отсутствует/`<= 0` или длительность неизвестна/`<= 0` → `null`
+ *   (нулевой прогресс не показываем);
+ * - позиция `>=` длительности → `1f`;
+ * - иначе `position / runtime`, ограниченное диапазоном `0f..1f`.
+ */
+fun progressFraction(item: JellyfinItem): Float? =
+    computeProgressFraction(item.played, item.playbackPositionTicks, item.runtimeTicks)
+
+/** Доля просмотра эпизода; семантика совпадает с [progressFraction] для элемента. */
+fun progressFraction(episode: JellyfinEpisode): Float? =
+    computeProgressFraction(episode.played, episode.playbackPositionTicks, episode.runtimeTicks)
+
+private fun computeProgressFraction(
+    played: Boolean,
+    positionTicks: Long?,
+    runtimeTicks: Long?
+): Float? {
+    if (played) return 1f
+    val position = positionTicks?.takeIf { it > 0L } ?: return null
+    val runtime = runtimeTicks?.takeIf { it > 0L } ?: return null
+    if (position >= runtime) return 1f
+    return (position.toDouble() / runtime.toDouble()).toFloat().coerceIn(0f, 1f)
+}
+
+/**
+ * Форматирует позицию просмотра как `MM:SS` или `H:MM:SS`, а при известной
+ * положительной длительности (и позиции меньше длительности) — как
+ * `позиция / длительность`, например `"12:34 / 24:00"`.
+ *
+ * Возвращает null, если позиция отсутствует, отрицательна или равна нулю.
+ */
+fun formatPosition(positionTicks: Long?, runtimeTicks: Long?): String? {
+    val position = positionTicks?.takeIf { it > 0L } ?: return null
+    val positionText = formatClock(position / JELLYFIN_TICKS_PER_SECOND)
+    val runtime = runtimeTicks?.takeIf { it > 0L }
+    if (runtime != null && position < runtime) {
+        return "$positionText / ${formatClock(runtime / JELLYFIN_TICKS_PER_SECOND)}"
+    }
+    return positionText
+}
+
+private fun formatClock(totalSeconds: Long): String {
+    val seconds = totalSeconds % 60L
+    val totalMinutes = totalSeconds / 60L
+    val minutes = totalMinutes % 60L
+    val hours = totalMinutes / 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%d:%02d", totalMinutes, seconds)
+    }
 }

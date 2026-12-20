@@ -81,4 +81,37 @@ class JellyfinUiHelpersTest {
         assertEquals("Home", jellyfinServerUserLabel(noUser))
         assertFalse(jellyfinServerUserLabel(session).contains("secret-token"))
     }
+
+    @Test
+    fun `pagination has more uses total count or last page size`() {
+        assertTrue(jellyfinHasMore(loadedCount = 60, totalCount = 120, lastPageSize = 60))
+        assertTrue(jellyfinHasMore(loadedCount = 100, totalCount = 120, lastPageSize = 40))
+        assertFalse(jellyfinHasMore(loadedCount = 120, totalCount = 120, lastPageSize = 60))
+        assertFalse(jellyfinHasMore(loadedCount = 50, totalCount = 40, lastPageSize = 50))
+        assertFalse(jellyfinHasMore(loadedCount = 0, totalCount = 0, lastPageSize = 0))
+        assertTrue(jellyfinHasMore(loadedCount = 60, totalCount = null, lastPageSize = 60, limit = 60))
+        assertTrue(jellyfinHasMore(loadedCount = 120, totalCount = null, lastPageSize = 60, limit = 60))
+        assertFalse(jellyfinHasMore(loadedCount = 59, totalCount = null, lastPageSize = 59, limit = 60))
+        assertFalse(jellyfinHasMore(loadedCount = 60, totalCount = 100, lastPageSize = 0, limit = 60))
+    }
+
+    @Test
+    fun `progress label shows watched progress or nothing`() {
+        assertEquals("Просмотрено", jellyfinProgressLabel(played = true, fraction = 1f, positionText = null))
+        assertEquals("Просмотрено", jellyfinProgressLabel(played = true, fraction = null, positionText = "12:34"))
+        assertNull(jellyfinProgressLabel(played = false, fraction = null, positionText = null))
+        assertNull(jellyfinProgressLabel(played = false, fraction = 0f, positionText = "0:00"))
+        assertEquals(
+            "Прогресс 25% · 12:34 / 24:00",
+            jellyfinProgressLabel(played = false, fraction = 0.25f, positionText = "12:34 / 24:00")
+        )
+        assertEquals(
+            "Прогресс 33%",
+            jellyfinProgressLabel(played = false, fraction = 1f / 3f, positionText = null)
+        )
+        assertEquals(
+            "Прогресс 100%",
+            jellyfinProgressLabel(played = false, fraction = 1f, positionText = null)
+        )
+    }
 }

@@ -476,7 +476,7 @@ class JellyfinApiTest {
         assertTrue(
             url.contains(
                 "Fields=Overview,OriginalTitle,ProductionYear,RunTimeTicks,CommunityRating," +
-                    "PrimaryImageAspectRatio,SeriesId,SeasonId,IndexNumber,ParentIndexNumber"
+                    "PrimaryImageAspectRatio,SeriesId,SeasonId,IndexNumber,ParentIndexNumber,UserData"
             )
         )
         assertTrue(url.contains("ImageTypeLimit=1"))
@@ -553,7 +553,7 @@ class JellyfinApiTest {
         assertEquals("GET", request.method)
         assertEquals(
             "http://jelly.example:8096/Shows/series-1/Seasons?UserId=user-1" +
-                "&Fields=Overview,ProductionYear,RunTimeTicks,PrimaryImageAspectRatio,IndexNumber,ParentIndexNumber",
+                "&Fields=Overview,ProductionYear,RunTimeTicks,PrimaryImageAspectRatio,IndexNumber,ParentIndexNumber,UserData",
             request.url
         )
         assertEquals("application/json", request.headers["Accept"])
@@ -620,7 +620,7 @@ class JellyfinApiTest {
         assertEquals("GET", request.method)
         assertEquals(
             "http://jelly.example:8096/Shows/series-1/Episodes?UserId=user-1" +
-                "&Fields=Overview,RunTimeTicks,IndexNumber,ParentIndexNumber&Season=2",
+                "&Fields=Overview,RunTimeTicks,IndexNumber,ParentIndexNumber,UserData&Season=2",
             request.url
         )
         assertEquals("application/json", request.headers["Accept"])
@@ -633,7 +633,7 @@ class JellyfinApiTest {
         assertFalse(allUrl.contains("Season="))
         assertEquals(
             "http://jelly.example:8096/Shows/series-1/Episodes?UserId=user-1" +
-                "&Fields=Overview,RunTimeTicks,IndexNumber,ParentIndexNumber",
+                "&Fields=Overview,RunTimeTicks,IndexNumber,ParentIndexNumber,UserData",
             allUrl
         )
     }
@@ -757,5 +757,214 @@ class JellyfinApiTest {
 
         val stream = JellyfinApi.stream(s, "item-1", includeApiKeyInUrl = true)
         assertFalse(stream.toString().contains("super-secret-token"))
+    }
+
+    // --- UserData / пагинация / отметка просмотра --------------------------------------
+
+    @Test
+    fun `parseItemsJson and parseEpisodesJson read UserData played and playback position`() {
+        val itemsJson = """
+            {
+              "Items": [
+                {"Id":"m-played","Name":"Просмотрен","Type":"Movie","RunTimeTicks":72000000000,
+                 "UserData":{"Played":true,"PlaybackPositionTicks":72000000000}},
+                {"Id":"m-progress","Name":"На середине","Type":"Movie","RunTimeTicks":72000000000,
+                 "UserData":{"Played":"false","PlaybackPositionTicks":"36000000000"}},
+                {"Id":"m-string-true","Name":"Строкой","Type":"Series",
+                 "UserData":{"Played":"TRUE","PlaybackPositionTicks":"10000000"}},
+                {"Id":"m-number-true","Name":"Числом","Type":"Movie",
+                 "UserData":{"Played":1,"PlaybackPositionTicks":0}},
+                {"Id":"m-bad","Name":"Мусор","Type":"Movie",
+                 "UserData":{"Played":"nope","PlaybackPositionTicks":"oops"}},
+                {"Id":"m-neg","Name":"Отрицательная","Type":"Movie",
+                 "UserData":{"Played":false,"PlaybackPositionTicks":-500}},
+                {"Id":"m-none","Name":"Без UserData","Type":"Movie"},
+                {"Id":"m-null","Name":"UserData null","Type":"Movie","UserData":null}
+              ]
+            }
+        """.trimIndent()
+        val items = JellyfinApi.parseItemsJson(itemsJson).requireSuccess()
+
+        val played = items.first { it.id == "m-played" }
+        assertTrue(played.played)
+        assertEquals(72000000000L, played.playbackPositionTicks)
+
+        val progress = items.first { it.id == "m-progress" }
+        assertFalse(progress.played)
+        assertEquals(36000000000L, progress.playbackPositionTicks)
+
+        val stringTrue = items.first { it.id == "m-string-true" }
+        assertTrue(stringTrue.played)
+        assertEquals(10000000L, stringTrue.playbackPositionTicks)
+
+        val numberTrue = items.first { it.id == "m-number-true" }
+        assertTrue(numberTrue.played)
+        assertEquals(0L, numberTrue.playbackPositionTicks)
+
+        val bad = items.first { it.id == "m-bad" }
+        assertFalse(bad.played)
+        assertNull(bad.playbackPositionTicks)
+
+        val neg = items.first { it.id == "m-neg" }
+        assertFalse(neg.played)
+        assertNull(neg.playbackPositionTicks)
+
+        val none = items.first { it.id == "m-none" }
+        assertFalse(none.played)
+        assertNull(none.playbackPositionTicks)
+
+        val nullUserData = items.first { it.id == "m-null" }
+        assertFalse(nullUserData.played)
+        assertNull(nullUserData.playbackPositionTicks)
+
+        val episodesJson = """
+            {"Items":[
+              {"Id":"e1","Name":"Серия 1","ParentIndexNumber":1,"IndexNumber":1,"RunTimeTicks":24000000000,
+               "UserData":{"Played":true,"PlaybackPositionTicks":24000000000},
+               "ImageTags":{"Primary":"ep-tag"}},
+              {"Id":"e2","Name":"Серия 2","ParentIndexNumber":1,"IndexNumber":2,
+               "UserData":{"Played":"true","PlaybackPositionTicks":"12000000000"}}
+            ]}
+        """.trimIndent()
+        val episodes = JellyfinApi.parseEpisodesJson(episodesJson).requireSuccess()
+        assertEquals("e1", episodes[0].id)
+        assertTrue(episodes[0].played)
+        assertEquals(24000000000L, episodes[0].playbackPositionTicks)
+        assertEquals("ep-tag", episodes[0].primaryImageTag)
+        assertTrue(episodes[1].played)
+        assertEquals(12000000000L, episodes[1].playbackPositionTicks)
+        assertNull(episodes[1].primaryImageTag)
+    }
+
+    @Test
+    fun `fetchItemsPage parses TotalRecordCount and StartIndex and tolerates missing`() = runBlocking {
+        val transport = RecordingTransport {
+            JellyfinHttpResponse(
+                200,
+                """{"Items":[{"Id":"m1","Name":"A","Type":"Movie"},{"Id":"m2","Name":"B","Type":"Series"}],
+                    "TotalRecordCount":125,"StartIndex":60}"""
+            )
+        }
+        val page = JellyfinApi.fetchItemsPage(
+            session = session(),
+            searchTerm = "a",
+            startIndex = 60,
+            limit = 2,
+            transport = transport
+        ).requireSuccess()
+        assertEquals(listOf("m1", "m2"), page.items.map { it.id })
+        assertEquals(125, page.totalCount)
+        assertEquals(60, page.startIndex)
+
+        val request = transport.requests.single()
+        assertEquals("GET", request.method)
+        assertTrue(request.url.contains("SearchTerm=a"))
+        assertTrue(request.url.contains("StartIndex=60"))
+        assertTrue(request.url.contains("Limit=2"))
+        assertTrue(
+            request.url.contains(
+                "Fields=Overview,OriginalTitle,ProductionYear,RunTimeTicks,CommunityRating," +
+                    "PrimaryImageAspectRatio,SeriesId,SeasonId,IndexNumber,ParentIndexNumber,UserData"
+            )
+        )
+        assertEquals("tok-123", request.headers["X-Emby-Token"])
+        assertFalse(request.url.contains("tok-123"))
+        assertNull(request.body)
+
+        val missingCount = RecordingTransport {
+            JellyfinHttpResponse(200, """{"Items":[{"Id":"m1","Name":"A","Type":"Movie"}]}""")
+        }
+        val noCountPage = JellyfinApi.fetchItemsPage(
+            session = session(),
+            startIndex = 30,
+            limit = 60,
+            transport = missingCount
+        ).requireSuccess()
+        assertEquals(1, noCountPage.items.size)
+        assertNull(noCountPage.totalCount)
+        assertEquals(30, noCountPage.startIndex)
+
+        val parsedNullCount = JellyfinApi.parseItemsPageJson(
+            """{"Items":[],"TotalRecordCount":null}"""
+        ).requireSuccess()
+        assertNull(parsedNullCount.totalCount)
+        assertEquals(0, parsedNullCount.startIndex)
+
+        val parsedInvalid = JellyfinApi.parseItemsPageJson(
+            """{"Items":[],"StartIndex":-1,"TotalRecordCount":-5}""",
+            fallbackStartIndex = 7
+        ).requireSuccess()
+        assertNull(parsedInvalid.totalCount)
+        assertEquals(7, parsedInvalid.startIndex)
+
+        val broken = RecordingTransport { JellyfinHttpResponse(200, "not json") }
+        assertEquals(
+            SourceErrorCode.PARSE_FAILED,
+            JellyfinApi.fetchItemsPage(session(), transport = broken).requireFailure().code
+        )
+
+        val httpError = RecordingTransport { JellyfinHttpResponse(503, "down") }
+        val failure = JellyfinApi.fetchItemsPage(session(), transport = httpError).requireFailure()
+        assertEquals(SourceErrorCode.HTTP_SERVER_ERROR, failure.code)
+        assertEquals(503, failure.httpStatus)
+        assertFalse(failure.message.contains("tok-123"))
+    }
+
+    @Test
+    fun `markPlayed posts and deletes PlayedItems with token header`() = runBlocking {
+        val postTransport = RecordingTransport { JellyfinHttpResponse(200, """{"Played":true}""") }
+        assertEquals(
+            JellyfinOutcome.Success(Unit),
+            JellyfinApi.markPlayed(session(), "item/1", played = true, transport = postTransport)
+        )
+        val post = postTransport.requests.single()
+        assertEquals("POST", post.method)
+        assertEquals("http://jelly.example:8096/Users/user-1/PlayedItems/item%2F1", post.url)
+        assertEquals("application/json", post.headers["Accept"])
+        assertEquals("tok-123", post.headers["X-Emby-Token"])
+        assertNull(post.body)
+        assertFalse(post.url.contains("tok-123"))
+
+        val deleteTransport = RecordingTransport { JellyfinHttpResponse(204, "") }
+        assertEquals(
+            JellyfinOutcome.Success(Unit),
+            JellyfinApi.markPlayed(session(), "item-1", played = false, transport = deleteTransport)
+        )
+        val delete = deleteTransport.requests.single()
+        assertEquals("DELETE", delete.method)
+        assertEquals("http://jelly.example:8096/Users/user-1/PlayedItems/item-1", delete.url)
+        assertEquals("tok-123", delete.headers["X-Emby-Token"])
+        assertNull(delete.body)
+
+        val blankTransport = RecordingTransport { JellyfinHttpResponse(200, "") }
+        val blankFailure = JellyfinApi.markPlayed(session(), "   ", transport = blankTransport).requireFailure()
+        assertEquals(SourceErrorCode.UNKNOWN, blankFailure.code)
+        assertNull(blankFailure.httpStatus)
+        assertTrue(blankTransport.requests.isEmpty())
+    }
+
+    @Test
+    fun `markPlayed maps http and network errors without leaking secrets`() = runBlocking {
+        val cases = listOf(
+            401 to SourceErrorCode.AUTH_REQUIRED,
+            403 to SourceErrorCode.ACCESS_DENIED,
+            500 to SourceErrorCode.HTTP_SERVER_ERROR,
+            503 to SourceErrorCode.HTTP_SERVER_ERROR
+        )
+        for ((status, expectedCode) in cases) {
+            val transport = RecordingTransport { JellyfinHttpResponse(status, "tok-123 jelly.example") }
+            val failure = JellyfinApi.markPlayed(session(), "item-1", transport = transport).requireFailure()
+            assertEquals("status $status", expectedCode, failure.code)
+            assertEquals("status $status", status, failure.httpStatus)
+            assertFalse(failure.message.contains("tok-123"))
+            assertFalse(failure.message.contains("jelly.example"))
+        }
+
+        val ioTransport = RecordingTransport { throw IOException("failed http://jelly.example:8096 tok-123") }
+        val ioFailure = JellyfinApi.markPlayed(session(), "item-1", transport = ioTransport).requireFailure()
+        assertEquals(SourceErrorCode.NETWORK_UNAVAILABLE, ioFailure.code)
+        assertNull(ioFailure.httpStatus)
+        assertFalse(ioFailure.message.contains("tok-123"))
+        assertFalse(ioFailure.message.contains("jelly.example"))
     }
 }

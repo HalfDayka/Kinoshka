@@ -27,6 +27,8 @@ Rust toolchain.
 
 Artifacts and `updates.json` are written to `dist/<version>/`. The script prints
 SHA-256 for the APK and MSI. It is a dry run unless `-Publish` is passed.
+An external Gradle init script is not required: the scripts look for artifacts in
+both `.tmp-build` and the standard Gradle `build` directories, choosing the newest file.
 
 ## 4. Publish
 

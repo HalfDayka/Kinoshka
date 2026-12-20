@@ -8,7 +8,11 @@ import java.util.UUID
  * MVP-хранилище сессии Jellyfin в приватных SharedPreferences приложения.
  *
  * Токен не логируется и не покидает хранилище/модель сессии; [JellyfinSession.toString]
- * маскирует его. [deviceId] генерируется один раз и переживает [clear] — иначе каждый
+ * маскирует его. `access_token` шифруется через Android Keystore (AES/GCM,
+ * [JellyfinSecretCipher]); старый plaintext-токен читается для обратной
+ * совместимости и мигрирует при следующем [save]. При ошибке Keystore
+ * приложение не падает: [save] откатывается к прежнему поведению.
+ * [deviceId] генерируется один раз и переживает [clear] — иначе каждый
  * выход из аккаунта создавал бы новое устройство на сервере Jellyfin.
  */
 class JellyfinSessionStore(context: Context) {
@@ -23,8 +27,14 @@ class JellyfinSessionStore(context: Context) {
         val serverName = prefs.getString(KEY_SERVER_NAME, null)?.trim().orEmpty()
         val userId = prefs.getString(KEY_USER_ID, null)?.trim().orEmpty()
         val userName = prefs.getString(KEY_USER_NAME, null)?.trim().orEmpty()
-        val accessToken = prefs.getString(KEY_ACCESS_TOKEN, null)?.trim().orEmpty()
-        if (rawBaseUrl.isEmpty() || userId.isEmpty() || accessToken.isEmpty()) return null
+        val rawToken = prefs.getString(KEY_ACCESS_TOKEN, null)?.trim().orEmpty()
+        if (rawBaseUrl.isEmpty() || userId.isEmpty() || rawToken.isEmpty()) return null
+        val accessToken = if (JellyfinSecretCipher.isEncrypted(rawToken)) {
+            JellyfinSecretCipher.decrypt(rawToken)?.trim().orEmpty()
+        } else {
+            rawToken
+        }
+        if (accessToken.isEmpty()) return null
         val baseUrl = JellyfinApi.normalizeServerUrl(rawBaseUrl) ?: return null
         return JellyfinSession(
             baseUrl = baseUrl,
@@ -38,13 +48,14 @@ class JellyfinSessionStore(context: Context) {
 
     @Synchronized
     fun save(session: JellyfinSession) {
+        val storedToken = JellyfinSecretCipher.encrypt(session.accessToken) ?: session.accessToken
         prefs.edit()
             .putString(KEY_BASE_URL, session.baseUrl.trim().trimEnd('/'))
             .putString(KEY_SERVER_ID, session.serverId)
             .putString(KEY_SERVER_NAME, session.serverName)
             .putString(KEY_USER_ID, session.userId)
             .putString(KEY_USER_NAME, session.userName)
-            .putString(KEY_ACCESS_TOKEN, session.accessToken)
+            .putString(KEY_ACCESS_TOKEN, storedToken)
             .apply()
     }
 

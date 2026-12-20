@@ -539,6 +539,50 @@ object RemoteConfigStore {
     fun healthTimeoutMs(): Long? = currentConfig?.healthTimeoutMs
 
     /**
+     * Безопасный диагностический снимок текущей конфигурации (JSON-объект строкой):
+     * без подписи, payload, значений URL и токенов. 18+-источники в `disabledSources`
+     * маскируются как `18+`; для `endpointOverrides` перечисляются только whitelisted-
+     * ключи. Параметры `nowMs`/`config`/`cachePresent` позволяют тестировать
+     * функцию без изменения состояния store. При отсутствии конфигурации
+     * `active = false`, поля `null`/пустые массивы.
+     */
+    fun statusJson(
+        nowMs: Long = System.currentTimeMillis(),
+        config: RemoteSourceConfig? = currentConfig,
+        cachePresent: Boolean = hasCacheFile()
+    ): String {
+        val disabledSources = JSONArray()
+        config?.disabledSources?.forEach { sourceId ->
+            disabledSources.put(if (SourceRegistry.isAdult(sourceId)) "18+" else sourceId)
+        }
+        val endpointOverrideKeys = JSONArray()
+        config?.endpointOverrides?.keys?.sorted()?.forEach { endpointOverrideKeys.put(it) }
+        val expiresAtMs = config?.expiresAtMs
+        val expiresInMs: Any = if (expiresAtMs != null) {
+            (expiresAtMs - nowMs).coerceAtLeast(0L)
+        } else {
+            JSONObject.NULL
+        }
+        return JSONObject().apply {
+            put("active", config != null)
+            put("generation", config?.generation ?: JSONObject.NULL)
+            put("issuedAtMs", config?.issuedAtMs ?: JSONObject.NULL)
+            put("expiresAtMs", expiresAtMs ?: JSONObject.NULL)
+            put("minAppVersionCode", config?.minAppVersionCode ?: JSONObject.NULL)
+            put("disabledSources", disabledSources)
+            put("endpointOverrideKeys", endpointOverrideKeys)
+            put("healthTimeoutMs", config?.healthTimeoutMs ?: JSONObject.NULL)
+            put("expiresInMs", expiresInMs)
+            put("hasCachedFile", cachePresent)
+        }.toString()
+    }
+
+    private fun hasCacheFile(): Boolean {
+        val dir = cacheDir ?: return false
+        return File(dir, CACHE_FILE_NAME).isFile
+    }
+
+    /**
      * Явный откат к built-in defaults: сбрасывает конфигурацию и generation (анти-rollback
      * начинается заново с 0). При [clearCache] удаляет файл кэша и tmp-файл.
      */

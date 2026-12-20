@@ -14,7 +14,7 @@ try {
     }
 
     & (Join-Path $PSScriptRoot "check-player-core.ps1")
-    if ($LASTEXITCODE -ne 0) { throw "player-core ownership check failed" }
+    if (-not $?) { throw "player-core ownership check failed" }
 
     if (-not $SkipTests) {
         Write-Host "== Unit tests =="
@@ -26,11 +26,23 @@ try {
         Write-Host "== Debug APK =="
         & .\gradlew.bat ":app:assembleDebug" "-Pkino.debugAbi=arm64-v8a" "-Pkino.rust.skip=false" @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw "Debug build failed" }
-        $apk = Join-Path $root ".tmp-build\app\outputs\apk\debug\app-debug.apk"
-        if (Test-Path $apk) {
-            $item = Get-Item $apk
-            Write-Host ("APK: {0} ({1:N0} bytes)" -f $item.FullName, $item.Length)
+        $apkCandidates = @(
+            (Join-Path $root ".tmp-build\app\outputs\apk\debug\app-debug.apk"),
+            (Join-Path $root "app\build\outputs\apk\debug\app-debug.apk")
+        )
+        $apk = $null
+        foreach ($candidate in $apkCandidates) {
+            if (Test-Path -LiteralPath $candidate) {
+                $item = Get-Item -LiteralPath $candidate
+                if ($null -eq $apk -or $item.LastWriteTimeUtc -gt $apk.LastWriteTimeUtc) {
+                    $apk = $item
+                }
+            }
         }
+        if ($null -eq $apk) {
+            throw ("Debug APK not found. Searched:`n  " + ($apkCandidates -join "`n  "))
+        }
+        Write-Host ("APK: {0} ({1:N0} bytes)" -f $apk.FullName, $apk.Length)
     }
 
     Write-Host "OK"

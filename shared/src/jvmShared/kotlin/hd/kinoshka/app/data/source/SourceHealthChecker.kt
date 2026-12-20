@@ -35,7 +35,11 @@ import java.util.concurrent.TimeUnit
  * Legacy-проба (`probe`/`checkLegacy`) осталась только для пользовательских и
  * неизвестных id; её результат оборачивается в модель (ok → HEALTHY,
  * fail → UNAVAILABLE, этап ENDPOINT). Legacy VEOVEO вне [PlaybackSources.ALL]
- * сразу возвращает статус [SourceHealthStatus.DISABLED] без сети.
+ * и отключённые удалённой конфигурацией источники ([RemoteConfigStore.isSourceDisabled])
+ * сразу возвращают статус [SourceHealthStatus.DISABLED] без сети, без обновления
+ * lastSuccess и без сброса предохранителя.
+ * Таймаут по умолчанию берётся из `healthTimeoutMs` активной конфигурации
+ * ([effectiveTimeoutMs]); явно переданный `timeoutMs` не переопределяется.
  * Проверка всегда ограничена [withTimeoutOrNull], отмена корутины пробрасывается,
  * а сообщения не содержат URL/токенов и названий проверочных тайтлов 18+.
  */
@@ -79,6 +83,18 @@ object SourceHealthChecker {
     /** Публичный снимок стадийно проверяемых id (для тестов покрытия и диагностики). */
     fun stagedSourceIds(): Set<String> = STAGED_IDS
 
+    /**
+     * Эффективный таймаут health-проверки по умолчанию: `healthTimeoutMs` из
+     * применённой подписанной конфигурации (5 000..60 000 мс) или [DEFAULT_TIMEOUT_MS].
+     */
+    fun effectiveTimeoutMs(): Long =
+        RemoteConfigStore.healthTimeoutMs()
+            ?.coerceIn(
+                RemoteConfigVerifier.MIN_HEALTH_TIMEOUT_MS,
+                RemoteConfigVerifier.MAX_HEALTH_TIMEOUT_MS
+            )
+            ?: DEFAULT_TIMEOUT_MS
+
     /** true, если id (в любом регистре) проверяется стадийной пробой L0–L2. */
     fun usesStagedProbe(id: String): Boolean = PlaybackSources.canonical(id) in STAGED_IDS
 
@@ -102,10 +118,19 @@ object SourceHealthChecker {
 
     suspend fun check(
         id: String,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        timeoutMs: Long = effectiveTimeoutMs(),
         deep: Boolean = false
     ): SourceHealth = withContext(Dispatchers.IO) {
         val canonical = PlaybackSources.canonical(id)
+        if (RemoteConfigStore.isSourceDisabled(canonical)) {
+            return@withContext SourceHealth.disabled(
+                id = canonical,
+                latencyMs = 0L,
+                message = "Источник отключён конфигурацией",
+                nowMs = System.currentTimeMillis(),
+                deep = deep
+            )
+        }
         val start = System.currentTimeMillis()
         val health = when {
             canonical == PlaybackSources.VEOVEO -> {
@@ -131,7 +156,7 @@ object SourceHealthChecker {
 
     suspend fun checkAll(
         ids: List<String>,
-        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        timeoutMs: Long = effectiveTimeoutMs(),
         deep: Boolean = false
     ): Map<String, SourceHealth> = withContext(Dispatchers.IO) {
         kotlinx.coroutines.coroutineScope {
