@@ -53,6 +53,9 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptOutcome
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptSession
 import hd.kinoshka.app.data.local.AnimeRatingPoint
 import hd.kinoshka.app.data.model.*
 import hd.kinoshka.app.data.download.DownloadBridges
@@ -68,6 +71,11 @@ import hd.kinoshka.app.data.source.CustomSource
 import hd.kinoshka.app.data.source.EpisodeRating
 import hd.kinoshka.app.data.source.EpisodeRatingsRepository
 import hd.kinoshka.app.data.source.SourceCategory
+import hd.kinoshka.app.data.source.SourceCircuitBreaker
+import hd.kinoshka.app.data.source.SourceErrorCode
+import hd.kinoshka.app.data.source.SourceFailure
+import hd.kinoshka.app.data.source.SourceStage
+import hd.kinoshka.app.data.source.SourceStageResult
 import hd.kinoshka.app.ui.components.AdaptiveContentFrame
 import hd.kinoshka.app.ui.components.AnimeRatingHistoryChart
 import hd.kinoshka.app.ui.components.AppSourceIcon
@@ -523,6 +531,12 @@ fun AnimePlaybackSelectionScreen(
         }
     }
 
+    fun retrySource(source: AnimeSourceType) {
+        // Ручной повтор возвращает доверие источнику.
+        SourceCircuitBreaker.reset(source.name)
+        startSource(source)
+    }
+
     /** Launches sources that are neither loading nor loaded — initial open and «Повторить». */
     fun startPendingSources() {
         // Настройки ещё не прочитаны — ждём, иначе выключенные источники успеют запроситься.
@@ -837,12 +851,22 @@ fun AnimePlaybackSelectionScreen(
     fun resolveAndPlay(episode: AnimeEpisode, translation: FlatTranslation, source: AnimeSourceType) {
         isResolvingStream = true
         scope.launch {
+            // Скачанные серии играются локально — сетевую попытку для них не пишем.
+            var resolveAttempt: PlaybackAttemptSession? = null
+            var resolveStartedAtMs = 0L
+            var handedOff = false
             try {
                 // Local-first: скачанная серия играется из офлайн-библиотеки без сети и резолва.
-                val stream = EpisodeDownloadManager
+                val localStream = EpisodeDownloadManager
                     .findLocal(shikimoriId, kinopoiskId, source.name, translation.translationId, episode.number)
                     ?.toAnimeMediaStream()
-                    ?: AnimeStreamResolver.resolveStream(
+                val stream = if (localStream != null) {
+                    localStream
+                } else {
+                    val attempt = PlaybackAttemptRuntime.start(source.name, engine = "MPV")
+                    resolveAttempt = attempt
+                    resolveStartedAtMs = System.currentTimeMillis()
+                    AnimeStreamResolver.resolveStream(
                         shikimoriId,
                         animeTitle,
                         source,
@@ -851,6 +875,30 @@ fun AnimePlaybackSelectionScreen(
                         kinopoiskId,
                         imdbId
                     )
+                }
+                val elapsedMs = if (resolveAttempt != null) {
+                    (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
+                } else 0L
+                resolveAttempt?.let { attempt ->
+                    if (!attempt.isFinished) {
+                        if (stream != null) {
+                            attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+                        } else {
+                            attempt.stage(
+                                SourceStageResult.failed(
+                                    SourceStage.STREAM_RESOLVE,
+                                    elapsedMs,
+                                    SourceFailure(
+                                        attempt.sourceId,
+                                        SourceStage.STREAM_RESOLVE,
+                                        SourceErrorCode.STREAM_UNAVAILABLE
+                                    )
+                                )
+                            )
+                            attempt.finish(PlaybackAttemptOutcome.FAILED)
+                        }
+                    }
+                }
                 isResolvingStream = false
                 if (stream != null) {
                     // Save last watched position. Keyed per-title: shikimori id when known,
@@ -871,6 +919,12 @@ fun AnimePlaybackSelectionScreen(
                     usageStore.recordSourceUsage(source)
                     usageStore.recordDubUsage(translation.title)
 
+                    resolveAttempt?.let { attempt ->
+                        if (!attempt.isFinished) {
+                            PlaybackAttemptRuntime.handoff(attempt)
+                            handedOff = true
+                        }
+                    }
                     onStreamSelected(
                         stream,
                         episode.number,
@@ -894,8 +948,37 @@ fun AnimePlaybackSelectionScreen(
                     ).show()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
+                if (!handedOff) {
+                    resolveAttempt?.let { attempt ->
+                        if (!attempt.isFinished) attempt.finish(PlaybackAttemptOutcome.CANCELLED)
+                    }
+                }
                 throw e
             } catch (e: Exception) {
+                if (!handedOff) {
+                    resolveAttempt?.let { attempt ->
+                        if (!attempt.isFinished) {
+                            try {
+                                val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs)
+                                    .coerceAtLeast(0L)
+                                val failure = PlaybackAttemptRuntime.failureFor(
+                                    attempt.sourceId,
+                                    SourceStage.STREAM_RESOLVE,
+                                    e
+                                )
+                                attempt.stage(
+                                    SourceStageResult.failed(SourceStage.STREAM_RESOLVE, elapsedMs, failure)
+                                )
+                                attempt.finish(PlaybackAttemptOutcome.FAILED)
+                            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                if (!attempt.isFinished) {
+                                    attempt.finish(PlaybackAttemptOutcome.CANCELLED)
+                                }
+                                throw cancel
+                            }
+                        }
+                    }
+                }
                 isResolvingStream = false
                 android.widget.Toast.makeText(
                     context,
@@ -1228,6 +1311,8 @@ fun AnimePlaybackSelectionScreen(
                                         selectedSourceType = null
                                         selectedTranslation = null
                                         selectedEpisode = null
+                                        // Явный повторный поиск: снимаем предохранители источников.
+                                        SourceCircuitBreaker.resetAll()
                                         startPendingSources()
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
@@ -1249,12 +1334,13 @@ fun AnimePlaybackSelectionScreen(
                                             allTranslations = effectiveTranslations,
                                             initialFocusRequester = stepFocusRequester,
                                             sourceStates = sourceStates,
-                                            onRetrySource = ::startSource,
+                                            onRetrySource = ::retrySource,
                                             customFailures = queriedCustoms.mapNotNull { custom ->
                                                 (customStates[custom.id] as? SourceLoadState.Failed)
                                                     ?.let { CustomSourceFailure(custom.id, custom.name, it.message) }
                                             },
                                             onRetryCustom = { id ->
+                                                SourceCircuitBreaker.reset(id)
                                                 queriedCustoms.firstOrNull { it.id == id }?.let(::startCustom)
                                             },
                                             resumeSuggestion = activeResumeSuggestion,

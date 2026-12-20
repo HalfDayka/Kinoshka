@@ -1,0 +1,83 @@
+[
+  {
+    "id": 15,
+    "anime_id": 501,
+    "episode": 2,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "Fixture Dub One",
+    "url": "https://cdn.fixture.invalid/media/fixture-15.mp4?token=fixture&amp;part=2"
+  },
+  {
+    "id": 11,
+    "anime_id": 501,
+    "episode": 1,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "Fixture Dub One",
+    "url": "http://video.sibnet.ru.fixture.invalid/shell.php?videoid=1101&amp;quality=720"
+  },
+  {
+    "id": 12,
+    "anime_id": 501,
+    "episode": 1,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "Fixture Dub One",
+    "url": "https://cdn.fixture.invalid/media/fixture-12.mp4"
+  },
+  {
+    "id": 13,
+    "anime_id": 501,
+    "episode": 1,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "Fixture Dub One",
+    "url": "https://embed.fixture.invalid/player/fixture-13"
+  },
+  {
+    "id": 14,
+    "anime_id": 501,
+    "episode": 2,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "Fixture Dub One",
+    "url": "https://video.sibnet.ru.fixture.invalid/shell.php?videoid=1401"
+  },
+  {
+    "id": 21,
+    "anime_id": 501,
+    "episode": 1,
+    "kind": "субтитры",
+    "language": "russian",
+    "author": "Fixture Subs",
+    "url": "https://cdn.fixture.invalid/media/fixture-21.m3u8"
+  },
+  {
+    "id": 22,
+    "anime_id": 501,
+    "episode": 1,
+    "kind": "субтитры",
+    "language": "russian",
+    "author": "Fixture Subs",
+    "url": "https://embed.fixture.invalid/player/fixture-22"
+  },
+  {
+    "id": 31,
+    "anime_id": 501,
+    "episode": 1,
+    "kind": "озвучка",
+    "language": "english",
+    "author": "Fixture Dub Two",
+    "url": "https://embed.fixture.invalid/player/fixture-31"
+  },
+  {
+    "id": 41,
+    "anime_id": 501,
+    "episode": 1,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "Fixture Dub One",
+    "url": "   "
+  }
+]

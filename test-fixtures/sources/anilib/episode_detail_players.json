@@ -1,0 +1,71 @@
+{
+  "data": {
+    "id": 7001,
+    "players": [
+      {
+        "name": "Ignored Player Name",
+        "team": {
+          "name": "Fixture Team Alpha",
+          "slug": "fixture-alpha"
+        },
+        "translation_type": {
+          "id": 2,
+          "label": "Озвучка"
+        },
+        "src": "//kodikplayer.fixture.invalid/seria/fixture-hash/7001/720p"
+      },
+      {
+        "name": "Fallback Team Name",
+        "team": {
+          "slug": "fixture-beta"
+        },
+        "translation_type": {
+          "id": 1,
+          "label": "Субтитры"
+        },
+        "src": "https:\/\/kodikplayer.fixture.invalid\/seria\/fixture-hash\/7001\/1080p"
+      },
+      {
+        "name": "Fixture Name Only",
+        "translation_type": {
+          "id": 2,
+          "label": "Озвучка"
+        },
+        "src": "seria/fixture-hash/7001/480p"
+      },
+      {
+        "name": "No Source",
+        "team": {
+          "name": "Fixture Missing Src"
+        },
+        "translation_type": {
+          "id": 2,
+          "label": "Озвучка"
+        },
+        "src": "   "
+      },
+      {
+        "name": "Direct Animelib",
+        "team": {
+          "name": "Fixture Direct Team"
+        },
+        "translation_type": {
+          "id": 2,
+          "label": "Озвучка"
+        },
+        "src": "https://cdn.fixture.invalid/hls/fixture/7001/master.m3u8"
+      },
+      {
+        "name": "Unknown Type",
+        "team": {
+          "name": "Fixture Unknown Team"
+        },
+        "translation_type": {
+          "label": "Неизвестно"
+        },
+        "src": "//kodikplayer.fixture.invalid/seria/fixture-hash/7001/720p"
+      },
+      null
+    ]
+  }
+}

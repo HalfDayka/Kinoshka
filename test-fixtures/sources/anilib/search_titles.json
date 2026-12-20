@@ -1,0 +1,35 @@
+{
+  "data": [
+    {
+      "id": 9001,
+      "name": "Fixture Base Season",
+      "rus_name": "Фикстура Базовый",
+      "eng_name": "Fixture Base Season",
+      "shikimori_href": "https://shikimori.fixture.invalid/animes/10001"
+    },
+    {
+      "id": 9002,
+      "name": "Fixture Target Romaji",
+      "rus_name": "Фикстура Цель",
+      "eng_name": "Fixture Target English",
+      "shikimori_href": "https://shikimori.fixture.invalid/animes/20002"
+    },
+    {
+      "id": 9003,
+      "name": "Fixture Name Only",
+      "rus_name": "",
+      "eng_name": "",
+      "shikimori_href": ""
+    },
+    {
+      "id": 9004,
+      "name": "Fixture Direct Object",
+      "rus_name": "Фикстура Прямая",
+      "eng_name": "Fixture Direct Object",
+      "shikimori_href": "https://shikimori.fixture.invalid/animes/40004"
+    }
+  ],
+  "meta": {
+    "total": 4
+  }
+}

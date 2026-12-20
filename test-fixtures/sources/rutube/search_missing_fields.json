@@ -1,0 +1,71 @@
+{
+  "results": [
+    {
+      "id": "fixture-no-url-2001",
+      "title": "Fixture No Url (фильм, 2018)",
+      "duration": 6600,
+      "video_url": "/video/fixture-no-url-2001/",
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "fixture-null-url-2002",
+      "title": "Fixture Null Url (фильм, 2017)",
+      "duration": 6000,
+      "video_url": null,
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "title": "Fixture No Id (фильм, 2016)",
+      "duration": 6000,
+      "video_url": "https://rutube.fixture.invalid/video/no-id/"
+    },
+    {
+      "id": "   ",
+      "title": "Fixture Blank Id (фильм, 2016)",
+      "duration": 6000,
+      "video_url": "https://rutube.fixture.invalid/video/blank-id/"
+    },
+    {
+      "id": "fixture-no-title-2003",
+      "title": null,
+      "duration": 6000,
+      "video_url": "https://rutube.fixture.invalid/video/no-title/"
+    },
+    {
+      "id": "fixture-missing-title-2004",
+      "duration": 6000,
+      "video_url": "https://rutube.fixture.invalid/video/missing-title/"
+    },
+    {
+      "id": "fixture-empty-title-2005",
+      "title": "  ",
+      "duration": 6000,
+      "video_url": "https://rutube.fixture.invalid/video/empty-title/"
+    },
+    {
+      "id": "fixture-no-duration-2006",
+      "title": "Fixture No Duration (фильм, 2022)",
+      "video_url": "https://rutube.fixture.invalid/video/no-duration/"
+    },
+    {
+      "id": "fixture-no-meta-2007",
+      "title": "Fixture No Meta (фильм, 2021)",
+      "duration": 5400,
+      "video_url": "https://rutube.fixture.invalid/video/no-meta/",
+      "movie_meta": null
+    },
+    {
+      "id": "fixture-blank-content-type-2008",
+      "title": "Fixture Blank Content Type (фильм, 2020)",
+      "duration": 5400,
+      "video_url": "https://rutube.fixture.invalid/video/blank-content-type/",
+      "movie_meta": {
+        "content_type": "  "
+      }
+    }
+  ]
+}

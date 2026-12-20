@@ -1,0 +1,15 @@
+{
+  "data": {
+    "items": [
+      {
+        "id": 7201,
+        "alias": "fixture-nested",
+        "type": "TV",
+        "name": {"main": "Nested Fixture", "english": "Nested Fixture EN"},
+        "episodes": [
+          {"ordinal": 1, "name": "Nested One", "hls_1080": "https://cdn.fixture.invalid/hls/7201/1080.m3u8"}
+        ]
+      }
+    ]
+  }
+}

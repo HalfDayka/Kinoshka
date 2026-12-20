@@ -26,8 +26,8 @@ android {
         applicationId = "hd.kinoshka.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 103
-        versionName = "1.2.1-beta.30"
+        versionCode = 106
+        versionName = "1.2.1-beta.33"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -369,6 +369,11 @@ dependencies {
     // Navigation3 for mpvEx
     implementation("androidx.navigation3:navigation3-runtime:1.1.3")
     implementation("androidx.navigation3:navigation3-ui:1.1.3")
+}
+
+// Общие фикстуры для Kotlin и Rust тестов (см. test-fixtures/README.md).
+tasks.withType<Test>().configureEach {
+    systemProperty("kino.fixtures", rootProject.file("test-fixtures").absolutePath)
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile>().configureEach {

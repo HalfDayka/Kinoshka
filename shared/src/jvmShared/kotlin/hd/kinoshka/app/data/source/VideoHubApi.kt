@@ -50,6 +50,17 @@ object VideoHubApi {
     fun isLazyLink(url: String): Boolean =
         VideoHubNative.isLazyLink(url) ?: url.startsWith("videohub://", ignoreCase = true)
 
+    /**
+     * Pure lazy-link id extraction for `videohub://{vkId}` (scheme is case-insensitive,
+     * the id is trimmed; blank/foreign links yield null). Public for unit tests.
+     */
+    fun lazyId(link: String): String? =
+        if (isLazyLink(link)) {
+            link.substring("videohub://".length).trim().takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+
     fun headers(): Map<String, String> = mapOf("User-Agent" to UA)
 
     /**
@@ -98,14 +109,9 @@ object VideoHubApi {
     /** Resolves one lazy `videohub://{vkId}` row into a playable concrete-quality stream. */
     suspend fun resolveLazy(link: String): hd.kinoshka.app.data.model.AnimeMediaStream? =
         withContext(Dispatchers.IO) {
-            // isLazyLink is case-insensitive; extract by length so `VIDEOHUB://`
+            // isLazyLink is case-insensitive; lazyId extracts by length so `VIDEOHUB://`
             // resolves as well.
-            val vkId = if (isLazyLink(link)) {
-                link.substring("videohub://".length).trim()
-            } else {
-                ""
-            }
-            if (vkId.isBlank()) return@withContext null
+            val vkId = lazyId(link) ?: return@withContext null
             val video = resolveVideo(vkId) ?: return@withContext null
             val bestKey = VideoHubNative.bestQualityKey(video.qualities)
                 ?: return@withContext null

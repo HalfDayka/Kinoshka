@@ -287,10 +287,19 @@ object HdrezkaApi {
         // Один native-вызов разбирает всю карточку: повторять HTML-проходы
         // четырьмя отдельными JNI-вызовами дороже, чем один JSON.
         HdrezkaNative.titlePage(url, html)?.let { return it }
-        val postId = parsePostId(html) ?: run {
+        return parseTitlePage(url, html) ?: run {
             KLog.w(TAG, "no post id at $url")
-            return null
+            null
         }
+    }
+
+    /**
+     * Pure title-page parser (no network, no Anubis HTTP): post id, translators,
+     * default translator, seasons and episode tabs. Null when the page carries no
+     * post id. Public for unit tests.
+     */
+    fun parseTitlePage(url: String, html: String): TitlePage? {
+        val postId = parsePostId(html) ?: return null
         val translators = parseTranslators(html)
         val seasons = parseSeasons(html)
         val episodes = seasons.associateWith { parseEpisodes(html, it) }

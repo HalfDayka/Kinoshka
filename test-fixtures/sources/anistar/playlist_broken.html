@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Fixture broken player</title></head>
+<body>
+<script>
+// Broken/empty player payload: playlst marker exists, but entries have no playable files.
+var playlst = [
+  {title:"Серия 1", files:[{title:"720", file:""}]},
+  {title:"Серия 2", media_id:"", files:[], files_mp4:[]},
+  {title:"Серия 3", media_id:"303", files:[{title:"720", file:"javascript:void(0)"}], files_mp4:[{title:"720", file:""}]}
+];
+</script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+{
+  "code": 0,
+  "episodes": [
+    {
+      "position": 2,
+      "name": "Серия 2",
+      "url": "https://player.fixture.invalid/seria/2/fixture/720p",
+      "iframe": true
+    },
+    {
+      "position": 1,
+      "name": "",
+      "url": "/seria/1/fixture/480p",
+      "iframe": false
+    },
+    {
+      "position": 2,
+      "name": "Дубль",
+      "url": "https://cdn.fixture.invalid/dup.mp4",
+      "iframe": false
+    },
+    {
+      "position": -1,
+      "name": "Bad position",
+      "url": "https://cdn.fixture.invalid/bad.mp4"
+    },
+    {
+      "position": 3,
+      "name": "Blank URL",
+      "url": "   "
+    },
+    {
+      "position": 4,
+      "name": "No iframe flag",
+      "url": "https://cdn.fixture.invalid/4.m3u8"
+    },
+    {
+      "name": "No position",
+      "url": "https://cdn.fixture.invalid/no-pos.mp4"
+    },
+    null
+  ]
+}

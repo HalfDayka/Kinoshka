@@ -1,0 +1,8 @@
+{
+  "id": 7301,
+  "alias": "fixture-null-episodes",
+  "type": "TV",
+  "name": {"main": "Null Episodes"},
+  "episodes": null,
+  "torrents": []
+}

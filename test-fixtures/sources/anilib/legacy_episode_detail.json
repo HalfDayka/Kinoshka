@@ -1,0 +1,52 @@
+{
+  "data": {
+    "id": 7101,
+    "playlist": [
+      {
+        "studio": {
+          "name": "Fixture Legacy Studio"
+        },
+        "translation_type": {
+          "label": "Озвучка"
+        },
+        "hls": {
+          "sd": "https://cdn.fixture.invalid/hls/fixture/sd.m3u8",
+          "hd": "https://cdn.fixture.invalid/hls/fixture/hd.m3u8",
+          "fullHd": "https://cdn.fixture.invalid/hls/fixture/fhd.m3u8",
+          "4k": "https://cdn.fixture.invalid/hls/fixture/4k.m3u8",
+          "unknown": "https://cdn.fixture.invalid/hls/fixture/unknown.m3u8"
+        }
+      },
+      {
+        "team": {
+          "title": "Fixture Legacy Team Title"
+        },
+        "translation_type": {
+          "label": "Субтитры"
+        },
+        "hls": {
+          "720": "https://cdn.fixture.invalid/hls/fixture/sub-720.m3u8",
+          "2k": "https://cdn.fixture.invalid/hls/fixture/sub-1440.m3u8"
+        }
+      },
+      {
+        "team_name": "Fixture Team Name",
+        "type": "voice",
+        "url": "https://cdn.fixture.invalid/hls/fixture/fallback-480.mp4"
+      },
+      {
+        "name": "Fixture Bare Name",
+        "hls": {
+          "uhd": "https://cdn.fixture.invalid/hls/fixture/uhd.m3u8",
+          "1080p": "https://cdn.fixture.invalid/hls/fixture/1080.m3u8"
+        }
+      },
+      {
+        "translation": {
+          "name": " "
+        },
+        "hls": {}
+      }
+    ]
+  }
+}

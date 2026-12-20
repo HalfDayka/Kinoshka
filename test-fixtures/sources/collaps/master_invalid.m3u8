@@ -1,0 +1,8 @@
+#EXTM3U
+#EXT-X-VERSION:3
+this line is garbage and not valid HLS
+#EXT-X-STREAM-INF:BANDWIDTH=2800000,CODECS="avc1.64001f"
+https://cdn.fixture.invalid/collaps/invalid/no-resolution.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5200000,RESOLUTION=unknown,CODECS="avc1.640028"
+https://cdn.fixture.invalid/collaps/invalid/bad-resolution.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=6800000,RESOLUTION=1920x1080,CODECS="avc1.640028"

@@ -1,0 +1,7 @@
+{
+  "sources": {
+    "hlsUrl": "https://cdn.fixture.invalid/hls/fixture/master.m3u8?token=fixture",
+    "dashUrl": "https://cdn.fixture.invalid/dash/fixture/manifest.mpd"
+  },
+  "status": "ok"
+}

@@ -1,0 +1,31 @@
+{
+  "items": [
+    {
+      "vkId": "vk-fixture-201",
+      "voiceStudio": "Fixture Bare"
+    },
+    {
+      "vkId": "vk-fixture-202",
+      "season": 0,
+      "episode": 0
+    },
+    {
+      "vkId": "vk-fixture-203",
+      "season": "2",
+      "episode": "4",
+      "voiceStudio": 7,
+      "voiceType": true
+    },
+    {
+      "vkId": "vk-fixture-204",
+      "season": -1,
+      "episode": -5
+    },
+    null,
+    "not-an-object",
+    {
+      "voiceStudio": "No VkId",
+      "episode": 2
+    }
+  ]
+}

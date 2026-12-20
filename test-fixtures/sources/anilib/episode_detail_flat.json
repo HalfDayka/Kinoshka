@@ -1,0 +1,27 @@
+{
+  "id": 7002,
+  "players": [
+    {
+      "name": "Direct One",
+      "team": {
+        "name": "Fixture Direct One"
+      },
+      "translation_type": {
+        "id": 2,
+        "label": "Озвучка"
+      },
+      "src": "https://cdn.fixture.invalid/hls/fixture/7002/1080.m3u8"
+    },
+    {
+      "name": "Direct Two",
+      "team": {
+        "name": "Fixture Direct Two"
+      },
+      "translation_type": {
+        "id": 1,
+        "label": "Субтитры"
+      },
+      "src": "https://cdn.fixture.invalid/hls/fixture/7002/720.m3u8"
+    }
+  ]
+}

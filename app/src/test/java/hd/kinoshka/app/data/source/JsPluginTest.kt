@@ -2,6 +2,7 @@ package hd.kinoshka.app.data.source
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -258,5 +259,88 @@ class JsPluginTest {
         val (ok, message) = JsPluginResolver.probeWithCode(plugin(), code)
         assertTrue(!ok)
         assertTrue("S" in message)
+    }
+
+    // --- Контракт kinoshkaApi и защита от несовместимого/битого кода ---
+
+    private val unsupportedApiCode = """
+        function manifest() {
+            return JSON.stringify({name: "Future", version: "3.0.0", kinoshkaApi: 2});
+        }
+        function resolveMovie(arg) {
+            return JSON.stringify({voices: [
+                {title: "X", url: "https://cdn.example.com/must-not-run.m3u8"}
+            ]});
+        }
+    """.trimIndent()
+
+    @Test
+    fun `installDraft rejects unsupported kinoshka api without saving`() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("jsplug-badapi").toFile()
+        JsPluginStore.init(dir)
+        try {
+            val draft = JsPluginStore.installDraft("https://plugins.example.com/bad.js") {
+                unsupportedApiCode
+            }
+            assertNull(draft)
+            assertNull(JsPluginStore.loadCode("CUSTOM_BAD"))
+            // Несовместимый код не пишется даже прямым saveCode.
+            assertFalse(JsPluginStore.saveCode("CUSTOM_BAD", unsupportedApiCode))
+            assertNull(JsPluginStore.loadCode("CUSTOM_BAD"))
+        } finally {
+            JsPluginStore.evictMemoryCache()
+            JsPluginStore.init(null)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `installDraft rejects broken manifest without saving`() = runBlocking {
+        val broken = """function manifest() { return "not-json"; }"""
+        assertNull(JsPluginStore.installDraft("https://plugins.example.com/broken.js") { broken })
+        val noManifest = "function resolveMovie() { return JSON.stringify({voices: []}); }"
+        assertNull(JsPluginStore.installDraft("https://plugins.example.com/nomanifest.js") { noManifest })
+    }
+
+    @Test
+    fun `installDraft rejects empty and too long code`() = runBlocking {
+        assertNull(JsPluginStore.installDraft("https://plugins.example.com/empty.js") { "" })
+        assertNull(JsPluginStore.installDraft("https://plugins.example.com/blank.js") { "   " })
+        val tooLong = stubCode + " ".repeat(JsPluginStore.MAX_CODE_CHARS)
+        assertNull(JsPluginStore.installDraft("https://plugins.example.com/big.js") { tooLong })
+    }
+
+    @Test
+    fun `saveCode validates manifest and keeps previous valid code`() {
+        val dir = java.nio.file.Files.createTempDirectory("jsplug-save").toFile()
+        JsPluginStore.init(dir)
+        try {
+            assertTrue(JsPluginStore.saveCode("CUSTOM_P", stubCode))
+            assertEquals(stubCode, JsPluginStore.loadCode("CUSTOM_P"))
+            // Битый/несовместимый/пустой/слишком длинный код не затирает сохранённый.
+            assertFalse(JsPluginStore.saveCode("CUSTOM_P", unsupportedApiCode))
+            assertEquals(stubCode, JsPluginStore.loadCode("CUSTOM_P"))
+            assertFalse(JsPluginStore.saveCode("CUSTOM_P", """function manifest() { return "x"; }"""))
+            assertEquals(stubCode, JsPluginStore.loadCode("CUSTOM_P"))
+            assertFalse(JsPluginStore.saveCode("CUSTOM_P", ""))
+            assertFalse(JsPluginStore.saveCode("CUSTOM_P", "x".repeat(JsPluginStore.MAX_CODE_CHARS + 1)))
+            assertEquals(stubCode, JsPluginStore.loadCode("CUSTOM_P"))
+        } finally {
+            JsPluginStore.evictMemoryCache()
+            JsPluginStore.init(null)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `resolveOne does not execute code with unsupported kinoshka api`() = runBlocking {
+        assertNull(JsPluginResolver.resolveOne(plugin(), 301, "tt0133093", unsupportedApiCode))
+    }
+
+    @Test
+    fun `probeWithCode rejects unsupported kinoshka api before resolve`() = runBlocking {
+        val (ok, message) = JsPluginResolver.probeWithCode(plugin(), unsupportedApiCode)
+        assertFalse(ok)
+        assertTrue("kinoshkaApi" in message)
     }
 }

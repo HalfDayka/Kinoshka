@@ -1735,3 +1735,180 @@ mod tests {
         assert_eq!(episode_name_from_label("S01E01 – en dash"), None);
     }
 }
+
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::path::PathBuf;
+
+    fn fixtures_root() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("test-fixtures")
+    }
+
+    fn read_fixture(relative: &str) -> String {
+        let path = fixtures_root().join(relative);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "Не удалось прочитать фикстуру '{}' ({}): {}",
+                relative,
+                path.display(),
+                error
+            )
+        })
+    }
+
+    fn load_expected() -> Value {
+        serde_json::from_str(&read_fixture("parity/source_parse/expected.json"))
+            .expect("parity/source_parse/expected.json должен быть валидным JSON")
+    }
+
+    fn object_keys(value: &Value) -> Vec<&str> {
+        value
+            .as_object()
+            .map(|map| map.keys().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn merge_fixture_matches_shared_golden() {
+        let expected = load_expected();
+        let case = &expected["mergePriority"];
+        let input = read_fixture(case["input"].as_str().expect("input path"));
+
+        let merged: Value =
+            serde_json::from_str(&merge_source_parses(&input)).expect("merged JSON валиден");
+        assert_eq!(merged, case["merged"]);
+        assert_eq!(
+            merged["voiceRows"], case["merged"]["voiceRows"],
+            "порядок voiceRows"
+        );
+        assert_eq!(merged["tracks"], case["merged"]["tracks"], "порядок tracks");
+        assert_eq!(
+            object_keys(&merged["headers"]),
+            object_keys(&case["merged"]["headers"]),
+            "порядок headers"
+        );
+        assert_eq!(
+            object_keys(&merged["qualities"]),
+            object_keys(&case["merged"]["qualities"]),
+            "порядок qualities"
+        );
+        assert_eq!(
+            object_keys(&merged["ladders"]),
+            object_keys(&case["merged"]["ladders"]),
+            "порядок ladders"
+        );
+        assert_eq!(
+            object_keys(&merged["headersByUrl"]),
+            object_keys(&case["merged"]["headersByUrl"]),
+            "порядок headersByUrl"
+        );
+
+        let sources: Value = serde_json::from_str(&translation_sources(&input))
+            .expect("translation sources JSON валиден");
+        assert_eq!(sources, case["translationSources"]);
+        assert_eq!(
+            object_keys(&sources),
+            object_keys(&case["translationSources"]),
+            "порядок translationSources"
+        );
+    }
+
+    #[test]
+    fn translation_sources_fixture_matches_shared_golden() {
+        let expected = load_expected();
+        let case = &expected["translationSources"];
+        let input = read_fixture(case["input"].as_str().expect("input path"));
+        let sources: Value = serde_json::from_str(&translation_sources_json(&input))
+            .expect("translation sources JSON валиден");
+        assert_eq!(sources, case["expected"]);
+        assert_eq!(
+            object_keys(&sources),
+            object_keys(&case["expected"]),
+            "порядок translationSources"
+        );
+    }
+
+    #[test]
+    fn hls_ladder_fixtures_match_shared_golden() {
+        let expected = load_expected();
+        let cases = expected["hlsLadders"].as_array().expect("hlsLadders массив");
+        assert_eq!(cases.len(), 5);
+        for case in cases {
+            let fixture = case["fixture"].as_str().expect("fixture path");
+            let body = read_fixture(fixture);
+            let master_url = case["masterUrl"].as_str().expect("masterUrl");
+
+            let ladder_json = hls_ladder_json(&body, master_url);
+            let ladder: Value =
+                serde_json::from_str(&ladder_json).expect("ladder JSON валиден");
+            assert_eq!(ladder, case["ladder"], "{fixture}: hls_ladder_json");
+
+            let pairs = parse_hls_variant_ladder(&body, master_url);
+            assert_eq!(
+                serde_json::to_value(&pairs).expect("ladder сериализуется"),
+                case["ladder"],
+                "{fixture}: parse_hls_variant_ladder"
+            );
+
+            let best = best_of_ladder(&ladder_json)
+                .map(Value::String)
+                .unwrap_or(Value::Null);
+            assert_eq!(best, case["bestRung"], "{fixture}: best_of_ladder");
+        }
+    }
+
+    #[test]
+    fn turbo_ladder_fixture_matches_shared_golden() {
+        let expected = load_expected();
+        let case = &expected["turboLadder"];
+        let input = read_fixture(case["fixture"].as_str().expect("fixture path"));
+        let file_field = input.trim();
+
+        let parsed = parse_ladder(file_field);
+        assert_eq!(
+            serde_json::to_value(&parsed).expect("ladder сериализуется"),
+            case["ladder"]
+        );
+        let ladder_json = ladder_json(file_field);
+        let value: Value = serde_json::from_str(&ladder_json).expect("ladder JSON валиден");
+        assert_eq!(value, case["ladder"]);
+        let best = best_of_ladder(&ladder_json)
+            .map(Value::String)
+            .unwrap_or(Value::Null);
+        assert_eq!(best, case["bestRung"]);
+    }
+
+    #[test]
+    fn broken_and_empty_inputs_are_safe_and_match_golden() {
+        let expected = load_expected();
+        let case = &expected["broken"];
+        let broken = read_fixture(case["fixture"].as_str().expect("fixture path"));
+
+        let merged: Value =
+            serde_json::from_str(&merge_source_parses(&broken)).expect("merged JSON валиден");
+        assert_eq!(merged, case["noneSource"]);
+        let merged_empty: Value =
+            serde_json::from_str(&merge_source_parses("")).expect("merged JSON валиден");
+        assert_eq!(merged_empty, case["noneSource"]);
+        let merged_empty_array: Value =
+            serde_json::from_str(&merge_source_parses("[]")).expect("merged JSON валиден");
+        assert_eq!(merged_empty_array, case["noneSource"]);
+
+        let sources: Value = serde_json::from_str(&translation_sources(&broken))
+            .expect("translation sources JSON валиден");
+        assert_eq!(sources, case["translationSources"]);
+        assert_eq!(translation_sources_json(""), "{}");
+
+        assert!(parse_ladder("").is_empty());
+        assert!(parse_ladder(&broken).is_empty());
+        let master = "https://cdn.fixture.invalid/hls/master.m3u8";
+        assert!(parse_hls_variant_ladder("", master).is_empty());
+        assert!(parse_hls_variant_ladder(&broken, master).is_empty());
+        assert_eq!(best_of_ladder(""), None);
+        assert_eq!(best_of_ladder("[]"), None);
+    }
+}

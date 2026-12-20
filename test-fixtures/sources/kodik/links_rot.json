@@ -1,0 +1,12 @@
+{
+  "links": {
+    "1080": {"src": "fMW0hMR6Qd9oEL4zErq4iMAdEX5ugsEmgLqpQ2mxhd8cRIlbQ2qzELA4Qr0eiYl="},
+    "720": {"link": "fMW0hMR6Qd9oEL4zErq4iMAdEX5ugsEmgLqpQ2mxhd83RoFafB5pEClzgYS1TF=="},
+    "480": ["fMW0hMR6Qd9oEL4zErq4iMAdEX5ugsEmgLqpQ2mxhd80TIFafB5pEClzgYS1TF=="],
+    "360": [{"src": "fMW0hMR6Qd9oEL4zErq4iMAdEX5ugsEmgLqpQ2mxhd8eSoFafB5pEClzgYS1TF=="}],
+    "4k": {"src": "fMW0hMR6Qd9oEL4zErq4iMAdEX5ugsEmgLqpQ2mxhd8dRYDbQ2qzELA4Qr0eiYl="},
+    "144": null,
+    "240": "null",
+    "bad": {"src": ""}
+  }
+}

@@ -75,9 +75,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import hd.kinoshka.app.data.source.CircuitSnapshot
+import hd.kinoshka.app.data.source.CircuitState
 import hd.kinoshka.app.data.source.CustomSource
 import hd.kinoshka.app.data.source.CustomSourceCheck
 import hd.kinoshka.app.data.source.CustomSourceKind
+import hd.kinoshka.app.data.source.HostCooldown
 import hd.kinoshka.app.data.source.JsPluginResolver
 import hd.kinoshka.app.data.source.JsPluginStore
 import hd.kinoshka.app.data.source.JsSandbox
@@ -85,8 +88,15 @@ import hd.kinoshka.app.data.source.PluginCatalog
 import hd.kinoshka.app.data.source.PlaybackSourceInfo
 import hd.kinoshka.app.data.source.PlaybackSources
 import hd.kinoshka.app.data.source.SourceCategory
+import hd.kinoshka.app.data.source.SourceCircuitBreaker
 import hd.kinoshka.app.data.source.SourceHealth
 import hd.kinoshka.app.data.source.SourceHealthChecker
+import hd.kinoshka.app.data.source.SourceHealthStatus
+import hd.kinoshka.app.data.source.SourceHealthSummary
+import hd.kinoshka.app.data.source.SourceRegistry
+import hd.kinoshka.app.data.source.SourceStage
+import hd.kinoshka.app.data.source.SourceStageResult
+import hd.kinoshka.app.data.source.SourceStageStatus
 import hd.kinoshka.app.data.source.buildCustomId
 import hd.kinoshka.app.data.source.validateCustomSource
 import hd.kinoshka.app.ui.platform.rememberKinoPlatformActions
@@ -102,6 +112,33 @@ private const val JS_PLUGIN_DEV_DOCS_URL =
 private const val JS_PLUGIN_REPO_URL = "https://github.com/HalfyDay/kinoshka-plugins"
 /** Telegram-чат: сюда присылать свои расширения на модерацию для каталога. */
 private const val PLUGIN_MODERATION_CHAT_URL = "https://t.me/+uAYH589yppczMjIy"
+
+/** Сколько сработавших предохранителей перечислять в компактной строке. */
+private const val CIRCUIT_PREVIEW_LIMIT = 4
+
+/**
+ * Строка о сработавших предохранителях: «Предохранители: открыто 2 ·
+ * KODIK (STREAM), COLLAPS (STREAM)». Имена 18+ источников маскируются как
+ * «18+», чтобы не показывать категорию в общем UI настроек.
+ */
+private fun circuitSummaryLine(circuits: List<CircuitSnapshot>): String {
+    val open = circuits.count { it.state == CircuitState.OPEN }
+    val halfOpen = circuits.count { it.state == CircuitState.HALF_OPEN }
+    val counts = buildList {
+        if (open > 0) add("открыто $open")
+        if (halfOpen > 0) add("полуоткрыто $halfOpen")
+    }.joinToString(" · ")
+    val labels = circuits.take(CIRCUIT_PREVIEW_LIMIT).map { snapshot ->
+        val name = if (SourceRegistry.isAdult(snapshot.sourceId)) "18+" else snapshot.sourceId
+        "$name (${snapshot.scope.name})"
+    }
+    val preview = if (circuits.size > CIRCUIT_PREVIEW_LIMIT) {
+        labels.joinToString(", ") + " +${circuits.size - CIRCUIT_PREVIEW_LIMIT}"
+    } else {
+        labels.joinToString(", ")
+    }
+    return "Предохранители: $counts · $preview"
+}
 
 /**
  * Отдельная страница управления источниками (из «Настроек»): три раздела
@@ -154,6 +191,9 @@ fun SourcesSettingsScreen(
     var sourcesHealth by remember { mutableStateOf<Map<String, SourceHealth>>(emptyMap()) }
     var checkingAll by remember { mutableStateOf(false) }
     var checkingOne by remember { mutableStateOf<String?>(null) }
+    // Инкремент перечитывает снимок предохранителей после ручного сброса.
+    var circuitResetTick by remember { mutableStateOf(0) }
+    var deepCheck by remember { mutableStateOf(false) }
     var editingCustom by remember { mutableStateOf<CustomSource?>(null) }
     var addingCustom by remember { mutableStateOf(false) }
     var deletingCustom by remember { mutableStateOf<CustomSource?>(null) }
@@ -172,11 +212,33 @@ fun SourcesSettingsScreen(
         }
     }
 
-    fun checkOne(id: String) {
+    // Выключатель раздельный по разделам: голый id гасит везде, scoped — свой раздел.
+    fun isEnabled(id: String, category: SourceCategory?): Boolean {
+        val key = id.trim().uppercase()
+        if (key in disabledKeys) return false
+        if (category != null && "${category.name}:$key" in disabledKeys) return false
+        return true
+    }
+
+    // Массовая проверка опрашивает только включённые источники: встроенный — если
+    // включён хотя бы в одном своём разделе (18+ с выключенным ADULT:ID не трогаем),
+    // свой — если включён во всех своих разделах (как его переключатель в строке).
+    fun isInfoEnabledForCheck(info: PlaybackSourceInfo): Boolean {
+        val cats = info.categories.ifEmpty { setOf(SourceCategory.FILMS) }
+        return if (CustomSource.isCustomId(info.id)) {
+            cats.all { isEnabled(info.id, it) }
+        } else {
+            cats.any { isEnabled(info.id, it) }
+        }
+    }
+
+    fun checkOne(id: String, deep: Boolean = false) {
         if (checkingOne != null || checkingAll) return
         checkingOne = id
         scope.launch {
-            val health = withContext(Dispatchers.IO) { SourceHealthChecker.check(id) }
+            val health = withContext(Dispatchers.IO) {
+                SourceHealthChecker.check(id, deep = deep)
+            }
             sourcesHealth = sourcesHealth + (health.id to health)
             checkingOne = null
         }
@@ -191,7 +253,7 @@ fun SourcesSettingsScreen(
                 JsPluginStore.installDraft(custom.endpoint)
             }
             if (outcome == null) {
-                sourcesHealth = sourcesHealth + (custom.id to SourceHealth(
+                sourcesHealth = sourcesHealth + (custom.id to SourceHealth.legacy(
                     id = custom.id, ok = false, latencyMs = 0,
                     message = "Обновление не удалось: код не загрузился"
                 ))
@@ -204,7 +266,7 @@ fun SourcesSettingsScreen(
                 )
                 val msg = if (old.isBlank() || old == new) "Код обновлён: v$new"
                 else "Обновлено: v$old → v$new"
-                sourcesHealth = sourcesHealth + (custom.id to SourceHealth(
+                sourcesHealth = sourcesHealth + (custom.id to SourceHealth.legacy(
                     id = custom.id, ok = true, latencyMs = 0, message = msg
                 ))
             }
@@ -212,14 +274,18 @@ fun SourcesSettingsScreen(
         }
     }
 
-    fun checkAll() {
+    fun checkAll(deep: Boolean = false) {
         if (checkingAll) return
+        val ids = PlaybackSources.allInfos()
+            .filter { isInfoEnabledForCheck(it) }
+            .map { it.id }
+        if (ids.isEmpty()) return
         checkingAll = true
         scope.launch {
             val map = withContext(Dispatchers.IO) {
-                SourceHealthChecker.checkAll(PlaybackSources.allInfos().map { it.id })
+                SourceHealthChecker.checkAll(ids, deep = deep)
             }
-            sourcesHealth = map
+            sourcesHealth = sourcesHealth + map
             checkingAll = false
         }
     }
@@ -237,15 +303,12 @@ fun SourcesSettingsScreen(
     // список источников раздела.
     var builtInFilter by remember { mutableStateOf<SourceCategory?>(null) }
     val builtIns = remember { PlaybackSources.ALL }
-    // Выключатель раздельный по разделам: голый id гасит везде, scoped — свой раздел.
-    fun isEnabled(id: String, category: SourceCategory?): Boolean {
-        val key = id.trim().uppercase()
-        if (key in disabledKeys) return false
-        if (category != null && "${category.name}:$key" in disabledKeys) return false
-        return true
+    val enabledCount = PlaybackSources.allInfos().count { isInfoEnabledForCheck(it) }
+    val healthSummary = SourceHealthSummary.from(sourcesHealth, enabledCount)
+    val checkedCount = healthSummary.checked
+    val circuits = remember(sourcesHealth, checkingAll, checkingOne, circuitResetTick) {
+        SourceCircuitBreaker.snapshot().filter { it.state != CircuitState.CLOSED }
     }
-    val checkedCount = sourcesHealth.size
-    val okCount = sourcesHealth.values.count { it.ok }
 
     // Бейдж каталога: число установленных плагинов с доступным обновлением.
     val catalogUpdates = remember(catalogEntries, customSources) {
@@ -330,8 +393,8 @@ fun SourcesSettingsScreen(
                     }
             item {
                 FilledTonalButton(
-                    onClick = ::checkAll,
-                    enabled = !checkingAll,
+                    onClick = { checkAll(deepCheck) },
+                    enabled = !checkingAll && enabledCount > 0,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
@@ -347,17 +410,53 @@ fun SourcesSettingsScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(if (checkingAll) "Проверка…" else "Проверить все источники")
                 }
-                if (checkedCount > 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = deepCheck,
+                        onClick = { deepCheck = !deepCheck },
+                        label = { Text("Глубокая проверка") }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Проверено $checkedCount из ${PlaybackSources.allInfos().size} · работают: $okCount",
+                        text = "поток и манифест (для пилотов)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (healthSummary.checked > 0) {
+                    Text(
+                        text = healthSummary.summaryLine(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
                     )
                 }
+                if (circuits.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = circuitSummaryLine(circuits),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                        TextButton(
+                            onClick = {
+                                SourceCircuitBreaker.resetAll()
+                                HostCooldown.reset()
+                                circuitResetTick += 1
+                            }
+                        ) {
+                            Text("Сбросить предохранители")
+                        }
+                    }
+                }
                 // Все пробы провалились одновременно — это почти всегда сеть телефона
                 // (LTE без данных, VPN/Private DNS), а не «все источники умерли».
-                if (checkedCount > 0 && !checkingAll && okCount == 0) {
+                if (checkedCount > 0 && !checkingAll && healthSummary.responding == 0) {
                     Text(
                         text = "Ни один источник не ответил. Проверьте интернет: на LTE значок «!» " +
                             "означает, что мобильные данные не работают. Если браузер работает, " +
@@ -385,7 +484,7 @@ fun SourcesSettingsScreen(
                                 health = sourcesHealth[info.id],
                                 checking = checkingOne == info.id || checkingAll,
                                 onEnabledChanged = { onSourceEnabledChanged(info.id, category, it) },
-                                onCheck = { checkOne(info.id) },
+                                onCheck = { checkOne(info.id, deepCheck) },
                                 sourceIcon = sourceIcon
                             )
                         }
@@ -404,7 +503,7 @@ fun SourcesSettingsScreen(
                         onEnabledChanged = { v ->
                             info.categories.forEach { onSourceEnabledChanged(info.id, it, v) }
                         },
-                        onCheck = { checkOne(info.id) },
+                        onCheck = { checkOne(info.id, deepCheck) },
                         sourceIcon = sourceIcon
                     )
                 }
@@ -470,7 +569,7 @@ fun SourcesSettingsScreen(
                             onEnabledChanged = { v ->
                                 info.categories.forEach { onSourceEnabledChanged(info.id, it, v) }
                             },
-                            onCheck = { checkOne(info.id) },
+                            onCheck = { checkOne(info.id, deepCheck) },
                             sourceIcon = sourceIcon,
                             onEdit = { editingCustom = custom },
                             onDelete = { deletingCustom = custom },
@@ -920,11 +1019,7 @@ private fun SourcePageRow(
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null
 ) {
-    val statusColor = when {
-        checking || !enabled || health == null -> MaterialTheme.colorScheme.outline
-        health.ok -> Color(0xFF4CAF50)
-        else -> MaterialTheme.colorScheme.error
-    }
+    val statusColor = sourceStatusColor(health, enabled, checking)
     Surface(
         onClick = onCheck,
         shape = RoundedCornerShape(16.dp),
@@ -989,6 +1084,29 @@ private fun SourcePageRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (health != null && !checking) {
+                    Text(
+                        text = health.message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (enabled) {
+                            sourceStatusColor(health, enabled, checking)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val summary = sourceStageSummary(health.stages)
+                    if (summary != null) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
             if (onMoveUp != null || onMoveDown != null) {
                 Column(
@@ -1195,11 +1313,7 @@ private fun CustomSourceCompactRow(
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null
 ) {
-    val statusColor = when {
-        checking || !enabled || health == null -> MaterialTheme.colorScheme.outline
-        health.ok -> Color(0xFF4CAF50)
-        else -> MaterialTheme.colorScheme.error
-    }
+    val statusColor = sourceStatusColor(health, enabled, checking)
     Surface(
         onClick = onCheck,
         shape = RoundedCornerShape(14.dp),
@@ -1257,6 +1371,19 @@ private fun CustomSourceCompactRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (health != null && !checking) {
+                    Text(
+                        text = health.message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (enabled) {
+                            sourceStatusColor(health, enabled, checking)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             if (onMoveUp != null || onMoveDown != null) {
                 Column(
@@ -1555,9 +1682,13 @@ private fun CustomSourceEditDialog(
                 }
                 probeResult?.let { result ->
                     Text(
-                        text = "${if (result.ok) "✓" else "✗"} ${result.message} (${result.latencyMs} мс)",
+                        text = "${sourceStatusMark(result)} ${result.message} (${result.latencyMs} мс)",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (result.ok) Color(0xFF4CAF50) else MaterialTheme.colorScheme.error,
+                        color = if (result.status == SourceHealthStatus.UNKNOWN) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            sourceStatusColor(result, enabled = true, checking = false)
+                        },
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
@@ -1627,7 +1758,7 @@ private fun CustomSourceEditDialog(
                                 }
                                 probing = false
                                 if (outcome == null) {
-                                    probeResult = SourceHealth(
+                                    probeResult = SourceHealth.legacy(
                                         id = id, ok = false,
                                         latencyMs = System.currentTimeMillis() - start,
                                         message = "Код не загрузился или manifest бит"
@@ -1638,7 +1769,7 @@ private fun CustomSourceEditDialog(
                                     pluginManifest = downloaded.manifest
                                     pluginVersion = downloaded.manifest.version
                                     if (name.isBlank()) name = downloaded.manifest.name
-                                    probeResult = SourceHealth(
+                                    probeResult = SourceHealth.legacy(
                                         id = id, ok = ok,
                                         latencyMs = System.currentTimeMillis() - start,
                                         message = message
@@ -1658,6 +1789,84 @@ private fun CustomSourceEditDialog(
             }
         }
     )
+}
+
+/** Цвет индикатора статуса источника: зелёный/янтарный/красный/синий/оранжевый/серый. */
+@Composable
+private fun sourceStatusColor(health: SourceHealth?, enabled: Boolean, checking: Boolean): Color = when {
+    checking || health == null || !enabled -> MaterialTheme.colorScheme.outline
+    else -> when (health.status) {
+        SourceHealthStatus.HEALTHY -> Color(0xFF4CAF50)
+        SourceHealthStatus.DEGRADED -> Color(0xFFFFB300)
+        SourceHealthStatus.UNAVAILABLE -> MaterialTheme.colorScheme.error
+        SourceHealthStatus.REGION_RESTRICTED -> Color(0xFF2196F3)
+        SourceHealthStatus.AUTH_REQUIRED -> Color(0xFFFF9800)
+        SourceHealthStatus.INCOMPATIBLE -> Color(0xFFFB8C00)
+        SourceHealthStatus.UNKNOWN,
+        SourceHealthStatus.DISABLED -> MaterialTheme.colorScheme.outline
+    }
+}
+
+private fun sourceStatusMark(health: SourceHealth): String = when (health.status) {
+    SourceHealthStatus.HEALTHY -> "✓"
+    SourceHealthStatus.DEGRADED -> "~"
+    SourceHealthStatus.UNKNOWN -> "?"
+    SourceHealthStatus.DISABLED -> "—"
+    else -> if (health.ok) "✓" else "✗"
+}
+
+/**
+ * Компактная разбивка по этапам для строки источника: «Поиск ✓ · Озвучки ✓ · Поток ✗».
+ * Для legacy-проб (один ENDPOINT) не показывается, чтобы не дублировать сообщение.
+ */
+private fun sourceStageSummary(stages: List<SourceStageResult>): String? {
+    if (stages.isEmpty()) return null
+    val relevant = stages
+        .filter { result ->
+            when (result.status) {
+                SourceStageStatus.PASSED -> result.stage in setOf(
+                    SourceStage.SEARCH,
+                    SourceStage.TRANSLATIONS,
+                    SourceStage.EPISODES,
+                    SourceStage.STREAM_RESOLVE,
+                    SourceStage.MANIFEST,
+                    SourceStage.MEDIA_DATA
+                )
+                SourceStageStatus.FAILED,
+                SourceStageStatus.INCONCLUSIVE -> true
+                SourceStageStatus.SKIPPED -> result.stage in setOf(
+                    SourceStage.STREAM_RESOLVE,
+                    SourceStage.MANIFEST,
+                    SourceStage.MEDIA_DATA
+                )
+            }
+        }
+        .sortedBy { it.stage.ordinal }
+        .take(5)
+    if (relevant.isEmpty()) return null
+    return relevant.joinToString(" · ") { result ->
+        "${sourceStageShortLabel(result.stage)} ${sourceStageStatusSymbol(result.status)}"
+    }
+}
+
+private fun sourceStageShortLabel(stage: SourceStage): String = when (stage) {
+    SourceStage.ENDPOINT -> "Хост"
+    SourceStage.SEARCH -> "Поиск"
+    SourceStage.TITLE_MATCH -> "Тайтл"
+    SourceStage.TRANSLATIONS -> "Озвучки"
+    SourceStage.EPISODES -> "Серии"
+    SourceStage.STREAM_RESOLVE -> "Поток"
+    SourceStage.MANIFEST -> "Манифест"
+    SourceStage.MEDIA_DATA -> "Данные"
+    SourceStage.PLAYER_OPEN -> "Плеер"
+    SourceStage.FIRST_FRAME -> "Кадр"
+}
+
+private fun sourceStageStatusSymbol(status: SourceStageStatus): String = when (status) {
+    SourceStageStatus.PASSED -> "✓"
+    SourceStageStatus.FAILED -> "✗"
+    SourceStageStatus.INCONCLUSIVE -> "?"
+    SourceStageStatus.SKIPPED -> "—"
 }
 
 /**

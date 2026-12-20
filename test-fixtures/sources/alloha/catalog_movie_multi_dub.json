@@ -1,0 +1,40 @@
+{
+  "status": "success",
+  "data": {
+    "name": "Fixture Movie",
+    "translation_iframe": {
+      "80": {
+        "name": "Озвучка A",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-movie-a&translation=80&token=fixture-token-a"
+      },
+      "81": {
+        "name": "  Озвучка B  ",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-movie-b&translation=81&token=fixture-token-b"
+      },
+      "82": {
+        "name": "Не требуется",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-1&translation=82&token=fixture-token-c"
+      },
+      "83": {
+        "name": "none",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-2&translation=83&token=fixture-token-d"
+      },
+      "84": {
+        "name": "null",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-3&translation=84&token=fixture-token-e"
+      },
+      "85": {
+        "name": " - ",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-4&translation=85&token=fixture-token-f"
+      },
+      "86": {
+        "name": "  Озвучка A  ",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-movie-dupe-a&translation=86&token=fixture-token-g"
+      },
+      "87": {
+        "name": "NONE",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-5&translation=87&token=fixture-token-h"
+      }
+    }
+  }
+}

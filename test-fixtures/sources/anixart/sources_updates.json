@@ -1,0 +1,40 @@
+{
+  "code": 0,
+  "total_page_count": 2,
+  "content": [
+    {
+      "last_episode_type_update_id": 11,
+      "last_episode_source_update_id": 7,
+      "last_episode_source_update_name": "Kodik"
+    },
+    {
+      "last_episode_type_update_id": 11,
+      "last_episode_source_update_id": 1,
+      "last_episode_source_update_name": "Sibnet"
+    },
+    {
+      "last_episode_type_update_id": 12,
+      "last_episode_source_update_id": 9,
+      "last_episode_source_update_name": "Other dub source"
+    },
+    {
+      "last_episode_type_update_id": 11,
+      "last_episode_source_update_id": 8,
+      "last_episode_source_update_name": "Источник 8 (не работает)"
+    },
+    {
+      "last_episode_type_update_id": 11,
+      "last_episode_source_update_id": 7,
+      "last_episode_source_update_name": "Kodik duplicate"
+    },
+    {
+      "last_episode_type_update_id": 11,
+      "last_episode_source_update_id": 4
+    },
+    {
+      "last_episode_type_update_id": 11,
+      "last_episode_source_update_id": 0,
+      "last_episode_source_update_name": "Invalid"
+    }
+  ]
+}

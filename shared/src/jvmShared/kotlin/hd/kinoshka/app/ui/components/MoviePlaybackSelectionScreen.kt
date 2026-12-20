@@ -102,6 +102,8 @@ import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.model.SeasonItem
 import hd.kinoshka.app.data.model.canonicalSeriesEpisodes
 import hd.kinoshka.app.data.model.qualityBadgeLabel
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptOutcome
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
 import hd.kinoshka.app.data.model.qualityRank
 import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.data.playback.SeriesProgressBridge
@@ -115,6 +117,13 @@ import hd.kinoshka.app.data.source.HdrezkaApi
 import hd.kinoshka.app.data.source.MovieStreamResolver
 import hd.kinoshka.app.data.source.PlaybackSources
 import hd.kinoshka.app.data.source.RutubeApi
+import hd.kinoshka.app.data.source.SourceCircuitBreaker
+import hd.kinoshka.app.data.source.SourceErrorCode
+import hd.kinoshka.app.data.source.SourceExecutionPolicy
+import hd.kinoshka.app.data.source.SourceFailure
+import hd.kinoshka.app.data.source.SourceRegistry
+import hd.kinoshka.app.data.source.SourceStage
+import hd.kinoshka.app.data.source.SourceStageResult
 import hd.kinoshka.app.ui.platform.rememberKinoPlatformActions
 import hd.kinoshka.app.ui.tv.rememberTvLayout
 import hd.kinoshka.app.util.log.KLog
@@ -234,8 +243,8 @@ private data class MovieEpisodeSource(
 private const val MOVIE_SOURCE_TIMEOUT_MS = 30_000L
 private const val HDREZKA_SOURCE_TIMEOUT_MS = 45_000L
 private const val RUTUBE_SOURCE_TIMEOUT_MS = 25_000L
-/** Попытки финального резолва: холодный старт успевает догрузить каталог между ними. */
-private const val RESOLVE_MAX_ATTEMPTS = 3
+/** Попытки финального резолва: первичная + [SourceExecutionPolicy.MAX_AUTO_RETRIES] повторов. */
+private val RESOLVE_MAX_ATTEMPTS = 1 + SourceExecutionPolicy.MAX_AUTO_RETRIES
 private const val RESOLVE_RETRY_DELAY_MS = 700L
 /** Пауза перед повтором сетевого каталога Kodik, если кандидаты ещё не приехали. */
 private const val KODIK_CATALOG_RETRY_MS = 600L
@@ -602,6 +611,8 @@ fun MoviePlaybackSelectionScreen(
         // Ручной повтор обязан реально сходить в сеть: иначе после смены Wi-Fi/VPN
         // хост ещё 90 секунд числился «мёртвым» и источник не возвращался.
         HostCooldown.reset()
+        // Явный повтор возвращает доверие источнику и снимает открытый предохранитель.
+        SourceCircuitBreaker.reset(sourceId)
         if (sourceId == PlaybackSources.KODIK) {
             // startKodik игнорирует Loading — сбрасываем состояние перед повтором.
             sourceStatesFlow.update { it - sourceId }
@@ -1006,7 +1017,9 @@ fun MoviePlaybackSelectionScreen(
         }
         // The chosen row can be a single dead provider (expired Alloha token,
         // lazy VideoHub link removed upstream). Try the other playable rows of
-        // the same episode before declaring that no stream exists.
+        // the same episode before declaring that no stream exists. Open circuit
+        // breakers are excluded from automatic fallback; at most
+        // [SourceExecutionPolicy.MAX_AUTO_FALLBACK_ATTEMPTS] alternatives are tried.
         if (result == null) {
             val fallbackOptions = allOptions
                 .asSequence()
@@ -1025,7 +1038,20 @@ fun MoviePlaybackSelectionScreen(
                         { sourceRankForPicker(it.sourceId) }
                     )
                 )
-                .take(4)
+                .filter { candidate ->
+                    if (SourceExecutionPolicy.canAutoFallback(candidate.sourceId)) {
+                        true
+                    } else {
+                        val reason = if (SourceRegistry.descriptor(candidate.sourceId) == null) {
+                            "unknown source"
+                        } else {
+                            "circuit breaker open"
+                        }
+                        KLog.i(TAG, "Pick fallback: skip ${candidate.sourceId} ($reason)")
+                        false
+                    }
+                }
+                .take(SourceExecutionPolicy.MAX_AUTO_FALLBACK_ATTEMPTS)
                 .toList()
             for (fallback in fallbackOptions) {
                 KLog.w(
@@ -1057,10 +1083,17 @@ fun MoviePlaybackSelectionScreen(
     fun resolveAndPlay(option: MoviePickerOption, season: Int, number: Int) {
         // Двойной тап по строке источника: первый резолв уже идёт и сам откроет плеер.
         if (isResolvingStream) return
+        // Ручной выбор — явное доверие источнику: снимаем открытый предохранитель.
+        SourceCircuitBreaker.reset(option.sourceId)
         resolveError = null
         isResolvingStream = true
         resolveJob?.cancel()
         resolveJob = scope.launch {
+            // Одна попытка на пользовательское действие: внутренние retry/fallback
+            // внутри resolvePickWithRetries не создают новых отчётов.
+            val attempt = PlaybackAttemptRuntime.start(option.sourceId, engine = "MPV")
+            val resolveStartMs = System.currentTimeMillis()
+            var handedOff = false
             try {
                 val resolved = resolvePickWithRetries(
                     request = latestRequest.value,
@@ -1072,18 +1105,59 @@ fun MoviePlaybackSelectionScreen(
                     season = season,
                     number = number,
                 )
-                if (pickerDisposed) return@launch
+                val elapsedMs = (System.currentTimeMillis() - resolveStartMs).coerceAtLeast(0L)
+                if (pickerDisposed) {
+                    if (!attempt.isFinished) attempt.finish(PlaybackAttemptOutcome.CANCELLED)
+                    return@launch
+                }
                 if (resolved != null) {
+                    attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+                    if (!resolved.sourceId.equals(attempt.sourceId, ignoreCase = true)) {
+                        // Внутренний fallback выбрал другую строку/источник.
+                        runCatching { attempt.markFallback(attempt.sourceId) }
+                    }
+                    PlaybackAttemptRuntime.handoff(attempt)
+                    handedOff = true
                     onMovieSelected(resolved)
                     onDismissRequest()
                 } else {
                     // Ошибку показываем только после последней попытки.
+                    attempt.stage(
+                        SourceStageResult.failed(
+                            SourceStage.STREAM_RESOLVE,
+                            elapsedMs,
+                            SourceFailure(
+                                attempt.sourceId,
+                                SourceStage.STREAM_RESOLVE,
+                                SourceErrorCode.STREAM_UNAVAILABLE
+                            )
+                        )
+                    )
+                    attempt.finish(PlaybackAttemptOutcome.FAILED)
                     resolveError = "Не удалось получить видеопоток"
                     platformActions.showToast("Не удалось получить видеопоток")
                 }
             } catch (e: CancellationException) {
+                if (!handedOff && !attempt.isFinished) attempt.finish(PlaybackAttemptOutcome.CANCELLED)
                 throw e
             } catch (e: Exception) {
+                if (!handedOff && !attempt.isFinished) {
+                    try {
+                        val elapsedMs = (System.currentTimeMillis() - resolveStartMs).coerceAtLeast(0L)
+                        val failure = PlaybackAttemptRuntime.failureFor(
+                            attempt.sourceId,
+                            SourceStage.STREAM_RESOLVE,
+                            e
+                        )
+                        attempt.stage(
+                            SourceStageResult.failed(SourceStage.STREAM_RESOLVE, elapsedMs, failure)
+                        )
+                        attempt.finish(PlaybackAttemptOutcome.FAILED)
+                    } catch (cancel: CancellationException) {
+                        if (!attempt.isFinished) attempt.finish(PlaybackAttemptOutcome.CANCELLED)
+                        throw cancel
+                    }
+                }
                 if (!pickerDisposed) {
                     resolveError = "Ошибка при запуске плеера: ${e.message}"
                     KLog.w(TAG, "resolveAndPlay failed", e)
@@ -1101,6 +1175,8 @@ fun MoviePlaybackSelectionScreen(
         if (isResolvingStream) return
         val deferredHost = if (ignoreDeferred) null else onDeferredPlay
         if (deferredHost != null) {
+            // Ручной выбор — явное доверие источнику: снимаем открытый предохранитель.
+            SourceCircuitBreaker.reset(option.sourceId)
             // Snapshot before dismissal: the picker's source states stop updating once the
             // player replaces this screen, and the resolver must see the data the user tapped.
             val requestSnapshot = latestRequest.value
@@ -1342,6 +1418,10 @@ fun MoviePlaybackSelectionScreen(
                                     directParses = emptyList()
                                     kodikCandidates = emptyList()
                                     bulkStarted = false
+                                    // Явный повторный поиск: снимаем cooldown хостов
+                                    // и предохранители источников.
+                                    HostCooldown.reset()
+                                    SourceCircuitBreaker.resetAll()
                                     startPendingSources()
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)

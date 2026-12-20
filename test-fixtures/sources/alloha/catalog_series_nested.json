@@ -1,0 +1,76 @@
+{
+  "status": "success",
+  "data": {
+    "name": "Fixture Series",
+    "translation_iframe": {
+      "80": {
+        "name": "Озвучка A",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-series-header&translation=80&token=fixture-token-series-header"
+      }
+    },
+    "seasons": {
+      "2": {
+        "season": 2,
+        "episodes": {
+          "1": {
+            "episode": 1,
+            "title": "Fixture Episode 3",
+            "translation": {
+              "80": {
+                "translation": "Озвучка A",
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-a&translation=80&season=2&episode=1&token=fixture-token-s2e1-a"
+              },
+              "93": {
+                "translation": "none",
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-orig&translation=93&season=2&episode=1&token=fixture-token-s2e1-o"
+              }
+            }
+          }
+        }
+      },
+      "1": {
+        "season": 1,
+        "episodes": {
+          "2": {
+            "episode": 2,
+            "title": "Fixture Episode 2",
+            "translation": {
+              "80": {
+                "translation": "Озвучка A",
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-s1e2-a&translation=80&season=1&episode=2&token=fixture-token-s1e2-a"
+              },
+              "93": {
+                "translation": "null",
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-s1e2-orig&translation=93&season=1&episode=2&token=fixture-token-s1e2-o"
+              }
+            }
+          },
+          "01": {
+            "episode": 1,
+            "title": "Fixture Episode 1",
+            "translation": {
+              "80": {
+                "translation": "Озвучка A",
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-a&translation=80&season=1&episode=1&token=fixture-token-s1e1-a"
+              }
+            }
+          },
+          "1": {
+            "episode": 1,
+            "title": "Fixture Episode 1",
+            "translation": {
+              "80": {
+                "translation": "Озвучка A",
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-a&translation=80&season=1&episode=1&token=fixture-token-s1e1-a"
+              },
+              "93": {
+                "translation": "Не требуется",
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-orig&translation=93&season=1&episode=1&token=fixture-token-s1e1-o"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1874,3 +1874,212 @@ mod tests {
         assert_eq!(rank("{}", "[]"), "[]");
     }
 }
+
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    fn fixtures_root() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("test-fixtures")
+    }
+
+    fn read_fixture(relative: &str) -> String {
+        let path = fixtures_root().join(relative);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "Не удалось прочитать фикстуру '{}' ({}): {}",
+                relative,
+                path.display(),
+                error
+            )
+        })
+    }
+
+    fn load_expected() -> Value {
+        serde_json::from_str(&read_fixture("parity/kodik/expected.json"))
+            .expect("parity/kodik/expected.json должен быть валидным JSON")
+    }
+
+    #[test]
+    fn parse_candidates_fixtures_match_shared_golden() {
+        let expected = load_expected();
+        let fixtures = expected["parseCandidates"]
+            .as_object()
+            .expect("parseCandidates должен быть объектом");
+        assert_eq!(fixtures.len(), 3, "ожидались 3 Kodik-фикстуры поиска");
+
+        for (name, want) in fixtures {
+            let body = read_fixture(&format!("sources/kodik/{name}"));
+            let parsed: Value =
+                serde_json::from_str(&parse_candidates_json(&body)).expect("валидный JSON");
+            assert_eq!(&parsed, want, "{name}: parse_candidates_json");
+
+            let typed = parse_candidates(&body);
+            assert_eq!(
+                typed.len(),
+                want.as_array().expect("массив кандидатов").len(),
+                "{name}: количество кандидатов"
+            );
+
+            let results = serde_json::from_str::<Value>(&body)
+                .expect("валидный JSON фикстуры")["results"]
+                .clone();
+            let from_items: Value =
+                serde_json::from_str(&parse_candidates_from_items_json(&results.to_string()))
+                    .expect("валидный JSON");
+            assert_eq!(&from_items, want, "{name}: parse_candidates_from_items_json");
+        }
+    }
+
+    #[test]
+    fn normalize_helpers_match_shared_golden() {
+        let expected = load_expected();
+        let titles = expected["normalizeTitle"]
+            .as_array()
+            .expect("normalizeTitle должен быть массивом");
+        assert!(!titles.is_empty());
+        for case in titles {
+            let raw = case["raw"].as_str().expect("raw");
+            let want = case["expected"].as_str().expect("expected");
+            assert_eq!(normalize_title(raw), want, "normalize_title({raw:?})");
+        }
+
+        let imdbs = expected["normalizeImdb"]
+            .as_array()
+            .expect("normalizeImdb должен быть массивом");
+        assert!(!imdbs.is_empty());
+        for case in imdbs {
+            let raw = case["raw"].as_str();
+            let want = case["expected"].as_str();
+            assert_eq!(
+                normalize_imdb(raw).as_deref(),
+                want,
+                "normalize_imdb({raw:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn rank_and_accepted_fixtures_match_shared_golden() {
+        let expected = load_expected();
+        let requests: Value =
+            serde_json::from_str(&read_fixture("parity/kodik/rank_requests.json"))
+                .expect("rank_requests.json должен быть валидным JSON");
+        let cases = requests["cases"].as_array().expect("cases массив");
+        assert!(!cases.is_empty());
+
+        let parse_golden = expected["parseCandidates"]
+            .as_object()
+            .expect("parseCandidates объект");
+        let rank_golden = expected["rankCases"]
+            .as_object()
+            .expect("rankCases объект");
+        assert_eq!(cases.len(), rank_golden.len(), "количество rank-кейсов");
+
+        for case in cases {
+            let id = case["id"].as_str().expect("id");
+            let fixture = case["fixture"].as_str().expect("fixture");
+            let body = read_fixture(fixture);
+            let fixture_name = fixture.rsplit('/').next().expect("имя фикстуры");
+            let parsed_golden = parse_golden
+                .get(fixture_name)
+                .unwrap_or_else(|| panic!("{id}: нет parseCandidates для {fixture_name}"));
+            let by_index: HashMap<u64, Value> = parsed_golden
+                .as_array()
+                .expect("массив кандидатов")
+                .iter()
+                .map(|candidate| {
+                    (
+                        candidate["sourceIndex"].as_u64().expect("sourceIndex"),
+                        candidate.clone(),
+                    )
+                })
+                .collect();
+
+            let candidates_json = parse_candidates_json(&body);
+            let request_json = case["request"].to_string();
+            let want = rank_golden
+                .get(id)
+                .unwrap_or_else(|| panic!("rankCases не содержит {id}"));
+
+            let expected_from_indexes = |key: &str| -> Value {
+                let indexes = want[key]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{id}: {key} должен быть массивом"));
+                Value::Array(
+                    indexes
+                        .iter()
+                        .map(|index| {
+                            let source_index = index.as_u64().expect("sourceIndex");
+                            by_index
+                                .get(&source_index)
+                                .unwrap_or_else(|| {
+                                    panic!("{id}: неизвестный sourceIndex {source_index}")
+                                })
+                                .clone()
+                        })
+                        .collect(),
+                )
+            };
+
+            let accepted_json = match case.get("origin").and_then(Value::as_str) {
+                Some(origin) => {
+                    accepted_candidates_json(&request_json, &candidates_json, origin)
+                }
+                None => accepted_candidates(&request_json, &candidates_json),
+            };
+            let accepted: Value =
+                serde_json::from_str(&accepted_json).expect("accepted candidates JSON");
+            assert_eq!(
+                accepted,
+                expected_from_indexes("acceptedSourceIndexes"),
+                "{id}: accepted"
+            );
+
+            let ranked_json = rank(&request_json, &candidates_json);
+            let ranked: Value =
+                serde_json::from_str(&ranked_json).expect("ranked candidates JSON");
+            assert_eq!(ranked, expected_from_indexes("rankSourceIndexes"), "{id}: rank");
+            assert_eq!(
+                rank_json(&request_json, &candidates_json),
+                ranked_json,
+                "{id}: rank_json alias"
+            );
+        }
+    }
+
+    #[test]
+    fn broken_and_empty_inputs_are_safe() {
+        let expected = load_expected();
+        let edge = &expected["edgeCases"];
+
+        let expired = read_fixture(
+            edge["expiredResponse"]["fixture"]
+                .as_str()
+                .expect("expired fixture"),
+        );
+        assert!(parse_candidates(&expired).is_empty());
+        assert_eq!(parse_candidates_json(&expired), "[]");
+
+        for key in ["malformedJson", "emptyString", "resultsNull"] {
+            let input = edge[key]["input"].as_str().expect("input");
+            assert!(parse_candidates(input).is_empty(), "{key}");
+            assert_eq!(parse_candidates_json(input), "[]", "{key}");
+            assert_eq!(parse_candidates_from_items_json(input), "[]", "{key}");
+        }
+
+        assert!(parse_candidates(r#"{"results":{}}"#).is_empty());
+        assert!(parse_candidates("[]").is_empty());
+        assert!(accepted_candidates_typed("not json", "not json").is_empty());
+        assert!(rank_typed("", "").is_empty());
+        assert_eq!(rank("{}", "[]"), "[]");
+        assert_eq!(normalize_title("???"), "");
+        assert_eq!(normalize_imdb(None), None);
+        assert_eq!(normalize_imdb(Some("not-numeric")), None);
+    }
+}

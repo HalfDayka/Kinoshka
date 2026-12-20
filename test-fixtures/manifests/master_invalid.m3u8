@@ -1,0 +1,4 @@
+this is not an HLS playlist
+garbage line without any HLS header
+BANDWIDTH=not-a-number,RESOLUTION=
+https://cdn.fixture.invalid/hls/invalid/broken.m3u8

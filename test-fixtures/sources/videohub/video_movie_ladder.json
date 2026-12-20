@@ -1,0 +1,14 @@
+{
+  "sources": {
+    "mpeg2kUrl": " https://cdn.fixture.invalid/videohub/movie/2160.mp4 ",
+    "mpeg4kUrl": "https://cdn.fixture.invalid/videohub/movie/1440-first.mp4",
+    "mpegQhdUrl": "https://cdn.fixture.invalid/videohub/movie/1440-second.mp4",
+    "mpegFullHdUrl": "http://cdn.fixture.invalid/videohub/movie/1080-insecure.mp4",
+    "mpegHighUrl": "HTTPS://cdn.fixture.invalid/videohub/movie/720.mp4",
+    "mpegMediumUrl": "https://cdn.fixture.invalid/videohub/movie/480.mp4",
+    "mpegLowUrl": "",
+    "mpegLowestUrl": "https://cdn.fixture.invalid/videohub/movie/240.mp4",
+    "mpegTinyUrl": "https://cdn.fixture.invalid/videohub/movie/144.mp4",
+    "mpegUnknownUrl": "https://cdn.fixture.invalid/videohub/movie/unknown.mp4"
+  }
+}

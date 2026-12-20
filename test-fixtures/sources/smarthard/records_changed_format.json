@@ -1,0 +1,13 @@
+{
+  "data": [
+    {
+      "id": 1,
+      "anime_id": 501,
+      "episode": 1,
+      "kind": "озвучка",
+      "language": "russian",
+      "author": "Fixture Wrapped",
+      "url": "https://cdn.fixture.invalid/media/fixture-wrapped.mp4"
+    }
+  ]
+}

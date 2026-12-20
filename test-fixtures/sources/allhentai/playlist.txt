@@ -1,0 +1,26 @@
+[
+  {
+    "title": "episode1",
+    "file": "https://cdn.fixture.invalid/allhentai/fixture-720p/1.mp4"
+  },
+  {
+    "title": "Episode 2",
+    "file": "https://cdn.fixture.invalid/allhentai/fixture-1080p/2.mp4"
+  },
+  {
+    "title": "   ",
+    "file": "https://cdn.fixture.invalid/allhentai/fixture-3.mp4"
+  },
+  {
+    "title": "Relative",
+    "file": "/relative/fixture-4.mp4"
+  },
+  {
+    "title": "Missing file"
+  },
+  "not-an-object",
+  {
+    "title": "Episode 6",
+    "file": "https://cdn.fixture.invalid/allhentai/fixture-720p-1080p/6.mp4"
+  }
+]

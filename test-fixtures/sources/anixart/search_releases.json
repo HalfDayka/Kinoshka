@@ -1,0 +1,31 @@
+{
+  "code": 0,
+  "releases": [
+    {
+      "id": 91001,
+      "title_ru": "Фикстурная сага, провожающая в последний путь",
+      "title_original": "Fixture Saga Long Journey",
+      "title_en": "Fixture Saga: Long Journey",
+      "related": null
+    },
+    {
+      "id": 91002,
+      "title_ru": "Фикстурная сага, провожающая в последний путь 2",
+      "title_original": "Fixture Saga Long Journey 2",
+      "title_en": "Fixture Saga: Long Journey Season 2"
+    },
+    {
+      "id": 0,
+      "title_ru": "Некорректный релиз без id",
+      "title_original": "Invalid Release"
+    },
+    {
+      "id": 91003,
+      "title_ru": "",
+      "title_original": "Fixture Related Release",
+      "related": {
+        "name_ru": "Фикстурный отдельный релиз"
+      }
+    }
+  ]
+}

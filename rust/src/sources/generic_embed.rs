@@ -1440,3 +1440,119 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::path::PathBuf;
+
+    fn fixtures_root() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("test-fixtures")
+    }
+
+    fn read_fixture(relative: &str) -> String {
+        let path = fixtures_root().join(relative);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "Не удалось прочитать фикстуру '{}' ({}): {}",
+                relative,
+                path.display(),
+                error
+            )
+        })
+    }
+
+    fn load_expected() -> Value {
+        serde_json::from_str(&read_fixture("parity/collaps/expected.json"))
+            .expect("parity/collaps/expected.json должен быть валидным JSON")
+    }
+
+    #[test]
+    fn collaps_embed_parse_fixtures_match_shared_golden() {
+        let expected = load_expected();
+        let cases = expected["collapsEmbedParse"]
+            .as_array()
+            .expect("collapsEmbedParse должен быть массивом");
+        assert!(cases.len() >= 4);
+
+        for case in cases {
+            let id = case["id"].as_str().expect("id");
+            let fixture = case["fixture"].as_str().expect("fixture");
+            let html = read_fixture(fixture);
+            let type_name = case["typeName"].as_str().expect("typeName");
+            let headers_json = case["headers"].to_string();
+            let qualities_json = case["qualities"].to_string();
+
+            let actual = collaps_embed_parse(type_name, &headers_json, &qualities_json, &html);
+            match &case["expected"] {
+                Value::Null => assert!(actual.is_none(), "{id}: ожидался None"),
+                want => {
+                    let json = actual.unwrap_or_else(|| panic!("{id}: ожидался SourceParse"));
+                    let value: Value =
+                        serde_json::from_str(&json).expect("валидный SourceParse JSON");
+                    assert_eq!(&value, want, "{id}: collaps_embed_parse");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parse_generic_embed_fixtures_match_shared_golden() {
+        let expected = load_expected();
+        let cases = expected["genericEmbed"]
+            .as_array()
+            .expect("genericEmbed должен быть массивом");
+        assert!(cases.len() >= 3);
+
+        for case in cases {
+            let id = case["id"].as_str().expect("id");
+            let fixture = case["fixture"].as_str().expect("fixture");
+            let html = read_fixture(fixture);
+            let source_name = case["sourceName"].as_str().expect("sourceName");
+            let dub_id_prefix = case["dubIdPrefix"].as_str().expect("dubIdPrefix");
+            let embed_url = case["embedUrl"].as_str().expect("embedUrl");
+            let headers_json = case["headers"].to_string();
+
+            let actual =
+                parse_generic_embed(source_name, dub_id_prefix, embed_url, &html, &headers_json);
+            match &case["expected"] {
+                Value::Null => assert!(actual.is_none(), "{id}: ожидался None"),
+                want => {
+                    let json = actual.unwrap_or_else(|| panic!("{id}: ожидался SourceParse"));
+                    let value: Value =
+                        serde_json::from_str(&json).expect("валидный SourceParse JSON");
+                    assert_eq!(&value, want, "{id}: parse_generic_embed");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn broken_and_empty_inputs_are_safe() {
+        assert!(collaps_embed_parse("collaps", "{}", "{}", "").is_none());
+        assert!(collaps_embed_parse("collaps", "{}", "not json", "<html></html>").is_none());
+        assert!(parse_generic_embed("custom", "p|", "", "", "{}").is_none());
+        assert!(parse_generic_embed(
+            "custom",
+            "p|",
+            "https://embed.example/",
+            "<html>nothing</html>",
+            "{}"
+        )
+        .is_none());
+
+        let html = r#"<script>makePlayer({source:{hls:"https://cdn.example/m.m3u8"}});</script>"#;
+        let json = collaps_embed_parse(
+            "collaps",
+            "not json",
+            r#"{"Auto":"https://cdn.example/m.m3u8"}"#,
+            html,
+        )
+        .expect("парсинг с битыми headers");
+        let value: Value = serde_json::from_str(&json).expect("валидный JSON");
+        assert_eq!(value["headers"], serde_json::json!({}));
+    }
+}

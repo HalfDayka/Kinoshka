@@ -1,0 +1,54 @@
+{
+  "results": {
+    "episodes": [
+      {
+        "id": "fixture-series-3",
+        "title": "Fixture Series 3",
+        "url": "https://hentflix.fixture.invalid/episode/fixture-series-3",
+        "year": 2024
+      },
+      {
+        "id": "fixture-series-1",
+        "title": "Fixture Series 1",
+        "url": "https://hentflix.fixture.invalid/episode/fixture-series-1",
+        "year": 2024
+      },
+      {
+        "id": "fixture-series-2",
+        "title": "Fixture Series 2",
+        "url": "https://hentflix.fixture.invalid/episode/fixture-series-2",
+        "year": 2024
+      },
+      {
+        "id": "fixture-exact",
+        "title": "Fixture Exact",
+        "url": "https://hentflix.fixture.invalid/episode/fixture-exact",
+        "year": 2021
+      },
+      {
+        "id": "fixture-exact-2",
+        "title": "Fixture Exact 2",
+        "url": "https://hentflix.fixture.invalid/episode/fixture-exact-2",
+        "year": 2022
+      },
+      {
+        "id": "fixture-year-2019",
+        "title": "Fixture Year (2019)",
+        "url": "https://hentflix.fixture.invalid/episode/fixture-year-2019",
+        "year": 2019
+      },
+      {
+        "id": "fixture-year-2024",
+        "title": "Fixture Year (2024)",
+        "url": "https://hentflix.fixture.invalid/episode/fixture-year-2024",
+        "year": 2024
+      },
+      {
+        "id": "fixture-other",
+        "title": "Fixture Other",
+        "url": "https://hentflix.fixture.invalid/episode/fixture-other",
+        "year": 2020
+      }
+    ]
+  }
+}

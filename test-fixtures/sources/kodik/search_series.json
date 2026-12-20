@@ -1,0 +1,66 @@
+{
+  "results": [
+    {
+      "type": "foreign-serial",
+      "link": "https://player.fixture.invalid/video/2001/a/720p",
+      "title": "Fixture Series",
+      "translation": {"id": "201", "title": "Fixture Voice", "type": "voice"},
+      "material_data": {
+        "kinopoisk_id": "500020",
+        "imdb_id": "tt5000020",
+        "title": "Fixture Series",
+        "title_orig": "Fixture Series Original",
+        "year": "2023"
+      },
+      "seasons": {
+        "1": {"episodes": {
+          "2": {"link": "https://player.fixture.invalid/seria/2001/s1e2/720p"},
+          "1": {"link": "https://player.fixture.invalid/seria/2001/s1e1/1080p"}
+        }},
+        "2": {"episodes": {
+          "3": {"link": "https://player.fixture.invalid/seria/2001/s2e3/480p"},
+          "4": "https://player.fixture.invalid/seria/2001/s2e4/720p"
+        }}
+      },
+      "episodes": {
+        "5": {"link": "https://player.fixture.invalid/seria/2001/e5/1080p"},
+        "6": "https://player.fixture.invalid/seria/2001/e6/720p"
+      },
+      "specials": {
+        "1": {"link": "https://player.fixture.invalid/seria/2001/sp1/720p"},
+        "2": "https://player.fixture.invalid/seria/2001/sp2/480p"
+      }
+    },
+    {
+      "type": "foreign-serial",
+      "link": "//player.fixture.invalid/video/2001/b/720p",
+      "title": "Fixture Series",
+      "translation": {"id": "202", "title": "Fixture Subtitles", "type": "subtitles"},
+      "material_data": {
+        "kinopoisk_id": "500020",
+        "imdb_id": "tt5000020",
+        "title": "Fixture Series",
+        "year": "2023"
+      },
+      "seasons": {
+        "1": {"episodes": {
+          "1": {"link": "https://player.fixture.invalid/seria/2001b/s1e1/720p"}
+        }}
+      }
+    },
+    {
+      "type": "foreign-serial",
+      "link": "https://player.fixture.invalid/video/2001/c/720p",
+      "title": "Fixture Series Empty",
+      "translation": {"id": "203", "title": "Fixture Broken", "type": "voice"},
+      "material_data": {
+        "kinopoisk_id": "500021",
+        "title": "Fixture Series Empty",
+        "year": "2023"
+      },
+      "seasons": {
+        "1": {"episodes": null}
+      }
+    }
+  ]
+}

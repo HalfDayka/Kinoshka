@@ -1,0 +1,70 @@
+{
+  "results": [
+    {
+      "id": "fixture-film-1001",
+      "title": "Fixture Film (фильм, 2019)",
+      "duration": 7200,
+      "video_url": "https://rutube.fixture.invalid/video/fixture-film-1001/",
+      "is_hidden": false,
+      "is_deleted": false,
+      "is_livestream": false,
+      "is_audio": false,
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "fixture-hidden-1002",
+      "title": "Fixture Hidden (фильм, 2019)",
+      "duration": 7200,
+      "video_url": "https://rutube.fixture.invalid/video/fixture-hidden-1002/",
+      "is_hidden": true,
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "fixture-trailer-1003",
+      "title": "Fixture Film (трейлер, 2019)",
+      "duration": 95,
+      "video_url": "https://rutube.fixture.invalid/video/fixture-trailer-1003/",
+      "movie_meta": {
+        "content_type": "Трейлер"
+      }
+    },
+    {
+      "id": "fixture-deleted-1004",
+      "title": "Fixture Deleted (фильм, 2019)",
+      "duration": 7200,
+      "video_url": "https://rutube.fixture.invalid/video/fixture-deleted-1004/",
+      "is_deleted": true,
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "fixture-series-1005",
+      "title": "Fixture Series (сериал, 2020)",
+      "duration": 2700,
+      "video_url": "https://rutube.fixture.invalid/video/fixture-series-1005/",
+      "is_hidden": false,
+      "movie_meta": {
+        "content_type": "Сериал"
+      }
+    },
+    {
+      "id": "fixture-live-1006",
+      "title": "Fixture Live Stream",
+      "duration": 7200,
+      "video_url": "https://rutube.fixture.invalid/video/fixture-live-1006/",
+      "is_livestream": true
+    },
+    {
+      "id": "fixture-audio-1007",
+      "title": "Fixture Audio Track",
+      "duration": 7200,
+      "video_url": "https://rutube.fixture.invalid/video/fixture-audio-1007/",
+      "is_audio": true
+    }
+  ]
+}

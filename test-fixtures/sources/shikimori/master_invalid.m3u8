@@ -1,0 +1,7 @@
+#EXTM3U
+#EXT-X-VERSION:3
+not-a-stream-inf
+#EXT-X-STREAM-INF:BANDWIDTH=1000
+https://cdn.fixture.invalid/hls/fixture/no-height.m3u8
+#EXT-X-STREAM-INF:RESOLUTION=bad
+https://cdn.fixture.invalid/hls/fixture/bad-height.m3u8

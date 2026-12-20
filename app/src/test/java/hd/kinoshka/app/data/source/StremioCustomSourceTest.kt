@@ -3,6 +3,7 @@ package hd.kinoshka.app.data.source
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -417,5 +418,200 @@ class StremioCustomSourceTest {
         assertNull(StremioAddonResolver.resolveBestParse(stremio(), null, fetch = spy))
         assertNull(StremioAddonResolver.resolveBestParse(stremio(), "junk", fetch = spy))
         assertTrue(!called)
+    }
+
+    // --- inspectManifest: контракт и диагностика ---
+
+    @Test
+    fun `inspect manifest accepts full movie and series addon`() {
+        val check = StremioAddonResolver.inspectManifest(manifestSeries)
+        val manifest = check.manifest!!
+        assertTrue(manifest.hasMovieStream)
+        assertTrue(manifest.hasSeriesStream)
+        assertTrue(manifest.hasSeriesMeta)
+        assertTrue(check.errors.isEmpty())
+        assertTrue(check.warnings.isEmpty())
+        assertTrue(check.issues.isEmpty())
+        assertTrue(check.supported)
+    }
+
+    @Test
+    fun `inspect manifest reports missing id and broken json`() {
+        val noId = StremioAddonResolver.inspectManifest(
+            """{"name":"NoId","version":"1.0.0","resources":["stream"]}"""
+        )
+        assertNull(noId.manifest)
+        assertTrue(noId.errors.any { "id" in it })
+        assertFalse(noId.supported)
+
+        val broken = StremioAddonResolver.inspectManifest("not json")
+        assertNull(broken.manifest)
+        assertTrue(broken.errors.isNotEmpty())
+        assertFalse(broken.supported)
+
+        val blank = StremioAddonResolver.inspectManifest("  ")
+        assertNull(blank.manifest)
+        assertTrue(blank.errors.isNotEmpty())
+    }
+
+    @Test
+    fun `inspect manifest reports missing or empty resources`() {
+        val missing = StremioAddonResolver.inspectManifest(
+            """{"id":"com.ex.none","name":"X","version":"1.0.0"}"""
+        )
+        assertNotNull(missing.manifest)
+        assertTrue(missing.errors.any { "resources" in it.lowercase() })
+        assertFalse(missing.manifest!!.hasMovieStream)
+        assertFalse(missing.supported)
+
+        val empty = StremioAddonResolver.inspectManifest(
+            """{"id":"com.ex.empty","name":"X","version":"1.0.0","resources":[]}"""
+        )
+        assertTrue(empty.errors.any { "resources" in it.lowercase() })
+        assertFalse(empty.supported)
+
+        val catalogOnly = StremioAddonResolver.inspectManifest(manifestCatalogOnly)
+        assertTrue(catalogOnly.errors.any { "stream" in it.lowercase() })
+        assertFalse(catalogOnly.manifest!!.hasMovieStream)
+        assertFalse(catalogOnly.supported)
+    }
+
+    @Test
+    fun `inspect manifest warns when movie only addon lacks series`() {
+        val check = StremioAddonResolver.inspectManifest(manifestStrings)
+        assertTrue(check.errors.isEmpty())
+        assertTrue(check.warnings.any { "series" in it.lowercase() })
+        assertTrue(check.issues.any { "series" in it.lowercase() })
+        val manifest = check.manifest!!
+        assertTrue(manifest.hasMovieStream)
+        assertFalse(manifest.hasSeriesStream)
+        assertTrue(check.supported)
+    }
+
+    @Test
+    fun `inspect manifest flags idPrefixes without imdb support`() {
+        val raw = """
+            {"id":"com.ex.kitsu","version":"1.0.0","name":"Kitsu",
+             "resources":["stream"],"types":["movie"],"idPrefixes":["kitsu"]}
+        """.trimIndent()
+        val check = StremioAddonResolver.inspectManifest(raw)
+        assertTrue(check.errors.any { "idPrefixes" in it || "IMDb" in it || "tt" in it })
+        assertFalse(check.manifest!!.hasMovieStream)
+        assertFalse(check.manifest!!.hasSeriesStream)
+        assertFalse(check.supported)
+
+        val objectPrefix = StremioAddonResolver.inspectManifest(
+            """{"id":"com.ex.kitsu2","version":"1.0.0","name":"Kitsu",
+                "resources":[{"name":"stream","types":["movie"],"idPrefixes":["kitsu"]}]}"""
+        )
+        assertTrue(objectPrefix.errors.any { "idPrefixes" in it || "IMDb" in it || "tt" in it })
+        assertFalse(objectPrefix.supported)
+    }
+
+    @Test
+    fun `inspect manifest warns series addon without meta`() {
+        val raw = """
+            {"id":"com.ex.nometa","version":"1.0.0","name":"NoMeta",
+             "resources":["stream"],"types":["series"],"idPrefixes":["tt"]}
+        """.trimIndent()
+        val check = StremioAddonResolver.inspectManifest(raw)
+        assertTrue(check.errors.isEmpty())
+        assertTrue(check.warnings.any { "meta" in it.lowercase() })
+        assertTrue(check.manifest!!.hasSeriesStream)
+        assertFalse(check.manifest!!.hasSeriesMeta)
+        assertTrue(check.supported)
+    }
+
+    @Test
+    fun `inspect manifest warns empty version and missing name`() {
+        val check = StremioAddonResolver.inspectManifest(
+            """{"id":"com.ex.min","resources":["stream"],"types":["movie"],"idPrefixes":["tt"]}"""
+        )
+        assertTrue(check.errors.isEmpty())
+        assertTrue(check.warnings.any { "name" in it.lowercase() })
+        assertTrue(check.warnings.any { "version" in it.lowercase() })
+        assertEquals("com.ex.min", check.manifest!!.name)
+
+        val badVersion = StremioAddonResolver.inspectManifest(
+            """{"id":"com.ex.badver","name":"X","version":"v1",
+                "resources":["stream"],"types":["movie"],"idPrefixes":["tt"]}"""
+        )
+        assertTrue(badVersion.errors.isEmpty())
+        assertTrue(badVersion.warnings.any { "version" in it.lowercase() })
+        assertTrue(badVersion.supported)
+    }
+
+    @Test
+    fun `tolerant parseManifest still parses minor issues`() {
+        val m = StremioAddonResolver.parseManifest(
+            """{"id":"com.ex.tolerant","resources":["stream"],"types":["movie"],"idPrefixes":["tt"]}"""
+        )!!
+        assertEquals("com.ex.tolerant", m.name)
+        assertTrue(m.hasMovieStream)
+        assertTrue(m.issues.isNotEmpty())
+    }
+
+    // --- Несовместимый манифест: streams не запрашиваются ---
+
+    @Test
+    fun `resolveMovieParse skips incompatible manifest without stream request`() = runBlocking {
+        val urls = mutableListOf<String>()
+        val incompatible = """
+            {"id":"com.ex.kitsu3","version":"1.0.0","name":"Kitsu",
+             "resources":[{"name":"stream","types":["movie"],"idPrefixes":["kitsu"]}]}
+        """.trimIndent()
+        val fetch: suspend (String) -> String? = { url ->
+            urls += url
+            if (url.endsWith("/manifest.json")) {
+                incompatible
+            } else {
+                error("streams must not be requested: $url")
+            }
+        }
+        assertNull(
+            StremioAddonResolver.resolveMovieParse(
+                stremio(endpoint = "https://kitsu.example.com/addon"), "tt0133093", false, fetch
+            )
+        )
+        assertEquals(1, urls.size)
+        assertTrue(urls.single().endsWith("/manifest.json"))
+    }
+
+    @Test
+    fun `resolveBestParse skips incompatible manifest without stream or meta request`() = runBlocking {
+        val urls = mutableListOf<String>()
+        val noResources = """{"id":"com.ex.bare","version":"1.0.0","name":"Bare"}"""
+        val fetch: suspend (String) -> String? = { url ->
+            urls += url
+            if (url.endsWith("/manifest.json")) noResources else error("must not request: $url")
+        }
+        assertNull(
+            StremioAddonResolver.resolveBestParse(
+                stremio(endpoint = "https://bare.example.com/addon"), "tt0133093",
+                seriesFirst = true, fetch = fetch
+            )
+        )
+        assertTrue(urls.isNotEmpty())
+        assertTrue(urls.all { it.endsWith("/manifest.json") })
+    }
+
+    @Test
+    fun `resolveSeriesParse skips series addon without meta without meta request`() = runBlocking {
+        val urls = mutableListOf<String>()
+        val seriesNoMeta = """
+            {"id":"com.ex.seriesnometa","version":"1.0.0","name":"SeriesNoMeta",
+             "resources":["stream"],"types":["series"],"idPrefixes":["tt"]}
+        """.trimIndent()
+        val fetch: suspend (String) -> String? = { url ->
+            urls += url
+            if (url.endsWith("/manifest.json")) seriesNoMeta else error("must not request: $url")
+        }
+        assertNull(
+            StremioAddonResolver.resolveSeriesParse(
+                stremio(endpoint = "https://nometa.example.com/addon"), "tt0903747", fetch
+            )
+        )
+        assertEquals(1, urls.size)
+        assertTrue(urls.single().endsWith("/manifest.json"))
     }
 }

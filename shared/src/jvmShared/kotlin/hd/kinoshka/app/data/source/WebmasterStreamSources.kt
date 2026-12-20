@@ -107,6 +107,26 @@ object WebmasterStreamSources {
         // of this object's browser UA. A mismatch surfaces as HTTP 410 on every segment.
         val masterUa = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
         val master = fetchHtml(masterUrl, headers["Referer"], masterUa) ?: return@withContext null
+        val parsedMaster = parseCollapsMaster(masterUrl, master)
+        val audio = parsedMaster.audioUris.getOrNull(audioIndex) ?: parsedMaster.audioUris.firstOrNull()
+        val built = buildCollapsMasterLadder(parsedMaster, audioIndex) ?: return@withContext null
+        collapsLadderCache[key] = LadderCacheEntry(built, System.currentTimeMillis())
+        KLog.i(TAG, "collaps quality ladder: ${built.keys} audio=$audioIndex edl=${audio != null}")
+        built
+    }
+
+    /** Public for unit tests: Collaps master audio renditions and first-wins video variants. */
+    data class CollapsMaster(
+        val audioUris: List<String>,
+        val variants: Map<String, String>
+    )
+
+    /**
+     * Public for unit tests. Pure parse of a Collaps master playlist: audio URIs prefer the
+     * "audio0" group, skip "failover" groups, and only fall back to every audio group when both
+     * are absent. Video variants are keyed by "${height}p"; the first URL per label wins.
+     */
+    fun parseCollapsMaster(masterUrl: String, master: String): CollapsMaster {
         val lines = master.lines()
         val audioMedia = lines.mapNotNull { line ->
             if (!line.startsWith("#EXT-X-MEDIA:") || !line.contains("TYPE=AUDIO")) return@mapNotNull null
@@ -123,7 +143,6 @@ object WebmasterStreamSources {
         val audioUris = audioMedia.filter { it.first == "audio0" }.map { it.second }.ifEmpty {
             audioMedia.filterNot { it.first.contains("failover", ignoreCase = true) }.map { it.second }
         }.ifEmpty { audioMedia.map { it.second } }
-        val audio = audioUris.getOrNull(audioIndex) ?: audioUris.firstOrNull()
         val variants = LinkedHashMap<String, String>()
         for (index in lines.indices) {
             val line = lines[index]
@@ -138,25 +157,42 @@ object WebmasterStreamSources {
             // Master lists cdnr first and x-bc failover second for the same resolution.
             if (label !in variants) variants[label] = absolute
         }
-        if (variants.isEmpty()) return@withContext null
+        return CollapsMaster(audioUris = audioUris, variants = variants)
+    }
+
+    /**
+     * Public for unit tests. Builds the descending-quality mpv EDL ladder for the selected
+     * audio rendition (out-of-range [audioIndex] falls back to the first audio URI). Returns
+     * null when the master has no video variant.
+     */
+    fun buildCollapsMasterLadder(
+        masterUrl: String,
+        master: String,
+        audioIndex: Int
+    ): LinkedHashMap<String, String>? = buildCollapsMasterLadder(parseCollapsMaster(masterUrl, master), audioIndex)
+
+    private fun buildCollapsMasterLadder(
+        parsed: CollapsMaster,
+        audioIndex: Int
+    ): LinkedHashMap<String, String>? {
+        if (parsed.variants.isEmpty()) return null
+        val audio = parsed.audioUris.getOrNull(audioIndex) ?: parsed.audioUris.firstOrNull()
         // mpv forwards the active User-Agent/http-header-fields to requests inside edl://
         // (verified on-device). The old master-only path failed: mpv's HLS demuxer could not
         // parse the provider master, while the private variant + audio playlists work.
-        val ordered = variants.entries
+        val ordered = parsed.variants.entries
             .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
         val built = LinkedHashMap<String, String>()
         for ((label, videoUrl) in ordered) built[label] = collapsEdl(videoUrl, audio)
-        if (built.isEmpty()) return@withContext null
-        collapsLadderCache[key] = LadderCacheEntry(built, System.currentTimeMillis())
-        KLog.i(TAG, "collaps quality ladder: ${built.keys} audio=$audioIndex edl=${audio != null}")
-        built
+        return built.ifEmpty { null }
     }
 
     /**
      * mpv EDL with two independent HLS streams (video-only variant + one audio rendition).
      * The `%n%` fixed-length form keeps the signed query strings (`&`, `;`-free) intact.
+     * Public for parity tests; also used by [buildCollapsMasterLadder].
      */
-    private fun collapsEdl(videoUrl: String, audioUrl: String?): String {
+    fun collapsEdl(videoUrl: String, audioUrl: String?): String {
         // Native first; null leaves the assembly to the Kotlin fallback.
         WebmasterNative.collapsEdl(videoUrl, audioUrl)?.let { return it }
         if (audioUrl.isNullOrBlank()) return videoUrl
@@ -266,6 +302,10 @@ object WebmasterStreamSources {
 
     private val VIDEOCDN_FILES_REGEX = Regex("""id="files"\s+value="([^"]*)"""")
 
+    /** Public for unit tests: the embed's `id="files"` value payload, or null when absent. */
+    fun extractVideocdnFilesValue(html: String): String? =
+        VIDEOCDN_FILES_REGEX.find(html.replace("\n", ""))?.groupValues?.get(1)
+
     /**
      * Parsed videocdn `files` payload: per translation id, one ladder under the null key
      * (movie) or one ladder per "s_e" folder id (series).
@@ -293,8 +333,7 @@ object WebmasterStreamSources {
                     KLog.w(TAG, "videocdn: embed fetch failed for kp=$kinopoiskId")
                     continue
                 }
-                val filesValue = VIDEOCDN_FILES_REGEX.find(embedHtml.replace("\n", ""))
-                    ?.groupValues?.get(1)
+                val filesValue = extractVideocdnFilesValue(embedHtml)
                 if (filesValue == null) {
                     KLog.w(TAG, "videocdn: files payload not found in embed for kp=$kinopoiskId")
                     continue

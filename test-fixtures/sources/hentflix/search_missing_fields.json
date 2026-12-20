@@ -1,0 +1,36 @@
+{
+  "results": {
+    "episodes": [
+      {
+        "id": "fixture-no-url",
+        "title": "Fixture No Url"
+      },
+      {
+        "id": "fixture-relative-url",
+        "title": "Fixture Relative Url",
+        "url": "/episode/fixture-relative-url"
+      },
+      {
+        "id": "fixture-blank-url",
+        "title": "Fixture Blank Url",
+        "url": "   "
+      },
+      {
+        "id": "fixture-missing-title",
+        "url": "https://hentflix.fixture.invalid/episode/fallback-slug"
+      },
+      {
+        "id": "fixture-blank-title",
+        "title": "   ",
+        "url": "https://hentflix.fixture.invalid/episode/blank-title"
+      },
+      "not-an-object",
+      null,
+      {
+        "id": "fixture-trimmed",
+        "title": "  Fixture Trimmed  ",
+        "url": "  https://hentflix.fixture.invalid/episode/trimmed  "
+      }
+    ]
+  }
+}

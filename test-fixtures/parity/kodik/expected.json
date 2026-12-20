@@ -1,0 +1,368 @@
+{
+  "comparedFields": {
+    "parseCandidates": [
+      "sourceIndex",
+      "kinopoiskId",
+      "imdbId",
+      "title",
+      "originalTitle",
+      "year",
+      "kind",
+      "translationId",
+      "translationTitle",
+      "topLevelPlayerUrl",
+      "seasons",
+      "episodes[].seasonNumber",
+      "episodes[].episodeNumber",
+      "episodes[].title",
+      "episodes[].playerUrl"
+    ],
+    "rankAndAccepted": "Полные нормализованные списки кандидатов: rankCases задают ожидаемый порядок sourceIndex, сами объекты кандидатов берутся из parseCandidates golden.",
+    "normalizeTitle": ["raw", "expected"],
+    "normalizeImdb": ["raw", "expected"]
+  },
+  "normalizeTitle": [
+    { "raw": "  Ёлки,   Палки!  ", "expected": "елки палки" },
+    { "raw": "Project  Hail—Mary", "expected": "project hail mary" },
+    { "raw": "Spider-Man: No Way Home", "expected": "spider man no way home" },
+    { "raw": "Матрица", "expected": "матрица" },
+    { "raw": "123", "expected": "123" },
+    { "raw": "???", "expected": "" },
+    { "raw": "   ", "expected": "" },
+    { "raw": "Ёж", "expected": "еж" },
+    { "raw": "Fixture Film", "expected": "fixture film" },
+    { "raw": "Fixture Specials", "expected": "fixture specials" }
+  ],
+  "normalizeImdb": [
+    { "raw": " TT0133093 ", "expected": "tt0133093" },
+    { "raw": "0133093", "expected": "tt0133093" },
+    { "raw": "tt0133093", "expected": "tt0133093" },
+    { "raw": "TT5000001", "expected": "tt5000001" },
+    { "raw": "tt", "expected": null },
+    { "raw": "", "expected": null },
+    { "raw": "tt0133093x", "expected": null },
+    { "raw": "TT 0133093", "expected": null },
+    { "raw": "tttt123", "expected": null },
+    { "raw": "tt-123", "expected": null },
+    { "raw": null, "expected": null }
+  ],
+  "parseCandidates": {
+    "search_movie.json": [
+      {
+        "sourceIndex": 0,
+        "kinopoiskId": 500001,
+        "imdbId": "tt5000001",
+        "title": "Fixture Film",
+        "originalTitle": "Fixture Film Original",
+        "year": 2024,
+        "kind": "MOVIE",
+        "translationId": "101",
+        "translationTitle": "Fixture Dub",
+        "topLevelPlayerUrl": "https://player.fixture.invalid/video/1001/a/720p",
+        "seasons": [],
+        "episodes": []
+      },
+      {
+        "sourceIndex": 1,
+        "kinopoiskId": 500001,
+        "imdbId": "tt5000001",
+        "title": "Fixture Film",
+        "originalTitle": null,
+        "year": 2024,
+        "kind": "MOVIE",
+        "translationId": "102",
+        "translationTitle": "Fixture Dub Two",
+        "topLevelPlayerUrl": "https://player.fixture.invalid/video/1001/b/1080p",
+        "seasons": [],
+        "episodes": []
+      },
+      {
+        "sourceIndex": 2,
+        "kinopoiskId": 600002,
+        "imdbId": "tt6000002",
+        "title": "Other Fixture",
+        "originalTitle": null,
+        "year": 2021,
+        "kind": "MOVIE",
+        "translationId": "103",
+        "translationTitle": "Other Dub",
+        "topLevelPlayerUrl": "https://player.fixture.invalid/video/600002/a/480p",
+        "seasons": [],
+        "episodes": []
+      }
+    ],
+    "search_series.json": [
+      {
+        "sourceIndex": 0,
+        "kinopoiskId": 500020,
+        "imdbId": "tt5000020",
+        "title": "Fixture Series",
+        "originalTitle": "Fixture Series Original",
+        "year": 2023,
+        "kind": "SERIES",
+        "translationId": "201",
+        "translationTitle": "Fixture Voice",
+        "topLevelPlayerUrl": "https://player.fixture.invalid/video/2001/a/720p",
+        "seasons": [1, 2],
+        "episodes": [
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/2001/s1e1/1080p"
+          },
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Серия 2",
+            "playerUrl": "https://player.fixture.invalid/seria/2001/s1e2/720p"
+          },
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 5,
+            "title": "Серия 5",
+            "playerUrl": "https://player.fixture.invalid/seria/2001/e5/1080p"
+          },
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 6,
+            "title": "Серия 6",
+            "playerUrl": "https://player.fixture.invalid/seria/2001/e6/720p"
+          },
+          {
+            "seasonNumber": 2,
+            "episodeNumber": 3,
+            "title": "Серия 3",
+            "playerUrl": "https://player.fixture.invalid/seria/2001/s2e3/480p"
+          },
+          {
+            "seasonNumber": 2,
+            "episodeNumber": 4,
+            "title": "Серия 4",
+            "playerUrl": "https://player.fixture.invalid/seria/2001/s2e4/720p"
+          }
+        ]
+      },
+      {
+        "sourceIndex": 1,
+        "kinopoiskId": 500020,
+        "imdbId": "tt5000020",
+        "title": "Fixture Series",
+        "originalTitle": null,
+        "year": 2023,
+        "kind": "SERIES",
+        "translationId": "202",
+        "translationTitle": "Fixture Subtitles",
+        "topLevelPlayerUrl": "https://player.fixture.invalid/video/2001/b/720p",
+        "seasons": [1],
+        "episodes": [
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/2001b/s1e1/720p"
+          }
+        ]
+      },
+      {
+        "sourceIndex": 2,
+        "kinopoiskId": 500021,
+        "imdbId": null,
+        "title": "Fixture Series Empty",
+        "originalTitle": null,
+        "year": 2023,
+        "kind": "SERIES",
+        "translationId": "203",
+        "translationTitle": "Fixture Broken",
+        "topLevelPlayerUrl": "https://player.fixture.invalid/video/2001/c/720p",
+        "seasons": [],
+        "episodes": []
+      }
+    ],
+    "search_fuzzy.json": [
+      {
+        "sourceIndex": 0,
+        "kinopoiskId": 600002,
+        "imdbId": "tt6000002",
+        "title": "Unrelated Fixture Show",
+        "originalTitle": "Unrelated Fixture Show",
+        "year": 2020,
+        "kind": "SERIES",
+        "translationId": null,
+        "translationTitle": null,
+        "topLevelPlayerUrl": "https://player.fixture.invalid/video/600002/a/720p",
+        "seasons": [1],
+        "episodes": [
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/600002/s1e1/720p"
+          }
+        ]
+      },
+      {
+        "sourceIndex": 1,
+        "kinopoiskId": 500010,
+        "imdbId": null,
+        "title": "Fixture Specials",
+        "originalTitle": "Fixture Specials",
+        "year": 2024,
+        "kind": "SERIES",
+        "translationId": null,
+        "translationTitle": null,
+        "topLevelPlayerUrl": "https://player.fixture.invalid/seria/500010/sp-bad/720p",
+        "seasons": [1],
+        "episodes": [
+          {
+            "seasonNumber": 0,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/500010/sp1/720p"
+          },
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/500010/s1e1/720p"
+          }
+        ]
+      },
+      {
+        "sourceIndex": 2,
+        "kinopoiskId": 500011,
+        "imdbId": null,
+        "title": "Fixture Show Specials",
+        "originalTitle": "Fixture Show Specials",
+        "year": 2024,
+        "kind": "SERIES",
+        "translationId": null,
+        "translationTitle": null,
+        "topLevelPlayerUrl": "https://player.fixture.invalid/video/500011/720p",
+        "seasons": [1],
+        "episodes": [
+          {
+            "seasonNumber": 0,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/500011/sp1/720p"
+          },
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/500011/s1e1/720p"
+          },
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/500011/base/720p"
+          }
+        ]
+      },
+      {
+        "sourceIndex": 3,
+        "kinopoiskId": 500012,
+        "imdbId": null,
+        "title": "Fixture Specials",
+        "originalTitle": "Fixture Specials",
+        "year": 2024,
+        "kind": "SERIES",
+        "translationId": null,
+        "translationTitle": null,
+        "topLevelPlayerUrl": "https://player.fixture.invalid/video/500012/720p",
+        "seasons": [1],
+        "episodes": [
+          {
+            "seasonNumber": 0,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/500012/sp1/720p"
+          },
+          {
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1",
+            "playerUrl": "https://player.fixture.invalid/seria/500012/s1e1/720p"
+          }
+        ]
+      }
+    ]
+  },
+  "rankCases": {
+    "movie_kp_imdb_title": {
+      "acceptedSourceIndexes": [0, 1],
+      "rankSourceIndexes": [0, 1, 2]
+    },
+    "movie_title_only": {
+      "acceptedSourceIndexes": [0, 1],
+      "rankSourceIndexes": [0, 1, 2]
+    },
+    "movie_other_title_rejects_foreign": {
+      "acceptedSourceIndexes": [2],
+      "rankSourceIndexes": [2, 0, 1]
+    },
+    "movie_conflicting_imdb_rejects": {
+      "acceptedSourceIndexes": [],
+      "rankSourceIndexes": [0, 1, 2]
+    },
+    "movie_kind_mismatch_rejects": {
+      "acceptedSourceIndexes": [],
+      "rankSourceIndexes": [0, 1, 2]
+    },
+    "series_kp_imdb_title": {
+      "acceptedSourceIndexes": [0, 1],
+      "rankSourceIndexes": [0, 1, 2]
+    },
+    "series_title_only": {
+      "acceptedSourceIndexes": [0, 1],
+      "rankSourceIndexes": [0, 1, 2]
+    },
+    "series_kind_mismatch_rejects": {
+      "acceptedSourceIndexes": [],
+      "rankSourceIndexes": [0, 1, 2]
+    },
+    "series_kp_movie_kind_exact_kp_wins": {
+      "acceptedSourceIndexes": [0, 1],
+      "rankSourceIndexes": [0, 1, 2]
+    },
+    "fuzzy_title_series": {
+      "acceptedSourceIndexes": [1, 3],
+      "rankSourceIndexes": [0, 1, 2, 3]
+    },
+    "fuzzy_kind_movie_mismatch_rejects": {
+      "acceptedSourceIndexes": [],
+      "rankSourceIndexes": [0, 1, 2, 3]
+    },
+    "fuzzy_kp_exact_overrides_title_and_kind": {
+      "acceptedSourceIndexes": [3],
+      "rankSourceIndexes": [3, 0, 1, 2]
+    },
+    "fuzzy_origin_kp_trusts_rows": {
+      "acceptedSourceIndexes": [0, 1, 2, 3],
+      "rankSourceIndexes": [0, 1, 2, 3]
+    }
+  },
+  "edgeCases": {
+    "expiredResponse": {
+      "fixture": "sources/kodik/expired_response.json",
+      "candidates": []
+    },
+    "malformedJson": {
+      "input": "not json",
+      "nativeCandidates": [],
+      "kotlinFallbackThrows": true
+    },
+    "emptyString": {
+      "input": "",
+      "nativeCandidates": [],
+      "kotlinFallbackThrows": true
+    },
+    "resultsNull": {
+      "input": "{\"results\":null}",
+      "nativeCandidates": [],
+      "kotlinFallbackThrows": true
+    }
+  }
+}

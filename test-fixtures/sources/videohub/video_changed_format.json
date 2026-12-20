@@ -1,0 +1,15 @@
+{
+  "sources": [
+    {
+      "quality": "2160p",
+      "url": "https://cdn.fixture.invalid/videohub/changed/2160.mp4"
+    },
+    {
+      "quality": "1080p",
+      "url": "https://cdn.fixture.invalid/videohub/changed/1080.mp4"
+    }
+  ],
+  "qualities": {
+    "1080p": "https://cdn.fixture.invalid/videohub/changed/alt-1080.mp4"
+  }
+}

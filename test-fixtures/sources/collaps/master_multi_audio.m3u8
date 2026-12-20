@@ -1,0 +1,17 @@
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="Озвучка A",LANGUAGE="ru",DEFAULT=YES,AUTOSELECT=YES,CHANNELS="2",URI="audio/ru.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="Озвучка B",LANGUAGE="en",DEFAULT=NO,AUTOSELECT=YES,CHANNELS="2",URI="https://cdn.fixture.invalid/collaps/master/audio/audio_en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="Озвучка C",LANGUAGE="und",DEFAULT=NO,AUTOSELECT=NO,CHANNELS="6",URI="../shared/audio_orig.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0-failover",NAME="Failover A",LANGUAGE="ru",DEFAULT=NO,AUTOSELECT=YES,URI="https://cdn.fixture.invalid/collaps/failover/ru.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="failover",NAME="Failover B",LANGUAGE="en",DEFAULT=NO,AUTOSELECT=YES,URI="https://cdn.fixture.invalid/collaps/failover/en.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Русские",LANGUAGE="ru",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI="subs/ru.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=NO,AUTOSELECT=NO,FORCED=NO,URI="https://cdn.fixture.invalid/collaps/master/subs/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,AVERAGE-BANDWIDTH=5400000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="audio0"
+https://cdn.fixture.invalid/collaps/cdnr/1080p/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,AVERAGE-BANDWIDTH=2700000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="audio0"
+video/720p/index.m3u8
+# duplicate 1080p failover variant (cdnr above must win)
+#EXT-X-STREAM-INF:BANDWIDTH=6100000,AVERAGE-BANDWIDTH=5500000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="audio0"
+https://cdn.fixture.invalid/collaps/x-bc/1080p/index.m3u8

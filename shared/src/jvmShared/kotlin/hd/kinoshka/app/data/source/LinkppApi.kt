@@ -58,6 +58,11 @@ object LinkppApi {
         cache.remove(kinopoiskId)
     }
 
+    /** Сбрасывает весь кэш игроков linkpp (смена сети/VPN, [SourceCacheInvalidator]). */
+    fun evictNetworkSensitive() {
+        cache.clear()
+    }
+
     /**
      * Fetches and caches the provider bundle for [kinopoiskId]. Blocking on purpose: every
      * caller already runs on Dispatchers.IO and the response is a single ~10 KB JSON.

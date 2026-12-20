@@ -1,0 +1,573 @@
+{
+  "comparedFields": {
+    "parseCollapsMakePlayer": [
+      "seasons[].number",
+      "seasons[].episodes[].number",
+      "seasons[].episodes[].hls",
+      "seasons[].episodes[].title",
+      "seasons[].episodes[].audioNames",
+      "seasons[].episodes[].audioOrder",
+      "seasons[].episodes[].mp4",
+      "movieHls",
+      "movieAudio",
+      "movieMp4"
+    ],
+    "collapsEmbedParse": [
+      "sourceName",
+      "url",
+      "headers",
+      "qualities",
+      "voiceRows",
+      "tracks[].dubId",
+      "tracks[].dubTitle",
+      "tracks[].seasonNumber",
+      "tracks[].episodeNumber",
+      "tracks[].title",
+      "tracks[].playerUrl",
+      "tracks[].audioTrackIndex",
+      "ladders",
+      "headersByUrl"
+    ],
+    "parseGenericEmbed": [
+      "sourceName",
+      "url",
+      "headers",
+      "qualities",
+      "voiceRows",
+      "tracks (с dubIdPrefix)",
+      "ladders",
+      "headersByUrl"
+    ],
+    "parseCollapsMaster": [
+      "audioUris",
+      "variants (порядок и URL)"
+    ],
+    "buildCollapsMasterLadder": [
+      "порядок качеств",
+      "EDL-значения для audioIndex 0/1/2/99"
+    ],
+    "collapsEdl": [
+      "fixed-length UTF-8 EDL",
+      "audioUrl null/blank -> videoUrl"
+    ],
+    "videocdnFiles": [
+      "extractVideocdnFilesValue: non-null + prefix",
+      "perTranslation: порядок переводов/папок/качеств и URL"
+    ]
+  },
+  "rustPairs": {
+    "parseCollapsMakePlayer": "rust/src/sources/webmaster.rs::parse_collaps_make_player (WebmasterNative)",
+    "collapsEmbedParse": "rust/src/sources/generic_embed.rs::collaps_embed_parse (GenericEmbedNative.collaps)",
+    "parseGenericEmbed": "rust/src/sources/generic_embed.rs::parse_generic_embed (GenericEmbedNative.parse)",
+    "collapsEdl": "rust/src/sources/webmaster.rs::collaps_edl (WebmasterNative.collapsEdl)",
+    "parseCollapsMaster": null,
+    "buildCollapsMasterLadder": "Kotlin-only разбор master; сборка EDL вызывает Rust collaps_edl",
+    "extractVideocdnFilesValue": null,
+    "parseVideocdnFiles": "rust/src/sources/videocdn.rs::parse_files (VideocdnNative; golden также проверяется в webmaster.rs fixture_tests)"
+  },
+  "notes": [
+    "parseCollapsMaster не имеет отдельной Rust-реализации: в golden зафиксирован Kotlin-разбор master-плейлиста, а EDL-строки в ladders проверяются через Rust collaps_edl.",
+    "extractVideocdnFilesValue — Kotlin-only helper; Rust-пара есть у parseVideocdnFiles (sources/videocdn.rs).",
+    "Для embed_series.html movieMp4 равен первому полю download на странице (эпизод s1e1): это существующее поведение fallback-регулярки в обеих реализациях."
+  ],
+  "parseCollapsMakePlayer": {
+    "embed_series.html": {
+      "parsed": true,
+      "value": {
+        "seasons": [
+          {
+            "number": 1,
+            "episodes": [
+              {
+                "number": 1,
+                "hls": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8",
+                "title": "Серия 1 \"Начало\" [пилот]",
+                "audioNames": ["Озвучка A", "Озвучка B"],
+                "audioOrder": [1, 0],
+                "mp4": "https://cdn.fixture.invalid/collaps/s1e1/1080.mp4"
+              },
+              {
+                "number": 2,
+                "hls": "https://cdn.fixture.invalid/collaps/s1e2/master.m3u8",
+                "title": "Серия 2 {продолжение}",
+                "audioNames": ["Озвучка A"],
+                "audioOrder": [],
+                "mp4": "https://cdn.fixture.invalid/collaps/s1e2/720.mp4?token=fixture&quality=720"
+              }
+            ]
+          },
+          {
+            "number": 2,
+            "episodes": [
+              {
+                "number": 1,
+                "hls": "https://cdn.fixture.invalid/collaps/s2e1/master.m3u8",
+                "title": "Серия 1 (сезон 2)",
+                "audioNames": ["Озвучка B"],
+                "audioOrder": [2],
+                "mp4": null
+              },
+              {
+                "number": 2,
+                "hls": "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8",
+                "title": "Серия \"2\" [финал]",
+                "audioNames": ["Озвучка A", "Озвучка B", "Озвучка C"],
+                "audioOrder": [0, 2, 1],
+                "mp4": "https://cdn.fixture.invalid/collaps/s2e2/1080.mp4"
+              }
+            ]
+          }
+        ],
+        "movieHls": null,
+        "movieAudio": [],
+        "movieMp4": "https://cdn.fixture.invalid/collaps/s1e1/1080.mp4"
+      }
+    },
+    "embed_movie.html": {
+      "parsed": true,
+      "value": {
+        "seasons": [],
+        "movieHls": "https://cdn.fixture.invalid/collaps/movie/master.m3u8",
+        "movieAudio": ["Озвучка A", "Озвучка B"],
+        "movieMp4": "https://cdn.fixture.invalid/collaps/movie/1080.mp4?token=fixture&quality=1080"
+      }
+    },
+    "embed_broken.html": {
+      "parsed": false
+    }
+  },
+  "collapsEmbedParse": [
+    {
+      "id": "embed_series",
+      "fixture": "sources/collaps/embed_series.html",
+      "typeName": "collaps",
+      "headers": { "Referer": "https://api.ortified.ws/" },
+      "qualities": { "Auto": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8" },
+      "expected": {
+        "sourceName": "Collaps",
+        "url": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8",
+        "headers": { "Referer": "https://api.ortified.ws/" },
+        "qualities": { "Auto": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8" },
+        "voiceRows": [],
+        "tracks": [
+          {
+            "dubId": "collaps:0",
+            "dubTitle": "Озвучка A",
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1 \"Начало\" [пилот]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8",
+            "audioTrackIndex": 0
+          },
+          {
+            "dubId": "collaps:1",
+            "dubTitle": "Озвучка B",
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1 \"Начало\" [пилот]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8",
+            "audioTrackIndex": 1
+          },
+          {
+            "dubId": "collaps:0",
+            "dubTitle": "Озвучка A",
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Серия 2 {продолжение}",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s1e2/master.m3u8",
+            "audioTrackIndex": 0
+          },
+          {
+            "dubId": "collaps:0",
+            "dubTitle": "Озвучка B",
+            "seasonNumber": 2,
+            "episodeNumber": 1,
+            "title": "Серия 1 (сезон 2)",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s2e1/master.m3u8",
+            "audioTrackIndex": 0
+          },
+          {
+            "dubId": "collaps:0",
+            "dubTitle": "Озвучка A",
+            "seasonNumber": 2,
+            "episodeNumber": 2,
+            "title": "Серия \"2\" [финал]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8",
+            "audioTrackIndex": 0
+          },
+          {
+            "dubId": "collaps:1",
+            "dubTitle": "Озвучка B",
+            "seasonNumber": 2,
+            "episodeNumber": 2,
+            "title": "Серия \"2\" [финал]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8",
+            "audioTrackIndex": 1
+          },
+          {
+            "dubId": "collaps:2",
+            "dubTitle": "Озвучка C",
+            "seasonNumber": 2,
+            "episodeNumber": 2,
+            "title": "Серия \"2\" [финал]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8",
+            "audioTrackIndex": 2
+          }
+        ],
+        "ladders": {
+          "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8"
+          },
+          "https://cdn.fixture.invalid/collaps/s1e2/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/s1e2/master.m3u8"
+          },
+          "https://cdn.fixture.invalid/collaps/s2e1/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/s2e1/master.m3u8"
+          },
+          "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8"
+          }
+        },
+        "headersByUrl": {}
+      }
+    },
+    {
+      "id": "embed_movie",
+      "fixture": "sources/collaps/embed_movie.html",
+      "typeName": "collaps",
+      "headers": { "Referer": "https://api.ortified.ws/" },
+      "qualities": { "Auto": "https://cdn.fixture.invalid/collaps/movie/master.m3u8" },
+      "expected": {
+        "sourceName": "Collaps",
+        "url": "https://cdn.fixture.invalid/collaps/movie/master.m3u8",
+        "headers": { "Referer": "https://api.ortified.ws/" },
+        "qualities": { "Auto": "https://cdn.fixture.invalid/collaps/movie/master.m3u8" },
+        "voiceRows": [
+          ["Озвучка A", "https://cdn.fixture.invalid/collaps/movie/master.m3u8"]
+        ],
+        "tracks": [],
+        "ladders": {
+          "https://cdn.fixture.invalid/collaps/movie/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/movie/master.m3u8"
+          }
+        },
+        "headersByUrl": {}
+      }
+    },
+    {
+      "id": "embed_broken_raw_hls_fallback",
+      "fixture": "sources/collaps/embed_broken.html",
+      "typeName": "collaps",
+      "headers": { "Referer": "https://api.ortified.ws/" },
+      "qualities": { "Auto": "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8" },
+      "expected": {
+        "sourceName": "Collaps",
+        "url": "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8",
+        "headers": { "Referer": "https://api.ortified.ws/" },
+        "qualities": { "Auto": "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8" },
+        "voiceRows": [
+          ["Collaps", "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8"]
+        ],
+        "tracks": [],
+        "ladders": {
+          "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8"
+          }
+        },
+        "headersByUrl": {}
+      }
+    },
+    {
+      "id": "embed_series_empty_qualities",
+      "fixture": "sources/collaps/embed_series.html",
+      "typeName": "collaps",
+      "headers": { "Referer": "https://api.ortified.ws/" },
+      "qualities": {},
+      "expected": null
+    }
+  ],
+  "genericEmbed": [
+    {
+      "id": "embed_series",
+      "fixture": "sources/collaps/embed_series.html",
+      "sourceName": "myCollaps",
+      "dubIdPrefix": "custom|",
+      "embedUrl": "https://embed.fixture.invalid/collaps/1",
+      "headers": { "Referer": "https://custom.fixture.invalid/" },
+      "expected": {
+        "sourceName": "MyCollaps",
+        "url": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8",
+        "headers": { "Referer": "https://custom.fixture.invalid/" },
+        "qualities": { "Auto": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8" },
+        "voiceRows": [],
+        "tracks": [
+          {
+            "dubId": "custom|collaps:0",
+            "dubTitle": "Озвучка A",
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1 \"Начало\" [пилот]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8",
+            "audioTrackIndex": 0
+          },
+          {
+            "dubId": "custom|collaps:1",
+            "dubTitle": "Озвучка B",
+            "seasonNumber": 1,
+            "episodeNumber": 1,
+            "title": "Серия 1 \"Начало\" [пилот]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8",
+            "audioTrackIndex": 1
+          },
+          {
+            "dubId": "custom|collaps:0",
+            "dubTitle": "Озвучка A",
+            "seasonNumber": 1,
+            "episodeNumber": 2,
+            "title": "Серия 2 {продолжение}",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s1e2/master.m3u8",
+            "audioTrackIndex": 0
+          },
+          {
+            "dubId": "custom|collaps:0",
+            "dubTitle": "Озвучка B",
+            "seasonNumber": 2,
+            "episodeNumber": 1,
+            "title": "Серия 1 (сезон 2)",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s2e1/master.m3u8",
+            "audioTrackIndex": 0
+          },
+          {
+            "dubId": "custom|collaps:0",
+            "dubTitle": "Озвучка A",
+            "seasonNumber": 2,
+            "episodeNumber": 2,
+            "title": "Серия \"2\" [финал]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8",
+            "audioTrackIndex": 0
+          },
+          {
+            "dubId": "custom|collaps:1",
+            "dubTitle": "Озвучка B",
+            "seasonNumber": 2,
+            "episodeNumber": 2,
+            "title": "Серия \"2\" [финал]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8",
+            "audioTrackIndex": 1
+          },
+          {
+            "dubId": "custom|collaps:2",
+            "dubTitle": "Озвучка C",
+            "seasonNumber": 2,
+            "episodeNumber": 2,
+            "title": "Серия \"2\" [финал]",
+            "playerUrl": "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8",
+            "audioTrackIndex": 2
+          }
+        ],
+        "ladders": {
+          "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8"
+          },
+          "https://cdn.fixture.invalid/collaps/s1e2/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/s1e2/master.m3u8"
+          },
+          "https://cdn.fixture.invalid/collaps/s2e1/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/s2e1/master.m3u8"
+          },
+          "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8"
+          }
+        },
+        "headersByUrl": {}
+      }
+    },
+    {
+      "id": "embed_movie",
+      "fixture": "sources/collaps/embed_movie.html",
+      "sourceName": "myCollaps",
+      "dubIdPrefix": "custom|",
+      "embedUrl": "https://embed.fixture.invalid/collaps/movie",
+      "headers": { "Referer": "https://custom.fixture.invalid/" },
+      "expected": {
+        "sourceName": "MyCollaps",
+        "url": "https://cdn.fixture.invalid/collaps/movie/master.m3u8",
+        "headers": { "Referer": "https://custom.fixture.invalid/" },
+        "qualities": { "Auto": "https://cdn.fixture.invalid/collaps/movie/master.m3u8" },
+        "voiceRows": [
+          ["Озвучка A", "https://cdn.fixture.invalid/collaps/movie/master.m3u8"]
+        ],
+        "tracks": [],
+        "ladders": {
+          "https://cdn.fixture.invalid/collaps/movie/master.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/movie/master.m3u8"
+          }
+        },
+        "headersByUrl": {}
+      }
+    },
+    {
+      "id": "embed_broken_raw_hls_fallback",
+      "fixture": "sources/collaps/embed_broken.html",
+      "sourceName": "myCustom",
+      "dubIdPrefix": "custom|",
+      "embedUrl": "https://embed.fixture.invalid/collaps/broken",
+      "headers": { "Referer": "https://custom.fixture.invalid/" },
+      "expected": {
+        "sourceName": "MyCustom",
+        "url": "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8",
+        "headers": { "Referer": "https://custom.fixture.invalid/" },
+        "qualities": { "Auto": "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8" },
+        "voiceRows": [
+          ["MyCustom", "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8"]
+        ],
+        "tracks": [],
+        "ladders": {
+          "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8": {
+            "Auto": "https://cdn.fixture.invalid/collaps/broken/s1e1.m3u8"
+          }
+        },
+        "headersByUrl": {}
+      }
+    }
+  ],
+  "collapsMaster": {
+    "master_multi_audio.m3u8": {
+      "masterUrl": "https://cdn.fixture.invalid/collaps/master/master_multi_audio.m3u8",
+      "audioUris": [
+        "https://cdn.fixture.invalid/collaps/master/audio/ru.m3u8",
+        "https://cdn.fixture.invalid/collaps/master/audio/audio_en.m3u8",
+        "https://cdn.fixture.invalid/collaps/shared/audio_orig.m3u8"
+      ],
+      "variants": [
+        ["1080p", "https://cdn.fixture.invalid/collaps/cdnr/1080p/index.m3u8"],
+        ["720p", "https://cdn.fixture.invalid/collaps/master/video/720p/index.m3u8"]
+      ],
+      "ladderOrder": ["1080p", "720p"],
+      "ladders": {
+        "0": {
+          "1080p": "edl://%57%https://cdn.fixture.invalid/collaps/cdnr/1080p/index.m3u8;!new_stream;%56%https://cdn.fixture.invalid/collaps/master/audio/ru.m3u8",
+          "720p": "edl://%64%https://cdn.fixture.invalid/collaps/master/video/720p/index.m3u8;!new_stream;%56%https://cdn.fixture.invalid/collaps/master/audio/ru.m3u8"
+        },
+        "1": {
+          "1080p": "edl://%57%https://cdn.fixture.invalid/collaps/cdnr/1080p/index.m3u8;!new_stream;%62%https://cdn.fixture.invalid/collaps/master/audio/audio_en.m3u8",
+          "720p": "edl://%64%https://cdn.fixture.invalid/collaps/master/video/720p/index.m3u8;!new_stream;%62%https://cdn.fixture.invalid/collaps/master/audio/audio_en.m3u8"
+        },
+        "2": {
+          "1080p": "edl://%57%https://cdn.fixture.invalid/collaps/cdnr/1080p/index.m3u8;!new_stream;%58%https://cdn.fixture.invalid/collaps/shared/audio_orig.m3u8",
+          "720p": "edl://%64%https://cdn.fixture.invalid/collaps/master/video/720p/index.m3u8;!new_stream;%58%https://cdn.fixture.invalid/collaps/shared/audio_orig.m3u8"
+        },
+        "99": {
+          "1080p": "edl://%57%https://cdn.fixture.invalid/collaps/cdnr/1080p/index.m3u8;!new_stream;%56%https://cdn.fixture.invalid/collaps/master/audio/ru.m3u8",
+          "720p": "edl://%64%https://cdn.fixture.invalid/collaps/master/video/720p/index.m3u8;!new_stream;%56%https://cdn.fixture.invalid/collaps/master/audio/ru.m3u8"
+        }
+      }
+    },
+    "master_invalid.m3u8": {
+      "masterUrl": "https://cdn.fixture.invalid/collaps/master/master_invalid.m3u8",
+      "audioUris": [],
+      "variants": [],
+      "ladderOrder": [],
+      "ladders": null
+    }
+  },
+  "collapsEdl": [
+    {
+      "videoUrl": "https://cdn.fixture.invalid/collaps/cdnr/1080p/index.m3u8",
+      "audioUrl": "https://cdn.fixture.invalid/collaps/master/audio/audio_en.m3u8",
+      "expected": "edl://%57%https://cdn.fixture.invalid/collaps/cdnr/1080p/index.m3u8;!new_stream;%62%https://cdn.fixture.invalid/collaps/master/audio/audio_en.m3u8"
+    },
+    {
+      "videoUrl": "https://cdn.fixture.invalid/collaps/video.m3u8?token=a&b=1",
+      "audioUrl": "https://cdn.fixture.invalid/collaps/audio.m3u8",
+      "expected": "edl://%58%https://cdn.fixture.invalid/collaps/video.m3u8?token=a&b=1;!new_stream;%46%https://cdn.fixture.invalid/collaps/audio.m3u8"
+    },
+    {
+      "videoUrl": "https://cdn.fixture.invalid/collaps/video.m3u8",
+      "audioUrl": null,
+      "expected": "https://cdn.fixture.invalid/collaps/video.m3u8"
+    },
+    {
+      "videoUrl": "https://cdn.fixture.invalid/collaps/video.m3u8",
+      "audioUrl": "  ",
+      "expected": "https://cdn.fixture.invalid/collaps/video.m3u8"
+    },
+    {
+      "videoUrl": "https://cdn.fixture.invalid/collaps/видео.m3u8",
+      "audioUrl": "https://cdn.fixture.invalid/collaps/аудио.m3u8",
+      "expected": "edl://%51%https://cdn.fixture.invalid/collaps/видео.m3u8;!new_stream;%51%https://cdn.fixture.invalid/collaps/аудио.m3u8"
+    }
+  ],
+  "videocdnFiles": {
+    "webmaster_files_movie.html": {
+      "extractPrefix": "{&quot;0&quot;:&quot;&quot;,&quot;615&quot;:",
+      "perTranslation": [
+        {
+          "translationId": "615",
+          "folders": [
+            {
+              "folderKey": "",
+              "ladder": [
+                ["1080p", "https://cdn.fixture.invalid/a/1080.mp4"],
+                ["720p", "https://cdn.fixture.invalid/a/720.mp4"]
+              ]
+            }
+          ]
+        },
+        {
+          "translationId": "616",
+          "folders": [
+            {
+              "folderKey": "",
+              "ladder": [
+                ["720p", "https://cdn.fixture.invalid/b/720.mp4"]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "webmaster_files_series.json": {
+      "perTranslation": [
+        {
+          "translationId": "615",
+          "folders": [
+            {
+              "folderKey": "1_1",
+              "ladder": [
+                ["1080p", "https://cdn.fixture.invalid/series/s1e1/1080.mp4"],
+                ["720p", "https://cdn.fixture.invalid/series/s1e1/720.mp4"]
+              ]
+            },
+            {
+              "folderKey": "1_2",
+              "ladder": [
+                ["1080p", "https://cdn.fixture.invalid/series/s1e2/1080.mp4"]
+              ]
+            },
+            {
+              "folderKey": "2_1",
+              "ladder": [
+                ["1080p", "https://cdn.fixture.invalid/series/s2e1/1080.mp4"]
+              ]
+            }
+          ]
+        },
+        {
+          "translationId": "616",
+          "folders": [
+            {
+              "folderKey": "1_1",
+              "ladder": [
+                ["720p", "https://cdn.fixture.invalid/series/alt/s1e1/720.mp4"]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "webmaster_files_broken.json": {
+      "perTranslation": []
+    }
+  }
+}

@@ -1,0 +1,37 @@
+[
+  {
+    "id": "42",
+    "anime_id": "7.9",
+    "episode": "2.8",
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "Fixture Numeric",
+    "url": "  https://cdn.fixture.invalid/media/fixture-42.mp4?x=1&amp;y=2  "
+  },
+  {
+    "id": 3.9,
+    "anime_id": 8.7,
+    "episode": true,
+    "kind": 7,
+    "language": null,
+    "author": "Fixture Loose Types",
+    "url": "HTTP://video.sibnet.ru.fixture.invalid/shell.php?videoid=43"
+  },
+  {
+    "episode": -4,
+    "url": "https://cdn.fixture.invalid/media/fixture-default.mp4"
+  },
+  {
+    "id": 44,
+    "anime_id": 501,
+    "episode": 0,
+    "kind": "",
+    "language": "",
+    "author": "",
+    "url": ""
+  },
+  null,
+  5,
+  "text",
+  []
+]

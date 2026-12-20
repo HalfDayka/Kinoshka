@@ -1,0 +1,11 @@
+{
+  "code": 0,
+  "episodes": [
+    {
+      "position": 0,
+      "name": "Фильм",
+      "url": "https://cdn.fixture.invalid/movie/720p",
+      "iframe": false
+    }
+  ]
+}

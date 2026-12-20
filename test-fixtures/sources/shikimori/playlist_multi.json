@@ -1,0 +1,61 @@
+{
+  "titleName": "Fixture Shikimori Show",
+  "items": [
+    {
+      "vkId": "vk-fixture-101",
+      "voiceStudio": "Fixture Studio",
+      "voiceType": "Многоголосый",
+      "season": 1,
+      "episode": 1
+    },
+    {
+      "vkId": "vk-fixture-102",
+      "voiceStudio": "Fixture Studio",
+      "voiceType": "Одноголосый",
+      "season": 1,
+      "episode": 2
+    },
+    {
+      "vkId": "vk-fixture-103",
+      "voiceStudio": "Fixture Studio",
+      "voiceType": "Субтитры",
+      "season": 1,
+      "episode": 1
+    },
+    {
+      "vkId": "vk-fixture-104",
+      "voiceStudio": "Fixture Dub Two",
+      "voiceType": "Двухголосый",
+      "season": 2,
+      "episode": 3
+    },
+    {
+      "vkId": "vk-fixture-105",
+      "voiceStudio": "",
+      "voiceType": "Субтитры",
+      "season": 1,
+      "episode": 1
+    },
+    {
+      "vkId": "vk-fixture-106",
+      "voiceStudio": "",
+      "voiceType": "Оригинал",
+      "season": 1,
+      "episode": 1
+    },
+    {
+      "vkId": "vk-fixture-107",
+      "voiceStudio": "",
+      "voiceType": "Неизвестно",
+      "season": 1,
+      "episode": 1
+    },
+    {
+      "vkId": "   ",
+      "voiceStudio": "Fixture Broken",
+      "voiceType": "Многоголосый",
+      "season": 1,
+      "episode": 1
+    }
+  ]
+}

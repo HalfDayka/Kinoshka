@@ -1,6 +1,7 @@
 package hd.kinoshka.app
 
 import android.app.Application
+import android.os.Build
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -24,8 +25,15 @@ class KinoApplication : Application(), ImageLoaderFactory {
         // Диагностика (краш-хендлер + буфер событий + mpv-логи) — как можно раньше,
         // чтобы ловить даже сбои ранней инициализации.
         hd.kinoshka.app.data.diagnostics.AppDiagnostics.init(this)
+        // Конфигурация отчётов о попытках воспроизведения (shared не знает BuildConfig).
+        hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime.configure(
+            BuildConfig.VERSION_NAME,
+            "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
+        )
         // Debug-only loopback control API (`/state`, `/resolve`, `/open`); no-op in release.
         hd.kinoshka.app.debug.DebugBridge.init(this)
+        // Мониторинг смены сети: сбрасывает network-sensitive кэши/breaker и уведомляет плеер.
+        hd.kinoshka.app.data.net.NetworkChangeMonitor.start(this)
 
         // Нативное Rust-ядро: резолверы и turbo-разбор ddbb. libmpv-JNI живёт
         // в общем модуле app.mpvox:mpv-engine и инициализируется KinoMpvLib.

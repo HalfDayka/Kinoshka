@@ -1,0 +1,30 @@
+[
+  {
+    "id": 7101,
+    "alias": "fixture-other",
+    "type": "TV",
+    "year": 2022,
+    "name": {"main": "Other Fixture", "english": "Other Fixture EN"},
+    "episodes": []
+  },
+  {
+    "id": 7102,
+    "alias": "fixture-release",
+    "type": "anime",
+    "year": 2024,
+    "name": {"main": "Fixture Release", "english": "Fixture Release EN"},
+    "episodes": [
+      {"ordinal": 1, "name": "Only Episode", "hls_720": "https://cdn.fixture.invalid/hls/7102/720.m3u8"}
+    ]
+  },
+  {
+    "id": 7103,
+    "alias": "fixture-alt",
+    "type": "serial",
+    "year": 2023,
+    "name": {"main": "Fixture Alt Title", "english": "Fixture Alt English"},
+    "episodes": [
+      {"ordinal": 1, "name": "Alt Episode", "hls_480": "https://cdn.fixture.invalid/hls/7103/480.m3u8"}
+    ]
+  }
+]

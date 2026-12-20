@@ -1,0 +1,69 @@
+{
+  "cases": [
+    {
+      "url": "https://player.fixture.invalid/embed?token_movie=fixture-token",
+      "expected": true,
+      "reason": "token_movie on any invalid host"
+    },
+    {
+      "url": "https://alloha-player.fixture.invalid/embed/42",
+      "expected": true,
+      "reason": "host contains alloha and is not api"
+    },
+    {
+      "url": "https://rotating-host.fixture.invalid/player/embed?translation=80&token=fixture-token",
+      "expected": true,
+      "reason": "rotating host with player path, translation and token"
+    },
+    {
+      "url": "https://x.stravers.live.fixture.invalid/embed/7",
+      "expected": true,
+      "reason": "stravers.live marker inside invalid host"
+    },
+    {
+      "url": "https://player.fixture.invalid/hls/master.m3u8?token_movie=fixture-token",
+      "expected": false,
+      "reason": "m3u8 media URL"
+    },
+    {
+      "url": "https://alloha.fixture.invalid/video/movie.mp4?token_movie=fixture-token",
+      "expected": false,
+      "reason": "mp4 media URL"
+    },
+    {
+      "url": "https://alloha.fixture.invalid/player/manifest?token_movie=fixture-token",
+      "expected": false,
+      "reason": "manifest path"
+    },
+    {
+      "url": "https://api.alloha.fixture.invalid/player?translation=80&token=fixture-token",
+      "expected": false,
+      "reason": "api.alloha catalog host"
+    },
+    {
+      "url": "https://cdn.fixture.invalid/player?translation=80&token=fixture-token",
+      "expected": false,
+      "reason": "media CDN host with player path"
+    },
+    {
+      "url": "https://stream.fixture.invalid/player?translation=80&token=fixture-token",
+      "expected": false,
+      "reason": "stream host with player path"
+    },
+    {
+      "url": "",
+      "expected": false,
+      "reason": "empty string"
+    },
+    {
+      "url": "   ",
+      "expected": false,
+      "reason": "whitespace only"
+    },
+    {
+      "url": "player.fixture.invalid/no-scheme?translation=80&token=fixture-token",
+      "expected": false,
+      "reason": "relative player URL without host"
+    }
+  ]
+}

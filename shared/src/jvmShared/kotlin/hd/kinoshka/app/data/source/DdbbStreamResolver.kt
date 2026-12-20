@@ -828,6 +828,18 @@ object DdbbStreamResolver {
         allohaHarvestCache.clear()
     }
 
+    /**
+     * Drops all network-sensitive caches of the ddbb pipeline (resolved streams,
+     * Alloha harvest tokens, ddbb players list, turbo catalogs) without touching
+     * user data. Called by [SourceCacheInvalidator] on network/VPN change.
+     */
+    fun evictNetworkSensitiveCaches() {
+        resolveCache.clear()
+        allohaHarvestCache.clear()
+        playersCache.clear()
+        turboCatalogs.clear()
+    }
+
     /** Registers and builds the stream for an already-parsed set of sources (no probing). */
     private fun buildMergedStream(kinopoiskId: Int, parses: List<SourceParse>): DdbbStream? {
         if (parses.isEmpty()) return null
@@ -1548,7 +1560,8 @@ object DdbbStreamResolver {
         return runCatching { java.net.URI(url); true }.getOrDefault(false)
     }
 
-    private fun parseLadder(fileField: String): Map<String, String> {
+    /** Public for unit tests: parses turbo's `file` field into an ordered quality ladder. */
+    fun parseLadder(fileField: String): Map<String, String> {
         SourceParseNative.parseLadder(fileField)?.let { return it }
         val out = linkedMapOf<String, String>()
         TURBO_FILE_REGEX.findAll(fileField).forEach { match ->
@@ -1570,8 +1583,8 @@ object DdbbStreamResolver {
     // though its ladder (and the embed's default) contained 1080p.
     private val directLadderPreference = listOf("2160p", "1080p", "720p", "480p", "360p", "240p")
 
-    /** (quality, url) of a ladder's best rung per [directLadderPreference]. */
-    private fun bestOfLadder(ladder: Map<String, String>): Pair<String, String>? =
+    /** (quality, url) of a ladder's best rung per [directLadderPreference]. Public for unit tests. */
+    fun bestOfLadder(ladder: Map<String, String>): Pair<String, String>? =
         ladder.entries.minByOrNull { entry ->
             directLadderPreference.indexOf(entry.key).let { if (it < 0) Int.MAX_VALUE else it }
         }?.let { it.key to it.value }

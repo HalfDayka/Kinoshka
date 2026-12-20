@@ -1,0 +1,11 @@
+{
+  "result": {
+    "titles": [
+      {
+        "id": 9001,
+        "name": "Fixture Nested Result",
+        "shikimori_href": "https://shikimori.fixture.invalid/animes/10001"
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "status": "success",
+  "data": {
+    "name": "Fixture Movie Single",
+    "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-single&translation=1&token=fixture-token-single"
+  }
+}

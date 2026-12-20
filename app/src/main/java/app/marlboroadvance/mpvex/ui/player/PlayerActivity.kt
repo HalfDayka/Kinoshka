@@ -60,11 +60,18 @@ import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.BuildConfig
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
 import hd.kinoshka.app.data.diagnostics.DebugState
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptOutcome
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
+import hd.kinoshka.app.data.net.NetworkChangeMonitor
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.WebmasterStreamSources
 import hd.kinoshka.app.data.source.MovieStreamResolver
 import hd.kinoshka.app.data.source.ShikimoriVideoApi
+import hd.kinoshka.app.data.source.SourceErrorCode
+import hd.kinoshka.app.data.source.SourceFailure
+import hd.kinoshka.app.data.source.SourceStage
+import hd.kinoshka.app.data.source.SourceStageResult
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
@@ -405,6 +412,28 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   /** Last tracked load, kept for the manual «Повторить» on the error card. */
   private var lastStreamLoadRetry: (() -> Unit)? = null
 
+  // β32: возврат сети после ошибки загрузки — автоматически повторяем последний resolve/load.
+  // NetworkChangeMonitor к этому моменту уже сбросил network-sensitive кэши и circuit breaker.
+  private val networkRecoveryListener: () -> Unit = { onNetworkAvailableForRecovery() }
+  private var lastNetworkRecoveryRetryAtMs = 0L
+
+  // Wall-clock start of the last mpv load issued for the active playback attempt
+  // (picker→player handoff or in-player episode/voiceover switch).
+  private var playbackAttemptLoadStartedAt: Long? = null
+
+  /**
+   * Adopts the in-process picker→player handoff for [intent], if any.
+   * No-op when there is no pending handoff or it belongs to another source;
+   * never fabricates an attempt for launches that were not instrumented.
+   */
+  private fun adoptPlaybackAttemptHandoff(intent: Intent) {
+    val expectedSourceId = intent.getStringExtra("anime_source_type")
+    val handoff = PlaybackAttemptRuntime.consumeHandoff(expectedSourceId = expectedSourceId)
+    if (handoff != null) {
+      PlaybackAttemptRuntime.setActive(handoff)
+    }
+  }
+
   // Automatic cross-source recovery for QOM movies: when the active dub's stream keeps failing
   // (mpv END_FILE errors) or stalling (slow-start timeouts), the fallback walks the remaining
   // dub rows — a DIFFERENT provider first, since another row of the same dead CDN rarely
@@ -621,6 +650,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     setupPlayerControls()
     setupPipHelper()
 
+    adoptPlaybackAttemptHandoff(intent)
     animeController.setExtras(intent.extras)
     seriesController.setExtras(intent.extras)
     setQualityOnlyMovieExtras(intent.extras)
@@ -702,6 +732,9 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     }
     startBatteryTempMonitoring()
 
+    // Регистрация после настройки onStreamLoadRetry/controllers; onCreate один раз на инстанс.
+    NetworkChangeMonitor.addListener(networkRecoveryListener)
+
     window.attributes.layoutInDisplayCutoutMode =
       WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
   }
@@ -728,6 +761,14 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   @RequiresApi(Build.VERSION_CODES.P)
   override fun onDestroy() {
     Log.d(TAG, "PlayerActivity onDestroy")
+    NetworkChangeMonitor.removeListener(networkRecoveryListener)
+
+    if (isFinishing) {
+      // The activity is really going away: an unfinished attempt is cancelled,
+      // not failed (FILE_LOADED already cleared the active session).
+      playbackAttemptLoadStartedAt = null
+      PlaybackAttemptRuntime.cancelActive()
+    }
 
     if (playbackHooks != null && app.mpvox.player.api.PlaybackHooksProvider.current === playbackHooks) {
       app.mpvox.player.api.PlaybackHooksProvider.current = app.mpvox.player.api.PlaybackHooks.None
@@ -911,6 +952,9 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     // video-add идёт мимо этой функции прямым MPVLib.command.
     pendingSeamlessQualityUrl = null
     viewModel.notePlaybackStarted()
+    if (PlaybackAttemptRuntime.active()?.isFinished == false) {
+      playbackAttemptLoadStartedAt = System.currentTimeMillis()
+    }
     if (mpvCoreDead) reinitMpvCore()
     // Заблокированные источники (вебмастер-трио, хентай, googlevideo) идут через пользовательский
     // прокси; "" сбрасывает прокси предыдущего потока — turbo/kodik всегда напрямую.
@@ -2099,6 +2143,19 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   override fun onFileLoadedEvent() {
     // A pending episode/dub switch finished buffering - drop the loading overlay now.
     AppDiagnostics.event("FILE_LOADED")
+    PlaybackAttemptRuntime.active()?.let { attempt ->
+      if (!attempt.isFinished) {
+        val nowMs = System.currentTimeMillis()
+        val loadStartedAtMs = playbackAttemptLoadStartedAt ?: nowMs
+        val loadMs = (nowMs - loadStartedAtMs).coerceAtLeast(0L)
+        runCatching {
+          attempt.stage(SourceStageResult.passed(SourceStage.PLAYER_OPEN, loadMs))
+          attempt.stage(SourceStageResult.passed(SourceStage.FIRST_FRAME, 0L))
+        }
+        PlaybackAttemptRuntime.finishActive(PlaybackAttemptOutcome.FIRST_FRAME)
+      }
+    }
+    playbackAttemptLoadStartedAt = null
     DebugState.screen("player", mapOf("mode" to currentNativePlaybackMode().name))
     DebugState.player(
       mediaId = mediaIdentifier,
@@ -2193,7 +2250,37 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
   /** Error card + diagnostic event: the exact text the user saw must land in the report. */
   internal fun showStreamLoadError(message: String) {
     AppDiagnostics.event("error card: ${message.take(140)}")
+    PlaybackAttemptRuntime.active()?.let { attempt ->
+      if (!attempt.isFinished) {
+        PlaybackAttemptRuntime.finishActive(
+          PlaybackAttemptOutcome.FAILED,
+          SourceFailure(attempt.sourceId, SourceStage.PLAYER_OPEN, SourceErrorCode.PLAYER_OPEN_FAILED)
+        )
+      }
+    }
+    playbackAttemptLoadStartedAt = null
     viewModel.setPendingResolveError(message)
+  }
+
+  /**
+   * β32: сеть вернулась, а на экране висит карточка ошибки — повторяем без пользователя.
+   * Троттлинг гасит серию системных onAvailable (Wi-Fi ↔ LTE, VPN toggle). Повтор идёт через
+   * ту же точку, что и кнопка «Повторить» ([PlayerViewModel.retryPendingResolve]): для
+   * PENDING_MOVIE — `onPendingRetry` (свежий resolve), для ошибки потока — `onStreamLoadRetry`
+   * (сбрасывает бюджет авто-ретраев и вызывает `lastStreamLoadRetry`).
+   */
+  private fun onNetworkAvailableForRecovery() {
+    if (isFinishing || isDestroyed) return
+    if (viewModel.pendingResolveError.value == null) return
+    if (pendingResolveInFlight) return
+    val now = System.currentTimeMillis()
+    if (now - lastNetworkRecoveryRetryAtMs < NETWORK_RECOVERY_THROTTLE_MS) return
+    val canRetryPending = viewModel.onPendingRetry != null
+    val canRetryStream = viewModel.onStreamLoadRetry != null && lastStreamLoadRetry != null
+    if (!canRetryPending && !canRetryStream) return
+    lastNetworkRecoveryRetryAtMs = now
+    AppDiagnostics.event("network recovered → retry")
+    viewModel.retryPendingResolve()
   }
 
   internal fun streamLoadErrorMessage(slowStart: Boolean): String {
@@ -2892,6 +2979,10 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     applyAnimeTransportOptions(intent.getBooleanExtra("anime_disable_http_reuse", false))
     setHttpHeadersFromExtras(intent.extras)
 
+    // A new file replaces the current playback: drop any unfinished old attempt.
+    playbackAttemptLoadStartedAt = null
+    PlaybackAttemptRuntime.cancelActive()
+
     // Load the new file
     getPlayableUri(intent)?.let { uri ->
       // Avoid blocking UI thread while mpv opens network streams (e.g., HLS).
@@ -2945,6 +3036,10 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     // In-flight background work of the previous title (PENDING resolve, dub/episode
     // re-resolves, catalog refetch) must not overwrite the new title once it finishes.
     nativeLaunchGeneration++
+    // Old title's unfinished attempt is cancelled; the new title's picker handoff is
+    // adopted below, once its extras are in place.
+    playbackAttemptLoadStartedAt = null
+    PlaybackAttemptRuntime.cancelActive()
     // Persist the outgoing title's position while the identifiers still point at it.
     flushOutgoingEpisodeProgress()
 
@@ -2999,6 +3094,7 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     }
     setHttpHeadersFromExtras(intent.extras)
 
+    adoptPlaybackAttemptHandoff(intent)
     // Per-title catalogs and dropdown wiring (same order as onCreate).
     animeController.setExtras(intent.extras)
     seriesController.setExtras(intent.extras)
@@ -3494,6 +3590,9 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
      * loading overlay is up; past this the retryable error card takes over.
      */
     private const val MAX_STREAM_LOAD_RETRIES = 2
+
+    /** β32: не чаще одного авто-повтора в плеере по возврату сети. */
+    private const val NETWORK_RECOVERY_THROTTLE_MS = 12_000L
 
     /**
      * Hard budget for resolving a raw Kodik player link into a playable HLS url when the user

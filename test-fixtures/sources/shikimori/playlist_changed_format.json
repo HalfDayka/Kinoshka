@@ -1,0 +1,17 @@
+{
+  "titleName": "Fixture Changed Format",
+  "data": {
+    "items": [
+      {
+        "vkId": "vk-fixture-nested",
+        "voiceStudio": "Nested Studio",
+        "voiceType": "Многоголосый",
+        "season": 1,
+        "episode": 1
+      }
+    ]
+  },
+  "items": {
+    "vkId": "vk-fixture-object-items"
+  }
+}

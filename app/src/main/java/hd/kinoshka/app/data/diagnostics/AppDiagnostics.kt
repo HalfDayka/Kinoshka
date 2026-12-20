@@ -114,6 +114,15 @@ object AppDiagnostics {
         appendLine("=== События приложения и плеера (кольцевой буфер) ===")
         appendLine(snapshotEvents().ifBlank { "(нет событий)" })
         appendLine()
+        appendLine("=== Попытки воспроизведения ===")
+        val recentAttempts = PlaybackAttemptStore.recent(5)
+        if (recentAttempts.isEmpty()) {
+            appendLine("Попыток пока нет")
+        } else {
+            appendLine(PlaybackAttemptFormatter.formatRecent(recentAttempts, 5))
+            appendLine(PlaybackAttemptFormatter.formatStats(PlaybackAttemptStore.stats()))
+        }
+        appendLine()
         val crashes = reportableCrashFiles(ctx)
         if (crashes.isNotEmpty()) {
             appendLine("=== Сохранённые краш-отчёты ===")

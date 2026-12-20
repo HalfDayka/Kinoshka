@@ -2,6 +2,7 @@ package hd.kinoshka.app.data.source
 
 import hd.kinoshka.app.data.model.AnimeSourceType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -352,5 +353,55 @@ class CustomSourceTest {
         assertEquals(listOf("a", "b", "c"), moveListItem(list, 1, 0))
         // Исходник не мутируется.
         assertEquals(listOf("a", "b", "c"), list)
+    }
+
+    // --- Версионируемый контракт пользовательских источников ---
+
+    @Test
+    fun `contract version defaults to one for all kinds and legacy records`() {
+        assertEquals(1, CUSTOM_SOURCE_CONTRACT_VERSION)
+        val embed = src()
+        val stremio = stremioSrc()
+        val plugin = CustomSource(
+            id = "CUSTOM_P", name = "Плагин", urlTemplate = "",
+            kind = CustomSourceKind.PLUGIN, endpoint = "https://plugins.example.com/p.js"
+        )
+        assertEquals(1, embed.contractVersion())
+        assertEquals(1, stremio.contractVersion())
+        assertEquals(1, plugin.contractVersion())
+        assertEquals(JsSandbox.JS_API_VERSION, plugin.contractVersion())
+        assertTrue(embed.compatibility().supported)
+        assertTrue(stremio.compatibility().supported)
+        assertTrue(plugin.compatibility().supported)
+        assertEquals(CUSTOM_SOURCE_CONTRACT_VERSION, embed.compatibility().version)
+        // Старая запись без поля версии читается как v1.
+        val legacy = parseCustomSources(
+            """[{"id":"CUSTOM_OLD","name":"Old","urlTemplate":"https://old.example.com/{kp}"}]"""
+        ).single()
+        assertEquals(1, legacy.contractVersion())
+        assertTrue(legacy.compatibility().supported)
+    }
+
+    @Test
+    fun `plugin compatibility rejects unsupported kinoshka api`() {
+        val plugin = CustomSource(
+            id = "CUSTOM_P", name = "Плагин", urlTemplate = "",
+            kind = CustomSourceKind.PLUGIN, endpoint = "https://plugins.example.com/p.js"
+        )
+        val bad = plugin.compatibility(manifestApi = 2)
+        assertFalse(bad.supported)
+        assertEquals(2, bad.version)
+        assertTrue(bad.message!!.contains("kinoshkaApi"))
+        val noApi = customSourceCompatibility(CustomSourceKind.PLUGIN, -1)
+        assertFalse(noApi.supported)
+        assertTrue(noApi.message!!.contains("kinoshkaApi"))
+        val ok = customSourceCompatibility(CustomSourceKind.PLUGIN, JsSandbox.JS_API_VERSION)
+        assertTrue(ok.supported)
+        assertNull(ok.message)
+        // EMBED/STREMIO поддерживают только v1.
+        assertTrue(customSourceCompatibility(CustomSourceKind.EMBED, 1).supported)
+        assertTrue(customSourceCompatibility(CustomSourceKind.STREMIO, 1).supported)
+        assertFalse(customSourceCompatibility(CustomSourceKind.EMBED, 2).supported)
+        assertFalse(customSourceCompatibility(CustomSourceKind.STREMIO, 0).supported)
     }
 }

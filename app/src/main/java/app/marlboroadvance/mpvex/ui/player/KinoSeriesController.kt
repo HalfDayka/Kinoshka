@@ -4,14 +4,23 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptOutcome
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptSession
 import hd.kinoshka.app.data.local.UserStateStore
 import hd.kinoshka.app.data.model.AnimeEpisode
 import hd.kinoshka.app.data.model.AnimeSourceType
 import hd.kinoshka.app.data.model.FlatTranslation
+import hd.kinoshka.app.data.model.MoviePlaybackFailure
 import hd.kinoshka.app.data.model.MovieSeriesPlaybackContext
 import hd.kinoshka.app.data.model.MovieStreamResult
 import hd.kinoshka.app.data.source.MovieStreamResolver
+import hd.kinoshka.app.data.source.SourceErrorCode
+import hd.kinoshka.app.data.source.SourceFailure
+import hd.kinoshka.app.data.source.SourceStage
+import hd.kinoshka.app.data.source.SourceStageResult
 import hd.kinoshka.app.player.KinoMpvLib as MPVLib
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -134,11 +143,35 @@ class KinoSeriesController(
         if (activeContext.isDirectSource) {
           // ddbb/turbo catalog: every candidate carries ready CDN urls — no HLS extraction.
           val requestedTrId = activity.featureViewModel.currentAnimeTranslationId.value
-          val picked = pickDirectSeriesStream(activeContext, selected, requestedTrId, allowFallback = true)
+          val availableForSelected = seriesTranslationsFor(activeContext, selected)
+          val attemptSourceId = availableForSelected
+            .firstOrNull { it.translationId == requestedTrId }?.source?.name
+            ?: availableForSelected.firstOrNull()?.source?.name
+            ?: AnimeSourceType.DDBB.name
+          val attempt = PlaybackAttemptRuntime.start(attemptSourceId, engine = "MPV")
+          val resolveStartedAtMs = System.currentTimeMillis()
+          val picked = try {
+            pickDirectSeriesStream(activeContext, selected, requestedTrId, allowFallback = true)
+          } catch (e: CancellationException) {
+            cancelAttempt(attempt)
+            throw e
+          } catch (e: Exception) {
+            failResolveAttempt(attempt, resolveStartedAtMs, e)
+            throw e
+          }
+          val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
           withContext(Dispatchers.Main) {
-            if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
+            if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) {
+              cancelAttempt(attempt)
+              return@withContext
+            }
             if (picked != null) {
               val (stream, trId) = picked
+              attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+              if (trId != requestedTrId) {
+                runCatching { attempt.markFallback(attempt.sourceId) }
+              }
+              PlaybackAttemptRuntime.setActive(attempt)
               val updatedContext = activeContext.copy(
                 currentEpisode = selected.copy(playerUrl = stream.url),
                 audioTrackIndex = stream.audioTrackIndex ?: activeContext.audioTrackIndex
@@ -176,18 +209,42 @@ class KinoSeriesController(
                 ).show()
               }
             } else {
+              attempt.stage(
+                SourceStageResult.failed(
+                  SourceStage.STREAM_RESOLVE,
+                  elapsedMs,
+                  SourceFailure(attempt.sourceId, SourceStage.STREAM_RESOLVE, SourceErrorCode.STREAM_UNAVAILABLE)
+                )
+              )
+              attempt.finish(PlaybackAttemptOutcome.FAILED)
               activity.finishStreamLoadIndicator()
               Toast.makeText(activity, "Не удалось открыть выбранную серию", Toast.LENGTH_SHORT).show()
             }
           }
         } else {
-          val result = MovieStreamResolver.resolveEpisode(
-            activeContext.request, selected, activeContext.candidates,
-            translationId = activity.featureViewModel.currentAnimeTranslationId.value,
-          )
+          val attempt = PlaybackAttemptRuntime.start(AnimeSourceType.KODIK.name, engine = "MPV")
+          val resolveStartedAtMs = System.currentTimeMillis()
+          val result = try {
+            MovieStreamResolver.resolveEpisode(
+              activeContext.request, selected, activeContext.candidates,
+              translationId = activity.featureViewModel.currentAnimeTranslationId.value,
+            )
+          } catch (e: CancellationException) {
+            cancelAttempt(attempt)
+            throw e
+          } catch (e: Exception) {
+            failResolveAttempt(attempt, resolveStartedAtMs, e)
+            throw e
+          }
+          val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
           withContext(Dispatchers.Main) {
-            if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
+            if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) {
+              cancelAttempt(attempt)
+              return@withContext
+            }
             if (result is MovieStreamResult.Success) {
+              attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+              PlaybackAttemptRuntime.setActive(attempt)
               val updatedContext = activeContext.copy(currentEpisode = selected)
               activity.movieSeriesContext = updatedContext
               activity.currentAnimeStream = result.stream
@@ -202,6 +259,15 @@ class KinoSeriesController(
               )
               applyMovieSeriesStream(result.stream, updatedContext, UserStateStore(activity).getPreferredQuality())
             } else {
+              val code = sourceErrorCodeFor((result as? MovieStreamResult.Unavailable)?.reason)
+              attempt.stage(
+                SourceStageResult.failed(
+                  SourceStage.STREAM_RESOLVE,
+                  elapsedMs,
+                  SourceFailure(attempt.sourceId, SourceStage.STREAM_RESOLVE, code)
+                )
+              )
+              attempt.finish(PlaybackAttemptOutcome.FAILED)
               activity.finishStreamLoadIndicator()
               Toast.makeText(activity, "Не удалось открыть выбранную серию", Toast.LENGTH_SHORT).show()
             }
@@ -230,11 +296,32 @@ class KinoSeriesController(
         if (activeContext.isDirectSource) {
           // Strict: the user tapped a SPECIFIC dub — silently playing another one's audio is
           // exactly the "several dubs sound the same" bug. Absent episode → toast, keep playing.
-          val picked = pickDirectSeriesStream(activeContext, activeContext.currentEpisode, trId, allowFallback = false)
+          val availableForEpisode = seriesTranslationsFor(activeContext, activeContext.currentEpisode)
+          val attemptSourceId = availableForEpisode
+            .firstOrNull { it.translationId == trId }?.source?.name
+            ?: availableForEpisode.firstOrNull()?.source?.name
+            ?: AnimeSourceType.DDBB.name
+          val attempt = PlaybackAttemptRuntime.start(attemptSourceId, engine = "MPV")
+          val resolveStartedAtMs = System.currentTimeMillis()
+          val picked = try {
+            pickDirectSeriesStream(activeContext, activeContext.currentEpisode, trId, allowFallback = false)
+          } catch (e: CancellationException) {
+            cancelAttempt(attempt)
+            throw e
+          } catch (e: Exception) {
+            failResolveAttempt(attempt, resolveStartedAtMs, e)
+            throw e
+          }
+          val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
           withContext(Dispatchers.Main) {
-            if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
+            if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) {
+              cancelAttempt(attempt)
+              return@withContext
+            }
             if (picked != null) {
               val (stream, _) = picked
+              attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+              PlaybackAttemptRuntime.setActive(attempt)
               val updatedContext = activeContext.copy(audioTrackIndex = stream.audioTrackIndex)
               activity.movieSeriesContext = updatedContext
               activity.currentAnimeStream = stream
@@ -244,18 +331,42 @@ class KinoSeriesController(
                 preservePosition = true
               )
             } else {
+              attempt.stage(
+                SourceStageResult.failed(
+                  SourceStage.STREAM_RESOLVE,
+                  elapsedMs,
+                  SourceFailure(attempt.sourceId, SourceStage.STREAM_RESOLVE, SourceErrorCode.STREAM_UNAVAILABLE)
+                )
+              )
+              attempt.finish(PlaybackAttemptOutcome.FAILED)
               activity.finishStreamLoadIndicator()
               Toast.makeText(activity, "Озвучка недоступна для этой серии", Toast.LENGTH_SHORT).show()
             }
           }
         } else {
-          val result = MovieStreamResolver.resolveEpisode(
-            activeContext.request, activeContext.currentEpisode, activeContext.candidates,
-            translationId = trId,
-          )
+          val attempt = PlaybackAttemptRuntime.start(AnimeSourceType.KODIK.name, engine = "MPV")
+          val resolveStartedAtMs = System.currentTimeMillis()
+          val result = try {
+            MovieStreamResolver.resolveEpisode(
+              activeContext.request, activeContext.currentEpisode, activeContext.candidates,
+              translationId = trId,
+            )
+          } catch (e: CancellationException) {
+            cancelAttempt(attempt)
+            throw e
+          } catch (e: Exception) {
+            failResolveAttempt(attempt, resolveStartedAtMs, e)
+            throw e
+          }
+          val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
           withContext(Dispatchers.Main) {
-            if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
+            if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) {
+              cancelAttempt(attempt)
+              return@withContext
+            }
             if (result is MovieStreamResult.Success) {
+              attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+              PlaybackAttemptRuntime.setActive(attempt)
               activity.movieSeriesContext = activeContext
               activity.currentAnimeStream = result.stream
               applyMovieSeriesStream(
@@ -267,6 +378,15 @@ class KinoSeriesController(
                 preservePosition = true
               )
             } else {
+              val code = sourceErrorCodeFor((result as? MovieStreamResult.Unavailable)?.reason)
+              attempt.stage(
+                SourceStageResult.failed(
+                  SourceStage.STREAM_RESOLVE,
+                  elapsedMs,
+                  SourceFailure(attempt.sourceId, SourceStage.STREAM_RESOLVE, code)
+                )
+              )
+              attempt.finish(PlaybackAttemptOutcome.FAILED)
               activity.finishStreamLoadIndicator()
               Toast.makeText(activity, "Озвучка недоступна для этой серии", Toast.LENGTH_SHORT).show()
             }
@@ -507,6 +627,49 @@ class KinoSeriesController(
     activity.mpvLoadFile(url, "replace")
   }
 
+  private fun cancelAttempt(attempt: PlaybackAttemptSession) {
+    if (attempt.isFinished) return
+    if (PlaybackAttemptRuntime.active() === attempt) {
+      PlaybackAttemptRuntime.finishActive(PlaybackAttemptOutcome.CANCELLED)
+    } else {
+      attempt.finish(PlaybackAttemptOutcome.CANCELLED)
+    }
+  }
+
+  private fun failResolveAttempt(
+    attempt: PlaybackAttemptSession,
+    startedAtMs: Long,
+    error: Throwable,
+  ) {
+    if (attempt.isFinished) return
+    try {
+      val elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+      val failure = PlaybackAttemptRuntime.failureFor(
+        attempt.sourceId,
+        SourceStage.STREAM_RESOLVE,
+        error
+      )
+      attempt.stage(SourceStageResult.failed(SourceStage.STREAM_RESOLVE, elapsedMs, failure))
+      if (PlaybackAttemptRuntime.active() === attempt) {
+        PlaybackAttemptRuntime.finishActive(PlaybackAttemptOutcome.FAILED, failure)
+      } else {
+        attempt.finish(PlaybackAttemptOutcome.FAILED)
+      }
+    } catch (cancel: CancellationException) {
+      cancelAttempt(attempt)
+      throw cancel
+    }
+  }
+
+  private fun sourceErrorCodeFor(reason: MoviePlaybackFailure?): SourceErrorCode = when (reason) {
+    MoviePlaybackFailure.NETWORK_ERROR -> SourceErrorCode.NETWORK_UNAVAILABLE
+    MoviePlaybackFailure.PROVIDER_ERROR -> SourceErrorCode.UNKNOWN
+    MoviePlaybackFailure.NO_PROVIDER_RESULTS,
+    MoviePlaybackFailure.NO_MATCHING_RESULTS,
+    MoviePlaybackFailure.NO_PLAYABLE_REFERENCES,
+    MoviePlaybackFailure.STREAM_EXTRACTION_FAILED,
+    null -> SourceErrorCode.STREAM_UNAVAILABLE
+  }
 
 }
 

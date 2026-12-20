@@ -1,0 +1,251 @@
+{
+  "id": 7401,
+  "alias": "fixture-many",
+  "type": "TV",
+  "name": {
+    "main": "Many Episodes Fixture"
+  },
+  "episodes": [
+    {
+      "ordinal": 15,
+      "sort_order": 15,
+      "id": 14015,
+      "name": "",
+      "hls_1080": "https://cdn.fixture.invalid/hls/7415/1080.m3u8",
+      "opening": {
+        "start": 10,
+        "stop": 40
+      }
+    },
+    {
+      "ordinal": 3,
+      "sort_order": 3,
+      "id": 14003,
+      "name": "",
+      "hls_1080": "https://cdn.fixture.invalid/hls/743/1080.m3u8"
+    },
+    {
+      "ordinal": 27,
+      "sort_order": 27,
+      "id": 14027,
+      "name": "",
+      "hls_1080": "https://cdn.fixture.invalid/hls/7427/1080.m3u8"
+    },
+    {
+      "ordinal": 1,
+      "sort_order": 1,
+      "id": 14001,
+      "name": "",
+      "hls_720": "https://cdn.fixture.invalid/hls/741/720.m3u8"
+    },
+    {
+      "ordinal": 22,
+      "sort_order": 22,
+      "id": 14022,
+      "name": "Episode 22",
+      "hls_720": "https://cdn.fixture.invalid/hls/7422/720.m3u8"
+    },
+    {
+      "ordinal": 9,
+      "sort_order": 9,
+      "id": 14009,
+      "name": "",
+      "hls_1080": "https://cdn.fixture.invalid/hls/749/1080.m3u8"
+    },
+    {
+      "ordinal": 30,
+      "sort_order": 30,
+      "id": 14030,
+      "name": "Episode 30",
+      "hls_1080": "https://cdn.fixture.invalid/hls/7430/1080.m3u8",
+      "opening": {
+        "start": 10,
+        "stop": 40
+      }
+    },
+    {
+      "ordinal": 12,
+      "sort_order": 12,
+      "id": 14012,
+      "name": "Episode 12",
+      "hls_1080": "https://cdn.fixture.invalid/hls/7412/1080.m3u8"
+    },
+    {
+      "ordinal": 5,
+      "sort_order": 5,
+      "id": 14005,
+      "name": "",
+      "hls_480": "https://cdn.fixture.invalid/hls/745/480.m3u8",
+      "opening": {
+        "start": 10,
+        "stop": 40
+      }
+    },
+    {
+      "ordinal": 18,
+      "sort_order": 18,
+      "id": 14018,
+      "name": "Episode 18",
+      "hls_1080": "https://cdn.fixture.invalid/hls/7418/1080.m3u8"
+    },
+    {
+      "ordinal": 7,
+      "sort_order": 7,
+      "id": 14007,
+      "name": "",
+      "hls_720": "https://cdn.fixture.invalid/hls/747/720.m3u8"
+    },
+    {
+      "ordinal": 25,
+      "sort_order": 25,
+      "id": 14025,
+      "name": "",
+      "hls_720": "https://cdn.fixture.invalid/hls/7425/720.m3u8",
+      "opening": {
+        "start": 10,
+        "stop": 40
+      }
+    },
+    {
+      "ordinal": 14,
+      "sort_order": 14,
+      "id": 14014,
+      "name": "Episode 14",
+      "hls_480": "https://cdn.fixture.invalid/hls/7414/480.m3u8"
+    },
+    {
+      "ordinal": 2,
+      "sort_order": 2,
+      "id": 14002,
+      "name": "Episode 2",
+      "hls_480": "https://cdn.fixture.invalid/hls/742/480.m3u8"
+    },
+    {
+      "ordinal": 20,
+      "sort_order": 20,
+      "id": 14020,
+      "name": "Episode 20",
+      "hls_480": "https://cdn.fixture.invalid/hls/7420/480.m3u8",
+      "opening": {
+        "start": 10,
+        "stop": 40
+      }
+    },
+    {
+      "ordinal": 11,
+      "sort_order": 11,
+      "id": 14011,
+      "name": "",
+      "hls_480": "https://cdn.fixture.invalid/hls/7411/480.m3u8"
+    },
+    {
+      "ordinal": 29,
+      "sort_order": 29,
+      "id": 14029,
+      "name": "",
+      "hls_480": "https://cdn.fixture.invalid/hls/7429/480.m3u8"
+    },
+    {
+      "ordinal": 6,
+      "sort_order": 6,
+      "id": 14006,
+      "name": "Episode 6",
+      "hls_1080": "https://cdn.fixture.invalid/hls/746/1080.m3u8"
+    },
+    {
+      "ordinal": 16,
+      "sort_order": 16,
+      "id": 14016,
+      "name": "Episode 16",
+      "hls_720": "https://cdn.fixture.invalid/hls/7416/720.m3u8"
+    },
+    {
+      "ordinal": 24,
+      "sort_order": 24,
+      "id": 14024,
+      "name": "Episode 24",
+      "hls_1080": "https://cdn.fixture.invalid/hls/7424/1080.m3u8"
+    },
+    {
+      "ordinal": 8,
+      "sort_order": 8,
+      "id": 14008,
+      "name": "Episode 8",
+      "hls_480": "https://cdn.fixture.invalid/hls/748/480.m3u8"
+    },
+    {
+      "ordinal": 19,
+      "sort_order": 19,
+      "id": 14019,
+      "name": "",
+      "hls_720": "https://cdn.fixture.invalid/hls/7419/720.m3u8"
+    },
+    {
+      "ordinal": 4,
+      "sort_order": 4,
+      "id": 14004,
+      "name": "Episode 4",
+      "hls_720": "https://cdn.fixture.invalid/hls/744/720.m3u8"
+    },
+    {
+      "ordinal": 28,
+      "sort_order": 28,
+      "id": 14028,
+      "name": "Episode 28",
+      "hls_720": "https://cdn.fixture.invalid/hls/7428/720.m3u8"
+    },
+    {
+      "ordinal": 13,
+      "sort_order": 13,
+      "id": 14013,
+      "name": "",
+      "hls_720": "https://cdn.fixture.invalid/hls/7413/720.m3u8"
+    },
+    {
+      "ordinal": 21,
+      "sort_order": 21,
+      "id": 14021,
+      "name": "",
+      "hls_1080": "https://cdn.fixture.invalid/hls/7421/1080.m3u8"
+    },
+    {
+      "ordinal": 10,
+      "sort_order": 10,
+      "id": 14010,
+      "name": "Episode 10",
+      "hls_720": "https://cdn.fixture.invalid/hls/7410/720.m3u8",
+      "opening": {
+        "start": 10,
+        "stop": 40
+      }
+    },
+    {
+      "ordinal": 26,
+      "sort_order": 26,
+      "id": 14026,
+      "name": "Episode 26",
+      "hls_480": "https://cdn.fixture.invalid/hls/7426/480.m3u8"
+    },
+    {
+      "ordinal": 17,
+      "sort_order": 17,
+      "id": 14017,
+      "name": "",
+      "hls_480": "https://cdn.fixture.invalid/hls/7417/480.m3u8"
+    },
+    {
+      "ordinal": 23,
+      "sort_order": 23,
+      "id": 14023,
+      "name": "",
+      "hls_480": "https://cdn.fixture.invalid/hls/7423/480.m3u8"
+    },
+    {
+      "ordinal": 7,
+      "sort_order": 7,
+      "id": 14999,
+      "name": "Duplicate Seven",
+      "hls_1080": "https://cdn.fixture.invalid/hls/74999/dup.m3u8"
+    }
+  ]
+}

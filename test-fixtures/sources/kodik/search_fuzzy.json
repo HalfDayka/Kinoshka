@@ -1,0 +1,54 @@
+{
+  "results": [
+    {
+      "title": "Unrelated Fixture Show",
+      "title_orig": "Unrelated Fixture Show",
+      "year": "2020",
+      "kinopoisk_id": "600002",
+      "imdb_id": "tt6000002",
+      "type": "foreign-serial",
+      "shikimori_id": "7777",
+      "link": "https://player.fixture.invalid/video/600002/a/720p",
+      "seasons": {"1": {"episodes": {"1": {"link": "https://player.fixture.invalid/seria/600002/s1e1/720p"}}}}
+    },
+    {
+      "title": "Fixture Specials",
+      "title_orig": "Fixture Specials",
+      "year": "2024",
+      "kinopoisk_id": "500010",
+      "type": "foreign-movie",
+      "shikimori_id": "7777",
+      "link": "https://player.fixture.invalid/seria/500010/sp-bad/720p",
+      "seasons": {
+        "0": {"episodes": {"1": {"link": "https://player.fixture.invalid/seria/500010/sp1/720p"}}},
+        "1": {"episodes": {"1": {"link": "https://player.fixture.invalid/seria/500010/s1e1/720p"}}}
+      }
+    },
+    {
+      "title": "Fixture Show Specials",
+      "title_orig": "Fixture Show Specials",
+      "year": "2024",
+      "kinopoisk_id": "500011",
+      "type": "foreign-movie",
+      "link": "https://player.fixture.invalid/video/500011/720p",
+      "seasons": {
+        "0": {"episodes": {"1": {"link": "https://player.fixture.invalid/seria/500011/sp1/720p"}}},
+        "1": {"episodes": {"1": {"link": "https://player.fixture.invalid/seria/500011/s1e1/720p"}}}
+      },
+      "episodes": {"1": {"link": "https://player.fixture.invalid/seria/500011/base/720p"}}
+    },
+    {
+      "title": "Fixture Specials",
+      "title_orig": "Fixture Specials",
+      "year": "2024",
+      "kinopoisk_id": "500012",
+      "type": "foreign-movie",
+      "shikimori_id": "8801",
+      "link": "https://player.fixture.invalid/video/500012/720p",
+      "seasons": {
+        "0": {"episodes": {"1": {"link": "https://player.fixture.invalid/seria/500012/sp1/720p"}}},
+        "1": {"episodes": {"1": {"link": "https://player.fixture.invalid/seria/500012/s1e1/720p"}}}
+      }
+    }
+  ]
+}

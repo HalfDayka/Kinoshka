@@ -1,0 +1,9 @@
+{
+  "code": 0,
+  "episode": {
+    "position": 0,
+    "name": "Фильм",
+    "url": "https://player.fixture.invalid/seria/0/fixture/720p?d=fixture&s=fixture",
+    "iframe": true
+  }
+}

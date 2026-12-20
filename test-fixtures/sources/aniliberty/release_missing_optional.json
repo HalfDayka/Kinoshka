@@ -1,0 +1,29 @@
+{
+  "alias": "bare-release",
+  "type": "TV",
+  "episodes": [
+    {"sort_order": 2, "id": 12002},
+    {"ordinal": 1, "name": "Bare One"},
+    {"sort_order": 1, "id": 12003},
+    {"ordinal": 0, "sort_order": 0, "id": 0, "name": "No Number"},
+    {"name": "Still No Number"},
+    {"ordinal": 2.5, "name": "Fractional Duplicate"},
+    "not-an-object",
+    null,
+    {
+      "ordinal": 4,
+      "name": "Bad Skips",
+      "opening": {"start": 100, "stop": 100},
+      "ending": {"start": 200, "stop": 150},
+      "duration": -5
+    },
+    {
+      "ordinal": 5,
+      "name": "Null Skips",
+      "opening": {"start": null, "stop": 50},
+      "ending": {"start": 50},
+      "duration": "unknown"
+    },
+    {"id": 3, "name": "Id Fallback", "hls_480": "https://cdn.fixture.invalid/hls/3/480.m3u8"}
+  ]
+}

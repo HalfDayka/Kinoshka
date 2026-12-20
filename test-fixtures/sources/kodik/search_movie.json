@@ -1,0 +1,53 @@
+{
+  "results": [
+    {
+      "type": "foreign-movie",
+      "link": "//player.fixture.invalid/video/1001/a/720p",
+      "title": "Fixture Film",
+      "translation": {"id": "101", "title": "Fixture Dub", "type": "voice"},
+      "material_data": {
+        "kinopoisk_id": "500001",
+        "imdb_id": "TT5000001",
+        "title": "Fixture Film",
+        "title_orig": "Fixture Film Original",
+        "year": "2024",
+        "type": "foreign-movie"
+      }
+    },
+    {
+      "type": "foreign-movie",
+      "player_url": "https://player.fixture.invalid/video/1001/b/1080p",
+      "title": "Fixture Film",
+      "translation": {"id": "102", "title": "Fixture Dub Two", "type": "voice"},
+      "material_data": {
+        "kinopoisk_id": 500001,
+        "imdb_id": "tt5000001",
+        "title": "Fixture Film",
+        "title_ru": "Fixture Film RU",
+        "year": 2024
+      }
+    },
+    {
+      "type": "foreign-movie",
+      "iframe_url": "https://player.fixture.invalid/video/600002/a/480p",
+      "title": "Other Fixture",
+      "translation": {"id": "103", "title": "Other Dub", "type": "voice"},
+      "material_data": {
+        "kinopoisk_id": "600002",
+        "imdb_id": "tt6000002",
+        "title": "Other Fixture",
+        "year": "2021"
+      }
+    },
+    {
+      "type": "foreign-movie",
+      "title": "Linkless Fixture",
+      "translation": {"id": "104", "title": "Linkless Dub", "type": "voice"},
+      "material_data": {
+        "kinopoisk_id": "700003",
+        "title": "Linkless Fixture",
+        "year": "2022"
+      }
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "data": [
+    {
+      "id": 7003,
+      "item_number": 3,
+      "name": "Fixture Episode Three"
+    },
+    {
+      "id": 7001,
+      "item_number": 1,
+      "name": "Fixture Episode One"
+    },
+    {
+      "id": 7001,
+      "item_number": 1,
+      "name": "Duplicate Episode One"
+    },
+    {
+      "id": 7002,
+      "number": "2",
+      "name": "null"
+    },
+    {
+      "id": 7004,
+      "number": 4,
+      "name": "   "
+    },
+    {
+      "id": 0,
+      "item_number": 5
+    },
+    {
+      "id": 7006,
+      "item_number": 0,
+      "number": "6",
+      "name": "Fixture Episode Six"
+    },
+    {
+      "id": 7007,
+      "item_number": "abc",
+      "number": 7,
+      "name": "Fixture Episode Seven"
+    },
+    {
+      "id": 7008,
+      "item_number": 0
+    },
+    null,
+    "bad-entry"
+  ]
+}

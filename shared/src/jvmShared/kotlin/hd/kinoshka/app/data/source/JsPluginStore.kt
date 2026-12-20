@@ -36,9 +36,24 @@ object JsPluginStore {
 
     fun saveCode(id: String, code: String): Boolean {
         val file = codeFile(id) ?: return false
+        if (code.isBlank()) {
+            KLog.w(TAG, "save $id rejected: empty code")
+            return false
+        }
+        if (code.length > MAX_CODE_CHARS) {
+            KLog.w(TAG, "save $id rejected: code too large (${code.length} > $MAX_CODE_CHARS)")
+            return false
+        }
+        // Повторная проверка контракта перед записью: битый/несовместимый
+        // manifest не должен попасть в файлы даже в обход installDraft/probe.
+        val manifest = JsSandbox.readManifest(code)
+        if (manifest is JsSandbox.JsCallResult.Failed) {
+            KLog.w(TAG, "save $id rejected: ${manifest.reason}")
+            return false
+        }
         return runCatching {
-            file.writeText(code.take(MAX_CODE_CHARS), Charsets.UTF_8)
-            codeCache[id.trim().uppercase()] = code.take(MAX_CODE_CHARS)
+            file.writeText(code, Charsets.UTF_8)
+            codeCache[id.trim().uppercase()] = code
             true
         }.onFailure {
             KLog.w(TAG, "save $id failed: ${it.javaClass.simpleName}")
@@ -73,13 +88,24 @@ object JsPluginStore {
     ): String? = withContext(Dispatchers.IO) {
         val clean = url.trim()
         if (clean.isEmpty()) return@withContext null
-        if (fetch != null) return@withContext fetch(clean)?.take(MAX_CODE_CHARS)?.takeIf { it.isNotBlank() }
-        val result = JsSandbox.appHttp.get(clean, emptyMap())
-        if (result.status != 200 || result.body.isBlank()) {
-            KLog.w(TAG, "download ${clean.take(90)} -> status=${result.status} err=${result.error}")
-            return@withContext null
+        val code = if (fetch != null) {
+            fetch(clean)
+        } else {
+            val result = JsSandbox.appHttp.get(clean, emptyMap())
+            if (result.status != 200 || result.body.isBlank()) {
+                KLog.w(TAG, "download ${clean.take(90)} -> status=${result.status} err=${result.error}")
+                return@withContext null
+            }
+            result.body
         }
-        result.body.take(MAX_CODE_CHARS)
+        when {
+            code.isNullOrBlank() -> null
+            code.length > MAX_CODE_CHARS -> {
+                KLog.w(TAG, "download ${clean.take(90)} rejected: code too large (${code.length} > $MAX_CODE_CHARS)")
+                null
+            }
+            else -> code
+        }
     }
 
     data class InstallDraft(val manifest: JsSandbox.JsManifest, val code: String)
@@ -100,6 +126,11 @@ object JsPluginStore {
         }
         val manifest = JsSandbox.parseManifest((raw as JsSandbox.JsCallResult.Ok).json)
             ?: return@withContext null
+        val compat = manifest.compatibility()
+        if (!compat.supported) {
+            KLog.w(TAG, "manifest incompatible for ${url.take(90)}: ${compat.message}")
+            return@withContext null
+        }
         InstallDraft(manifest, code)
     }
 }

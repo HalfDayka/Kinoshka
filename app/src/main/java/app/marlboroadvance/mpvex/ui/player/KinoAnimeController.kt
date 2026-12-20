@@ -3,6 +3,9 @@ package app.marlboroadvance.mpvex.ui.player
 import android.os.Bundle
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptOutcome
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptSession
 import hd.kinoshka.app.data.download.toAnimeMediaStream
 import hd.kinoshka.app.data.local.UserStateStore
 import hd.kinoshka.app.data.model.AnimeEpisode
@@ -12,7 +15,12 @@ import hd.kinoshka.app.data.model.FlatTranslation
 import hd.kinoshka.app.data.model.NativePlaybackMode
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.ShikimoriVideoApi
+import hd.kinoshka.app.data.source.SourceErrorCode
+import hd.kinoshka.app.data.source.SourceFailure
+import hd.kinoshka.app.data.source.SourceStage
+import hd.kinoshka.app.data.source.SourceStageResult
 import hd.kinoshka.app.player.KinoMpvLib as MPVLib
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -132,6 +140,9 @@ class KinoAnimeController(
               liveEpisodes, liveTranslations,
             )
           }
+          val attempt = PlaybackAttemptRuntime.start(srcType.name, engine = "MPV")
+          attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, 0L))
+          PlaybackAttemptRuntime.setActive(attempt)
           activity.beginTrackedStreamLoad(retry = { applyDirect() })
           applyDirect()
           return@episodeSelected
@@ -140,17 +151,48 @@ class KinoAnimeController(
         fun resolveAndApply() {
           activity.lifecycleScope.launch(Dispatchers.IO) {
             // Local-first: скачанная серия играет из офлайн-библиотеки без сети и резолва.
-            val stream = hd.kinoshka.app.data.download.EpisodeDownloadManager
+            val localStream = hd.kinoshka.app.data.download.EpisodeDownloadManager
               .findLocal(shikimoriId, extras.getInt("movie_kinopoisk_id", 0), srcType.name, trId, epNum)
               ?.toAnimeMediaStream()
-              ?: AnimeStreamResolver.resolveStream(shikimoriId, animeTitle, srcType, trId, epNum, extras.getInt("movie_kinopoisk_id", 0))
-            withContext(Dispatchers.Main) {
-              if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
-              if (stream != null) {
-                activity.applyAnimeStream(stream, srcType, prefQuality, animeTitle, epNum, trId, episodes, translations)
-              } else {
-                activity.finishStreamLoadIndicator()
+            if (localStream != null) {
+              withContext(Dispatchers.Main) {
+                if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
+                activity.applyAnimeStream(localStream, srcType, prefQuality, animeTitle, epNum, trId, episodes, translations)
               }
+              return@launch
+            }
+            val attempt = PlaybackAttemptRuntime.start(srcType.name, engine = "MPV")
+            val resolveStartedAtMs = System.currentTimeMillis()
+            try {
+              val stream = AnimeStreamResolver.resolveStream(shikimoriId, animeTitle, srcType, trId, epNum, extras.getInt("movie_kinopoisk_id", 0))
+              val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
+              withContext(Dispatchers.Main) {
+                if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) {
+                  cancelAttempt(attempt)
+                  return@withContext
+                }
+                if (stream != null) {
+                  attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+                  PlaybackAttemptRuntime.setActive(attempt)
+                  activity.applyAnimeStream(stream, srcType, prefQuality, animeTitle, epNum, trId, episodes, translations)
+                } else {
+                  attempt.stage(
+                    SourceStageResult.failed(
+                      SourceStage.STREAM_RESOLVE,
+                      elapsedMs,
+                      SourceFailure(attempt.sourceId, SourceStage.STREAM_RESOLVE, SourceErrorCode.STREAM_UNAVAILABLE)
+                    )
+                  )
+                  attempt.finish(PlaybackAttemptOutcome.FAILED)
+                  activity.finishStreamLoadIndicator()
+                }
+              }
+            } catch (e: CancellationException) {
+              cancelAttempt(attempt)
+              throw e
+            } catch (e: Exception) {
+              failResolveAttempt(attempt, resolveStartedAtMs, e)
+              throw e
             }
           }
         }
@@ -208,6 +250,9 @@ class KinoAnimeController(
               liveEpisodes, liveTranslations,
             )
           }
+          val attempt = PlaybackAttemptRuntime.start(srcType.name, engine = "MPV")
+          attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, 0L))
+          PlaybackAttemptRuntime.setActive(attempt)
           activity.beginTrackedStreamLoad(retry = { applyDirect() })
           applyDirect()
           return@translationSelected
@@ -216,19 +261,51 @@ class KinoAnimeController(
         fun resolveAndApply() {
           activity.lifecycleScope.launch(Dispatchers.IO) {
             // Local-first: скачанная серия играет из офлайн-библиотеки без сети и резолва.
-            val stream = hd.kinoshka.app.data.download.EpisodeDownloadManager
+            val localStream = hd.kinoshka.app.data.download.EpisodeDownloadManager
               .findLocal(shikimoriId, extras.getInt("movie_kinopoisk_id", 0), srcType.name, trId, epNum)
               ?.toAnimeMediaStream()
-              ?: AnimeStreamResolver.resolveStream(shikimoriId, animeTitle, srcType, trId, epNum, extras.getInt("movie_kinopoisk_id", 0))
-            withContext(Dispatchers.Main) {
-              if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
-              if (stream != null) {
-                // Voiceover switch keeps the current watch position (same episode, same time).
+            if (localStream != null) {
+              withContext(Dispatchers.Main) {
+                if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) return@withContext
                 MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { activity.pendingSeekPosition = it }
-                activity.applyAnimeStream(stream, srcType, prefQuality, animeTitle, epNum, trId, episodes, translations)
-              } else {
-                activity.finishStreamLoadIndicator()
+                activity.applyAnimeStream(localStream, srcType, prefQuality, animeTitle, epNum, trId, episodes, translations)
               }
+              return@launch
+            }
+            val attempt = PlaybackAttemptRuntime.start(srcType.name, engine = "MPV")
+            val resolveStartedAtMs = System.currentTimeMillis()
+            try {
+              val stream = AnimeStreamResolver.resolveStream(shikimoriId, animeTitle, srcType, trId, epNum, extras.getInt("movie_kinopoisk_id", 0))
+              val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
+              withContext(Dispatchers.Main) {
+                if (launchGen != activity.nativeLaunchGeneration || activity.isFinishing || activity.isDestroyed) {
+                  cancelAttempt(attempt)
+                  return@withContext
+                }
+                if (stream != null) {
+                  attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+                  PlaybackAttemptRuntime.setActive(attempt)
+                  // Voiceover switch keeps the current watch position (same episode, same time).
+                  MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { activity.pendingSeekPosition = it }
+                  activity.applyAnimeStream(stream, srcType, prefQuality, animeTitle, epNum, trId, episodes, translations)
+                } else {
+                  attempt.stage(
+                    SourceStageResult.failed(
+                      SourceStage.STREAM_RESOLVE,
+                      elapsedMs,
+                      SourceFailure(attempt.sourceId, SourceStage.STREAM_RESOLVE, SourceErrorCode.STREAM_UNAVAILABLE)
+                    )
+                  )
+                  attempt.finish(PlaybackAttemptOutcome.FAILED)
+                  activity.finishStreamLoadIndicator()
+                }
+              }
+            } catch (e: CancellationException) {
+              cancelAttempt(attempt)
+              throw e
+            } catch (e: Exception) {
+              failResolveAttempt(attempt, resolveStartedAtMs, e)
+              throw e
             }
           }
         }
@@ -280,17 +357,45 @@ class KinoAnimeController(
 
             activity.lifecycleScope.launch(Dispatchers.IO) {
               // Local-first: скачанная серия играет из офлайн-библиотеки без сети и резолва.
-              val stream = hd.kinoshka.app.data.download.EpisodeDownloadManager
+              val localStream = hd.kinoshka.app.data.download.EpisodeDownloadManager
                 .findLocal(shikimoriId, extras.getInt("movie_kinopoisk_id", 0), srcType.name, trId, epNum)
                 ?.toAnimeMediaStream()
-                ?: AnimeStreamResolver.resolveStream(shikimoriId, animeTitle, srcType, trId, epNum, extras.getInt("movie_kinopoisk_id", 0))
-              withContext(Dispatchers.Main) {
-                if (stream != null) {
+              if (localStream != null) {
+                withContext(Dispatchers.Main) {
                   activity.pendingSeekPosition = MPVLib.getPropertyDouble("time-pos") ?: 0.0
-                  activity.applyAnimeStream(stream, srcType, "Auto", animeTitle, epNum, trId, episodes, translations)
-                } else {
-                  activity.finishStreamLoadIndicator()
+                  activity.applyAnimeStream(localStream, srcType, "Auto", animeTitle, epNum, trId, episodes, translations)
                 }
+                return@launch
+              }
+              val attempt = PlaybackAttemptRuntime.start(srcType.name, engine = "MPV")
+              val resolveStartedAtMs = System.currentTimeMillis()
+              try {
+                val stream = AnimeStreamResolver.resolveStream(shikimoriId, animeTitle, srcType, trId, epNum, extras.getInt("movie_kinopoisk_id", 0))
+                val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
+                withContext(Dispatchers.Main) {
+                  if (stream != null) {
+                    attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+                    PlaybackAttemptRuntime.setActive(attempt)
+                    activity.pendingSeekPosition = MPVLib.getPropertyDouble("time-pos") ?: 0.0
+                    activity.applyAnimeStream(stream, srcType, "Auto", animeTitle, epNum, trId, episodes, translations)
+                  } else {
+                    attempt.stage(
+                      SourceStageResult.failed(
+                        SourceStage.STREAM_RESOLVE,
+                        elapsedMs,
+                        SourceFailure(attempt.sourceId, SourceStage.STREAM_RESOLVE, SourceErrorCode.STREAM_UNAVAILABLE)
+                      )
+                    )
+                    attempt.finish(PlaybackAttemptOutcome.FAILED)
+                    activity.finishStreamLoadIndicator()
+                  }
+                }
+              } catch (e: CancellationException) {
+                cancelAttempt(attempt)
+                throw e
+              } catch (e: Exception) {
+                failResolveAttempt(attempt, resolveStartedAtMs, e)
+                throw e
               }
             }
           }
@@ -350,6 +455,40 @@ class KinoAnimeController(
           activity.featureViewModel.setAnimeData(eps, fetched, currentEp, currentTr, qualities, currentQ)
         }
       }
+    }
+  }
+
+  private fun cancelAttempt(attempt: PlaybackAttemptSession) {
+    if (attempt.isFinished) return
+    if (PlaybackAttemptRuntime.active() === attempt) {
+      PlaybackAttemptRuntime.finishActive(PlaybackAttemptOutcome.CANCELLED)
+    } else {
+      attempt.finish(PlaybackAttemptOutcome.CANCELLED)
+    }
+  }
+
+  private fun failResolveAttempt(
+    attempt: PlaybackAttemptSession,
+    startedAtMs: Long,
+    error: Throwable,
+  ) {
+    if (attempt.isFinished) return
+    try {
+      val elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+      val failure = PlaybackAttemptRuntime.failureFor(
+        attempt.sourceId,
+        SourceStage.STREAM_RESOLVE,
+        error
+      )
+      attempt.stage(SourceStageResult.failed(SourceStage.STREAM_RESOLVE, elapsedMs, failure))
+      if (PlaybackAttemptRuntime.active() === attempt) {
+        PlaybackAttemptRuntime.finishActive(PlaybackAttemptOutcome.FAILED, failure)
+      } else {
+        attempt.finish(PlaybackAttemptOutcome.FAILED)
+      }
+    } catch (cancel: CancellationException) {
+      cancelAttempt(attempt)
+      throw cancel
     }
   }
 

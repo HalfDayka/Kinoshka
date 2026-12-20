@@ -1043,3 +1043,227 @@ mod tests {
         assert!(parse_voidboost_quality_chunks("").is_empty());
     }
 }
+
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    fn fixtures_root() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("test-fixtures")
+    }
+
+    fn read_fixture(relative: &str) -> String {
+        let path = fixtures_root().join(relative);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "Не удалось прочитать фикстуру '{}' ({}): {}",
+                relative,
+                path.display(),
+                error
+            )
+        })
+    }
+
+    fn load_expected() -> Value {
+        serde_json::from_str(&read_fixture("parity/collaps/expected.json"))
+            .expect("parity/collaps/expected.json должен быть валидным JSON")
+    }
+
+    #[test]
+    fn collaps_make_player_fixtures_match_shared_golden() {
+        let expected = load_expected();
+        let fixtures = expected["parseCollapsMakePlayer"]
+            .as_object()
+            .expect("parseCollapsMakePlayer должен быть объектом");
+        assert_eq!(fixtures.len(), 3, "ожидались 3 Collaps-фикстуры");
+
+        for (name, want) in fixtures {
+            let html = read_fixture(&format!("sources/collaps/{name}"));
+            let parsed = parse_collaps_make_player(&html);
+            if want["parsed"].as_bool() == Some(false) {
+                assert!(parsed.is_none(), "{name}: ожидался None");
+                assert!(
+                    collaps_parse_json(&html).is_none(),
+                    "{name}: collaps_parse_json должен вернуть None"
+                );
+                continue;
+            }
+
+            let parsed = parsed.unwrap_or_else(|| panic!("{name}: ожидался CollapsParse"));
+            let actual = serde_json::to_value(&parsed).expect("CollapsParse сериализуется");
+            assert_eq!(&actual, &want["value"], "{name}: parse_collaps_make_player");
+            let json = collaps_parse_json(&html)
+                .unwrap_or_else(|| panic!("{name}: collaps_parse_json вернул None"));
+            let value: Value = serde_json::from_str(&json).expect("валидный JSON");
+            assert_eq!(
+                value["seasons"], want["value"]["seasons"],
+                "{name}: collaps_parse_json seasons"
+            );
+            assert_eq!(
+                value["movieHls"], want["value"]["movieHls"],
+                "{name}: collaps_parse_json movieHls"
+            );
+            assert_eq!(
+                value["movieAudio"], want["value"]["movieAudio"],
+                "{name}: collaps_parse_json movieAudio"
+            );
+            assert_eq!(
+                value["movieMp4"], want["value"]["movieMp4"],
+                "{name}: collaps_parse_json movieMp4"
+            );
+        }
+    }
+
+    #[test]
+    fn collaps_edl_fixtures_match_shared_golden() {
+        let expected = load_expected();
+        let cases = expected["collapsEdl"]
+            .as_array()
+            .expect("collapsEdl должен быть массивом");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let video = case["videoUrl"].as_str().expect("videoUrl");
+            let audio = case["audioUrl"].as_str();
+            let want = case["expected"].as_str().expect("expected");
+            assert_eq!(
+                collaps_edl(video, audio),
+                want,
+                "collaps_edl({video:?}, {audio:?})"
+            );
+        }
+
+        let masters = expected["collapsMaster"]
+            .as_object()
+            .expect("collapsMaster объект");
+        for (fixture, master) in masters {
+            let audio_uris: Vec<&str> = master["audioUris"]
+                .as_array()
+                .map(|items| items.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let variants: HashMap<&str, &str> = master["variants"]
+                .as_array()
+                .map(|pairs| {
+                    pairs
+                        .iter()
+                        .filter_map(|pair| {
+                            Some((pair.get(0)?.as_str()?, pair.get(1)?.as_str()?))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some(ladders) = master["ladders"].as_object() else {
+                continue;
+            };
+            for (audio_index, ladder) in ladders {
+                let index: usize = audio_index.parse().expect("audio index");
+                let audio = audio_uris
+                    .get(index)
+                    .copied()
+                    .or_else(|| audio_uris.first().copied());
+                for (quality, edl) in ladder.as_object().expect("ladder объект") {
+                    let video = variants
+                        .get(quality.as_str())
+                        .unwrap_or_else(|| panic!("{fixture}: нет варианта {quality}"));
+                    assert_eq!(
+                        collaps_edl(video, audio),
+                        edl.as_str().expect("edl строка"),
+                        "{fixture}: audio={audio_index} {quality}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn videocdn_files_fixtures_match_shared_golden() {
+        let expected = load_expected();
+        let cases = expected["videocdnFiles"]
+            .as_object()
+            .expect("videocdnFiles объект");
+        assert_eq!(cases.len(), 3, "ожидались 3 VideoCDN-фикстуры");
+
+        for (name, want) in cases {
+            let fixture = read_fixture(&format!("sources/collaps/{name}"));
+            let files_value = if name.ends_with(".html") {
+                let marker = "id=\"files\" value=\"";
+                let start = fixture
+                    .find(marker)
+                    .unwrap_or_else(|| panic!("{name}: не найден id=files"))
+                    + marker.len();
+                let rest = &fixture[start..];
+                let end = rest
+                    .find('"')
+                    .unwrap_or_else(|| panic!("{name}: не закрыт value id=files"));
+                let value = rest[..end].to_string();
+                if let Some(prefix) = want["extractPrefix"].as_str() {
+                    assert!(
+                        value.starts_with(prefix),
+                        "{name}: files value не начинается с {prefix:?}"
+                    );
+                }
+                value
+            } else {
+                fixture
+            };
+
+            let files = crate::sources::videocdn::parse_files(&files_value);
+            let expected_translations = want["perTranslation"]
+                .as_array()
+                .expect("perTranslation массив");
+            assert_eq!(
+                files.len(),
+                expected_translations.len(),
+                "{name}: количество переводов"
+            );
+            for (expected_translation, (actual_id, actual_folders)) in
+                expected_translations.iter().zip(files.iter())
+            {
+                assert_eq!(
+                    actual_id.as_str(),
+                    expected_translation["translationId"]
+                        .as_str()
+                        .expect("translationId"),
+                    "{name}: порядок переводов"
+                );
+                let expected_folders = expected_translation["folders"]
+                    .as_array()
+                    .expect("folders массив");
+                assert_eq!(
+                    actual_folders.len(),
+                    expected_folders.len(),
+                    "{name}: количество папок у {actual_id}"
+                );
+                for (expected_folder, (actual_key, actual_ladder)) in
+                    expected_folders.iter().zip(actual_folders.iter())
+                {
+                    assert_eq!(
+                        actual_key.as_str(),
+                        expected_folder["folderKey"].as_str().expect("folderKey"),
+                        "{name}: порядок папок у {actual_id}"
+                    );
+                    let expected_ladder: Vec<(String, String)> = expected_folder["ladder"]
+                        .as_array()
+                        .expect("ladder массив")
+                        .iter()
+                        .map(|pair| {
+                            let row = pair.as_array().expect("пара качество/url");
+                            (
+                                row[0].as_str().expect("quality").to_string(),
+                                row[1].as_str().expect("url").to_string(),
+                            )
+                        })
+                        .collect();
+                    assert_eq!(
+                        actual_ladder, &expected_ladder,
+                        "{name}: лестница {actual_id}/{actual_key}"
+                    );
+                }
+            }
+        }
+    }
+}

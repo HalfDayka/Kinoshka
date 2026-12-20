@@ -1192,6 +1192,21 @@ fun DetailsScreen(
                                     prepared[currentTrId]?.let { s ->
                                         prepared[currentTrId] = s.copy(url = localPlayable, headers = emptyMap())
                                     }
+                                } else {
+                                    // Stream was already resolved when the source card loaded:
+                                    // record the attempt and make it active for the player that opens next.
+                                    val attempt = hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime.start(
+                                        provider.playbackSourceId(),
+                                        engine = "MPV",
+                                        adult = true
+                                    )
+                                    attempt.stage(
+                                        hd.kinoshka.app.data.source.SourceStageResult.passed(
+                                            hd.kinoshka.app.data.source.SourceStage.STREAM_RESOLVE,
+                                            0L
+                                        )
+                                    )
+                                    hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime.setActive(attempt)
                                 }
                                 onOpenNativePlayer?.invoke(
                                     effectiveUrl,
@@ -1320,6 +1335,19 @@ fun DetailsScreen(
                                     prepared[currentTrId]?.let { s ->
                                         prepared[currentTrId] = s.copy(url = localPlayable, headers = emptyMap())
                                     }
+                                } else {
+                                    val attempt = hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime.start(
+                                        custom.id,
+                                        engine = "MPV",
+                                        adult = true
+                                    )
+                                    attempt.stage(
+                                        hd.kinoshka.app.data.source.SourceStageResult.passed(
+                                            hd.kinoshka.app.data.source.SourceStage.STREAM_RESOLVE,
+                                            0L
+                                        )
+                                    )
+                                    hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime.setActive(attempt)
                                 }
                                 onOpenNativePlayer?.invoke(
                                     effectiveUrl,

@@ -1,0 +1,64 @@
+{
+  "isSerial": true,
+  "items": [
+    {
+      "vkId": "dup-1",
+      "season": 1,
+      "episode": 1,
+      "voiceStudio": "Same",
+      "voiceType": "Same"
+    },
+    {
+      "vkId": "dup-1",
+      "season": 1,
+      "episode": 1,
+      "voiceStudio": "Same",
+      "voiceType": "Same"
+    },
+    {
+      "vkId": "dup-2",
+      "season": 1,
+      "episode": 2,
+      "voiceStudio": "Same",
+      "voiceType": "Same"
+    },
+    {
+      "vkId": "",
+      "season": 1,
+      "episode": 1,
+      "voiceStudio": "Blank Vk",
+      "voiceType": "MVO"
+    },
+    {
+      "vkId": "   ",
+      "season": 1,
+      "episode": 2,
+      "voiceStudio": "Blank Vk",
+      "voiceType": "MVO"
+    },
+    {
+      "vkId": "bad-season",
+      "season": 0,
+      "episode": 1,
+      "voiceStudio": "Bad",
+      "voiceType": "MVO"
+    },
+    {
+      "vkId": "bad-episode",
+      "season": 1,
+      "episode": 0,
+      "voiceStudio": "Bad",
+      "voiceType": "MVO"
+    },
+    {
+      "vkId": "missing-fields"
+    },
+    {
+      "season": 1,
+      "episode": 1,
+      "voiceStudio": "No Vk",
+      "voiceType": "MVO"
+    },
+    null
+  ]
+}

@@ -1,0 +1,52 @@
+[
+  {
+    "sourceName": "Turbo",
+    "url": "https://turbo.fixture.invalid/a.mp4",
+    "headers": {},
+    "qualities": {},
+    "voiceRows": [
+      ["Дубляж", "https://turbo.fixture.invalid/a.mp4"],
+      ["Многоголосая", "https://turbo.fixture.invalid/b.mp4"]
+    ],
+    "tracks": [],
+    "ladders": {},
+    "headersByUrl": {}
+  },
+  {
+    "sourceName": "VideoCDN",
+    "url": "https://videocdn.fixture.invalid/a.mp4",
+    "headers": {},
+    "qualities": {},
+    "voiceRows": [
+      ["Дубляж", "https://videocdn.fixture.invalid/a.mp4"],
+      ["Оригинал", "https://videocdn.fixture.invalid/o.mp4"]
+    ],
+    "tracks": [],
+    "ladders": {},
+    "headersByUrl": {}
+  },
+  {
+    "sourceName": "Collaps",
+    "url": "https://collaps.fixture.invalid/master.m3u8",
+    "headers": {},
+    "qualities": {},
+    "voiceRows": [
+      ["Дубляж", "https://collaps.fixture.invalid/master.m3u8"],
+      ["Многоголосая", "https://collaps.fixture.invalid/m.m3u8"],
+      ["Субтитры", "https://collaps.fixture.invalid/subs.m3u8"]
+    ],
+    "tracks": [],
+    "ladders": {},
+    "headersByUrl": {}
+  },
+  {
+    "sourceName": "Alloha",
+    "url": "https://player.fixture.invalid/embed?token_movie=fixture",
+    "headers": {},
+    "qualities": {},
+    "voiceRows": [],
+    "tracks": [],
+    "ladders": {},
+    "headersByUrl": {}
+  }
+]

@@ -1,0 +1,133 @@
+[
+  {
+    "sourceName": "Turbo",
+    "url": "https://turbo.fixture.invalid/movie/1080.mp4",
+    "headers": {
+      "Referer": "https://turbo.fixture.invalid/",
+      "User-Agent": "KinoFixtures/1.0",
+      "Origin": "https://turbo.fixture.invalid"
+    },
+    "qualities": {
+      "1080p": "https://turbo.fixture.invalid/movie/1080.mp4",
+      "720p": "https://turbo.fixture.invalid/movie/720.mp4"
+    },
+    "voiceRows": [
+      ["Дубляж", "https://turbo.fixture.invalid/movie/1080.mp4"],
+      ["Многоголосая", "https://turbo.fixture.invalid/movie/720.mp4"],
+      ["Оригинал", "https://turbo.fixture.invalid/movie/orig.mp4"]
+    ],
+    "tracks": [
+      {
+        "dubId": "turbo|dub",
+        "dubTitle": "Дубляж",
+        "seasonNumber": 1,
+        "episodeNumber": 1,
+        "title": "Серия 1",
+        "playerUrl": "https://turbo.fixture.invalid/s/1/1-dub.mp4",
+        "audioTrackIndex": 0
+      },
+      {
+        "dubId": "turbo|dub",
+        "dubTitle": "Дубляж",
+        "seasonNumber": 1,
+        "episodeNumber": 2,
+        "title": "Серия 2",
+        "playerUrl": "https://turbo.fixture.invalid/s/1/2-dub.mp4",
+        "audioTrackIndex": null
+      }
+    ],
+    "ladders": {
+      "https://turbo.fixture.invalid/movie/1080.mp4": {
+        "1080p": "https://turbo.fixture.invalid/movie/1080.mp4",
+        "720p": "https://turbo.fixture.invalid/movie/720.mp4"
+      },
+      "https://turbo.fixture.invalid/s/1/1-dub.mp4": {
+        "1080p": "https://turbo.fixture.invalid/s/1/1-1080.mp4",
+        "720p": "https://turbo.fixture.invalid/s/1/1-720.mp4"
+      }
+    },
+    "headersByUrl": {
+      "https://stale.fixture.invalid/ignored.mp4": {
+        "Referer": "https://stale.fixture.invalid/"
+      }
+    }
+  },
+  {
+    "sourceName": "VideoCDN",
+    "url": "https://videocdn.fixture.invalid/x/1080.mp4",
+    "headers": {
+      "Referer": "https://videocdn.fixture.invalid/",
+      "User-Agent": "KinoFixtures/1.0"
+    },
+    "qualities": {
+      "1080p": "https://videocdn.fixture.invalid/x/1080.mp4",
+      "720p": "https://turbo.fixture.invalid/movie/720.mp4"
+    },
+    "voiceRows": [
+      ["Дубляж", "https://videocdn.fixture.invalid/x/1080.mp4"],
+      ["Озвучка 2", "https://videocdn.fixture.invalid/x/voice2.mp4"]
+    ],
+    "tracks": [
+      {
+        "dubId": "turbo|dub",
+        "dubTitle": "Дубляж (дубль)",
+        "seasonNumber": 1,
+        "episodeNumber": 1,
+        "title": "Дубль",
+        "playerUrl": "https://videocdn.fixture.invalid/dup.mp4",
+        "audioTrackIndex": 1
+      },
+      {
+        "dubId": "videocdn|netflix",
+        "dubTitle": "Netflix",
+        "seasonNumber": 1,
+        "episodeNumber": 1,
+        "title": null,
+        "playerUrl": "https://videocdn.fixture.invalid/s/1/1-netflix.mp4",
+        "audioTrackIndex": 2
+      }
+    ],
+    "ladders": {
+      "https://turbo.fixture.invalid/s/1/1-dub.mp4": {
+        "480p": "https://videocdn.fixture.invalid/s/1/1-480.mp4"
+      },
+      "https://videocdn.fixture.invalid/s/1/1-netflix.mp4": {
+        "1080p": "https://videocdn.fixture.invalid/s/1/1-netflix-1080.mp4"
+      }
+    },
+    "headersByUrl": {}
+  },
+  {
+    "sourceName": "Collaps",
+    "url": "https://collaps.fixture.invalid/master.m3u8",
+    "headers": {
+      "Referer": "https://collaps.fixture.invalid/",
+      "Origin": "https://collaps.fixture.invalid"
+    },
+    "qualities": {
+      "Auto": "https://collaps.fixture.invalid/master.m3u8"
+    },
+    "voiceRows": [
+      ["Субтитры", "https://collaps.fixture.invalid/subs.m3u8"],
+      ["Дубляж", "https://collaps.fixture.invalid/dup.m3u8"]
+    ],
+    "tracks": [
+      {
+        "dubId": "collaps|subs",
+        "dubTitle": "Субтитры",
+        "seasonNumber": 2,
+        "episodeNumber": 1,
+        "title": "Серия 1",
+        "playerUrl": "https://collaps.fixture.invalid/s/2/1-subs.m3u8",
+        "audioTrackIndex": null
+      }
+    ],
+    "ladders": {
+      "https://collaps.fixture.invalid/master.m3u8": {
+        "1080p": "https://collaps.fixture.invalid/1080.m3u8",
+        "720p": "https://collaps.fixture.invalid/720.m3u8"
+      }
+    },
+    "headersByUrl": {}
+  }
+]

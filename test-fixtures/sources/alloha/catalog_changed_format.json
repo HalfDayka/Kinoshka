@@ -1,0 +1,29 @@
+{
+  "status": "success",
+  "data": {
+    "name": "Fixture Changed Format",
+    "translation_iframe": [
+      {
+        "name": "Озвучка A",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-array-movie&translation=80&token=fixture-token-array"
+      }
+    ],
+    "seasons": [
+      {
+        "season": 1,
+        "episodes": [
+          {
+            "episode": 1,
+            "title": "Fixture Episode 1",
+            "translation": [
+              {
+                "translation": "Озвучка A",
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-array-series&translation=80&season=1&episode=1&token=fixture-token-array2"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

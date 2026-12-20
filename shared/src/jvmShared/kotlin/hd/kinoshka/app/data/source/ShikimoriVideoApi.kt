@@ -94,9 +94,10 @@ object ShikimoriVideoApi {
     /** Human-readable title reported by the playlist API (used to reject a mismatched id). */
     fun playlistTitle(shikimoriId: Int): String? = playlistTitleCache[shikimoriId]
 
-    private data class ParsedPlaylist(val title: String?, val items: List<CvhItem>)
+    data class ParsedPlaylist(val title: String?, val items: List<CvhItem>)
 
-    private fun parsePlaylist(body: String?): ParsedPlaylist = runCatching {
+    /** Чистый разбор ответа playlist API (с нативным fast-path, если провайдер установлен). */
+    fun parsePlaylist(body: String?): ParsedPlaylist = runCatching {
         ShikimoriVideoNative.parsePlaylist(body)?.let { (title, items) ->
             return ParsedPlaylist(title, items)
         }
@@ -188,24 +189,35 @@ object ShikimoriVideoApi {
         if (vkId == null) resolvedCache.clear() else resolvedCache.remove(vkId)
     }
 
+    /** HLS URL из JSON ответа /sv/video (`sources.hlsUrl`); принимаются только http(s)-ссылки. */
+    fun parseVideoHlsUrl(body: String?): String? = body
+        ?.let { runCatching { JSONObject(it).optJSONObject("sources")?.optString("hlsUrl") }.getOrNull() }
+        ?.takeIf { it.startsWith("http") }
+
     private suspend fun fetchVideo(vkId: String): ResolvedVideo? {
         val body = get("$VIDEO_URL/$vkId") ?: return null
-        val hls = runCatching { JSONObject(body).optJSONObject("sources")?.optString("hlsUrl") }
-            .getOrNull()?.takeIf { it.startsWith("http") }
-            ?: run {
-                KLog.w(TAG, "resolveVideo($vkId): no hlsUrl in response")
-                return null
-            }
+        val hls = parseVideoHlsUrl(body) ?: run {
+            KLog.w(TAG, "resolveVideo($vkId): no hlsUrl in response")
+            return null
+        }
         return ResolvedVideo(url = hls, qualities = parseMasterVariants(hls))
     }
 
     /** Варианты из мастер-плейлиста: "720p" -> URL уровня; одинаковые высоты — первый. */
     private suspend fun parseMasterVariants(masterUrl: String): Map<String, String> {
         val text = get(masterUrl) ?: return emptyMap()
-        ShikimoriVideoNative.parseMasterVariants(text, masterUrl)?.let { return it }
+        return parseMasterVariantsFromText(text, masterUrl)
+    }
+
+    /**
+     * Чистый разбор уже скачанного мастер-плейлиста: "720p" -> абсолютный URL варианта.
+     * Относительные ссылки разрешаются от [masterUrl]; одинаковые высоты — первый вариант.
+     */
+    fun parseMasterVariantsFromText(masterBody: String, masterUrl: String): Map<String, String> {
+        ShikimoriVideoNative.parseMasterVariants(masterBody, masterUrl)?.let { return it }
         val variants = LinkedHashMap<String, String>()
         var pendingHeight = 0
-        for (raw in text.lineSequence()) {
+        for (raw in masterBody.lineSequence()) {
             val line = raw.trim()
             when {
                 line.startsWith("#EXT-X-STREAM-INF") -> {

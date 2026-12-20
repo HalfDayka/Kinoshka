@@ -5,12 +5,17 @@ import android.os.Bundle
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptOutcome
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptSession
 import hd.kinoshka.app.data.local.UserStateStore
 import hd.kinoshka.app.data.model.MoviePlaybackFailure
 import hd.kinoshka.app.data.model.NativePlaybackMode
 import hd.kinoshka.app.data.model.PendingMovieRequestStore
 import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.data.source.DdbbStreamResolver
+import hd.kinoshka.app.data.source.SourceStage
+import hd.kinoshka.app.data.source.SourceStageResult
 import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -84,16 +89,34 @@ class KinoPendingMovieController(
           }
         }
       }
+      // Picker handoff (resolveSelection) is the only branch where the final source id is
+      // known reliably (MoviePickerResult.sourceId). Classic PENDING_MOVIE resolves through
+      // MovieNativeLauncher carry no single source — no attempt is fabricated for them.
+      val pickedAttempt: PlaybackAttemptSession? = picked?.let { pickedResult ->
+        val elapsedMs = (System.currentTimeMillis() - resolveStartMs).coerceAtLeast(0L)
+        PlaybackAttemptRuntime.start(
+          sourceId = pickedResult.sourceId,
+          engine = "MPV",
+          startedAtMs = resolveStartMs
+        ).also { attempt ->
+          attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
+        }
+      }
       Log.i(TAG, "PENDING_MOVIE resolve done in ${System.currentTimeMillis() - resolveStartMs}ms (${payload.javaClass.simpleName})")
       AppDiagnostics.event("resolve done in ${System.currentTimeMillis() - resolveStartMs}ms → ${payload.javaClass.simpleName}")
       withContext(Dispatchers.Main) {
         Log.i(TAG, "PENDING_MOVIE main-thread handoff at +${System.currentTimeMillis() - resolveStartMs}")
-        if (activity.isFinishing || activity.isDestroyed) return@withContext
+        if (activity.isFinishing || activity.isDestroyed) {
+          pickedAttempt?.let { if (!it.isFinished) it.finish(PlaybackAttemptOutcome.CANCELLED) }
+          return@withContext
+        }
         if (launchGen != activity.nativeLaunchGeneration) {
           Log.i(TAG, "PENDING_MOVIE handoff dropped: a newer title already opened")
+          pickedAttempt?.let { if (!it.isFinished) it.finish(PlaybackAttemptOutcome.CANCELLED) }
           return@withContext
         }
         activity.pendingResolveInFlight = false
+        pickedAttempt?.let { PlaybackAttemptRuntime.setActive(it) }
         when (payload) {
           is MovieNativeLauncher.NativeLaunchPayload.QualityOnlyMovie -> {
             activity.currentAnimeStream = payload.stream
@@ -112,7 +135,10 @@ class KinoPendingMovieController(
             activity.pendingMovieFileName = launch.displayTitle
             activity.applyHttpHeaders(payload.stream.headers)
             val resolvedUrl = activity.currentPlayingUrl
-            if (resolvedUrl.isNullOrBlank()) return@withContext
+            if (resolvedUrl.isNullOrBlank()) {
+              PlaybackAttemptRuntime.finishActive(PlaybackAttemptOutcome.CANCELLED)
+              return@withContext
+            }
             activity.pendingMovieMediaIdentifier = activity.stableKinoshkaIdentifier()
               ?: activity.getMediaIdentifierFromUri(Uri.parse(resolvedUrl), activity.pendingMovieFileName)
             MPVLib.setPropertyString("media-title", activity.pendingMovieFileName)

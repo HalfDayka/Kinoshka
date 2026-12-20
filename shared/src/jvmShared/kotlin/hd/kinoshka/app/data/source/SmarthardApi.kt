@@ -139,10 +139,15 @@ object SmarthardApi {
 
         val enc = URLEncoder.encode(query, "UTF-8")
         val body = get("$API_BASE/shikivideos/search?title=$enc&limit=100") ?: return@withContext emptyList()
-        val counts = parseRecords(body).groupingBy { it.animeId }.eachCount()
-        val ids = counts.entries.sortedByDescending { it.value }.map { it.key }
+        val ids = parseSearchAnimeIds(body)
         searchCache[key] = CacheEntry(ids, System.currentTimeMillis())
         ids
+    }
+
+    /** Anime-id-кластеры из search-ответа: по убыванию числа записей, равные — в порядке появления. */
+    fun parseSearchAnimeIds(body: String): List<Int> {
+        val counts = parseRecords(body).groupingBy { it.animeId }.eachCount()
+        return counts.entries.sortedByDescending { it.value }.map { it.key }
     }
 
     /**
@@ -252,11 +257,32 @@ object SmarthardApi {
         }
     }
 
-    private fun isDirectFile(url: String): Boolean =
+    fun isDirectFile(url: String): Boolean =
         Regex("""\.(mp4|m3u8|webm|mpd|mkv)([?#].*)?$""", RegexOption.IGNORE_CASE).containsMatchIn(url)
 
-    private fun isSibnetShell(url: String): Boolean =
+    fun isSibnetShell(url: String): Boolean =
         url.contains("video.sibnet.ru") && url.contains("shell.php") && url.contains("videoid=")
+
+    /**
+     * Чистый разбор Sibnet shell-страницы: путь из `player.src([{src: "/v/<hash>/<id>.mp4"}])`
+     * (или прямой sibnet-медиаURL) превращается в абсолютную ссылку с обязательным Referer.
+     */
+    fun parseSibnetHtml(html: String): ResolvedLink? {
+        val path = extractSibnetPath(html) ?: return null
+        val absolute = absoluteSibnetUrl(path) ?: return null
+        return ResolvedLink(absolute, mapOf("Referer" to SIBNET_REFERER))
+    }
+
+    private fun extractSibnetPath(html: String): String? =
+        Regex("""player\.src\(\[\{src:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)
+            ?: Regex(""""(https?:[^"]*sibnet[^"]*\.(?:mp4|m3u8)[^"]*)"""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.get(1)
+
+    private fun absoluteSibnetUrl(path: String): String? = when {
+        path.startsWith("http") -> path
+        path.startsWith("/") -> "https://video.sibnet.ru$path"
+        else -> null
+    }
 
     /**
      * Страница shell.php содержит player.src([{src: "/v/<hash>/<id>.mp4"...}]) — относительный
@@ -269,23 +295,41 @@ object SmarthardApi {
             KLog.w(TAG, "sibnet scrape: page fetch failed for $shellUrl")
             return null
         }
-        val path = Regex("""player\.src\(\[\{src:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)
-            ?: Regex(""""(https?:[^"]*sibnet[^"]*\.(?:mp4|m3u8)[^"]*)"""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)
+        val path = extractSibnetPath(html)
         if (path == null) {
             KLog.w(TAG, "sibnet scrape: no player.src found on $shellUrl")
             return null
         }
-        val absolute = when {
-            path.startsWith("http") -> path
-            path.startsWith("/") -> "https://video.sibnet.ru$path"
-            else -> null
-        }
+        val absolute = absoluteSibnetUrl(path)
         if (absolute == null) {
             KLog.w(TAG, "sibnet scrape: unrecognizable src=$path")
             return null
         }
         KLog.i(TAG, "sibnet scrape: $shellUrl -> $absolute")
         return ResolvedLink(absolute, mapOf("Referer" to SIBNET_REFERER))
+    }
+
+    /**
+     * Чистый сниффер embed-страницы: первая прямая ссылка .m3u8/.mp4/.webm (или `file:`),
+     * мимо shell.php/advast-заглушек; относительный путь достраивается от хоста [pageUrl].
+     */
+    fun parseEmbedHtml(html: String, pageUrl: String): ResolvedLink? {
+        val absolute = Regex(""""([^"]*\.(?:m3u8|mp4|webm)[^"]*)"""", RegexOption.IGNORE_CASE).findAll(html)
+            .map { it.groupValues[1] }
+            .firstOrNull { candidate ->
+                val path = candidate.substringBefore('?')
+                !path.contains("sibnet.ru/shell.php") &&
+                    !path.contains("advast") && candidate.length > 20
+            }
+            ?: Regex("""file["']?\s*:\s*["']([^"']+)["']""").find(html)?.groupValues?.get(1)
+            ?: return null
+        val full = when {
+            absolute.startsWith("http") -> absolute
+            absolute.startsWith("//") -> "https:$absolute"
+            absolute.startsWith("/") -> "https://${java.net.URI(pageUrl).host}$absolute"
+            else -> return null
+        }
+        return ResolvedLink(full, mapOf("Referer" to refererOf(pageUrl)))
     }
 
     /** Один GET страницы embed-плеера с короткими таймаутами: ищем прямые .mp4/.m3u8. */
@@ -295,26 +339,13 @@ object SmarthardApi {
             KLog.i(TAG, "sniff: page unreachable (VPN?) $url")
             return null
         }
-        val absolute = Regex(""""([^"]*\.(?:m3u8|mp4|webm)[^"]*)"""", RegexOption.IGNORE_CASE).findAll(html)
-            .map { it.groupValues[1] }
-            .firstOrNull { candidate ->
-                val path = candidate.substringBefore('?')
-                !path.contains("sibnet.ru/shell.php") &&
-                    !path.contains("advast") && candidate.length > 20
-            }
-            ?: Regex("""file["']?\s*:\s*["']([^"']+)["']""").find(html)?.groupValues?.get(1)
-        if (absolute == null) {
+        val resolved = parseEmbedHtml(html, url)
+        if (resolved == null) {
             KLog.i(TAG, "sniff: no direct media link on $url")
             return null
         }
-        val full = when {
-            absolute.startsWith("http") -> absolute
-            absolute.startsWith("//") -> "https:$absolute"
-            absolute.startsWith("/") -> "https://${java.net.URI(url).host}$absolute"
-            else -> return null
-        }
-        KLog.i(TAG, "sniff: $url -> $full")
-        return ResolvedLink(full, mapOf("Referer" to refererOf(url)))
+        KLog.i(TAG, "sniff: $url -> ${resolved.url}")
+        return resolved
     }
 
     private fun refererOf(url: String): String =
@@ -357,7 +388,7 @@ object SmarthardApi {
         }
     }.getOrNull()
 
-    private fun parseRecords(body: String): List<SmarthardRecord> {
+    fun parseRecords(body: String): List<SmarthardRecord> {
         SmarthardNative.parseRecords(body)?.let { return it }
         return kotlinParseRecords(body)
     }

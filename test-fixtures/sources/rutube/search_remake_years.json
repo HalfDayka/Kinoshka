@@ -1,0 +1,94 @@
+{
+  "results": [
+    {
+      "id": "remake-2019",
+      "title": "Fixture Remake (фильм, 2019)",
+      "duration": 6900,
+      "video_url": "https://rutube.fixture.invalid/video/remake-2019/",
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "remake-1999",
+      "title": "Fixture Remake (фильм, 1999)",
+      "duration": 7200,
+      "video_url": "https://rutube.fixture.invalid/video/remake-1999/",
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "remake-2020",
+      "title": "Fixture Remake (фильм, 2020)",
+      "duration": 6600,
+      "video_url": "https://rutube.fixture.invalid/video/remake-2020/",
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "remake-sequel",
+      "title": "Fixture Remake: Возвращение (фильм, 2019)",
+      "duration": 7000,
+      "video_url": "https://rutube.fixture.invalid/video/remake-sequel/",
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "remake-series",
+      "title": "Fixture Remake (сериал, 2019)",
+      "duration": 2400,
+      "video_url": "https://rutube.fixture.invalid/video/remake-series/",
+      "movie_meta": {
+        "content_type": "Сериал"
+      }
+    },
+    {
+      "id": "remake-season",
+      "title": "Fixture Remake 2 сезон 1 серия (фильм, 2019)",
+      "duration": 2700,
+      "video_url": "https://rutube.fixture.invalid/video/remake-season/",
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "remake-clip",
+      "title": "Fixture Remake (фрагмент, 2019)",
+      "duration": 600,
+      "video_url": "https://rutube.fixture.invalid/video/remake-clip/",
+      "movie_meta": {
+        "content_type": "Клип"
+      }
+    },
+    {
+      "id": "series-only",
+      "title": "Fixture Only Series (сериал, 2020)",
+      "duration": 2700,
+      "video_url": "https://rutube.fixture.invalid/video/series-only/",
+      "movie_meta": {
+        "content_type": "Сериал"
+      }
+    },
+    {
+      "id": "season-only",
+      "title": "Fixture Only Season 1 сезон 1 серия (фильм, 2021)",
+      "duration": 2800,
+      "video_url": "https://rutube.fixture.invalid/video/season-only/",
+      "movie_meta": {
+        "content_type": "Фильм"
+      }
+    },
+    {
+      "id": "clip-only",
+      "title": "Fixture Only Clip (фрагмент, 2022)",
+      "duration": 600,
+      "video_url": "https://rutube.fixture.invalid/video/clip-only/",
+      "movie_meta": {
+        "content_type": "Клип"
+      }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "sources": {
+    "mpegQhdUrl": "https://cdn.fixture.invalid/videohub/partial/1440.mp4",
+    "mpegFullHdUrl": "http://cdn.fixture.invalid/videohub/partial/1080.mp4",
+    "mpegHighUrl": "",
+    "mpegMediumUrl": null,
+    "mpegLowUrl": 360,
+    "mpegLowestUrl": "   ",
+    "mpegTinyUrl": "https://cdn.fixture.invalid/videohub/partial/144.mp4"
+  }
+}

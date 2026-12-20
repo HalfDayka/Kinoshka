@@ -123,8 +123,7 @@ object AllohaApi {
             }
             response.body.string()
         }
-        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
-        return parseCatalog(kinopoiskId, root)
+        return parseCatalogBody(kinopoiskId, body)
     }
 
     /** Alloha marks original-audio rows as "Не требуется"; that is not a dub name users understand. */
@@ -136,6 +135,13 @@ object AllohaApi {
             else -> name
         }
     }
+
+    /**
+     * Parses a raw catalog response body: malformed JSON or a non-object root yields null
+     * instead of throwing. Public for unit tests.
+     */
+    fun parseCatalogBody(kinopoiskId: Int, body: String): DdbbStreamResolver.SourceParse? =
+        runCatching { JSONObject(body) }.getOrNull()?.let { parseCatalog(kinopoiskId, it) }
 
     /** Pure parser, public for unit tests (network and cache live in [fetch]). */
     fun parseCatalog(kinopoiskId: Int, root: JSONObject): DdbbStreamResolver.SourceParse? {

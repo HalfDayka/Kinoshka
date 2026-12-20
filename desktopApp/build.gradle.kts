@@ -241,6 +241,8 @@ tasks.withType<JavaExec>().configureEach {
 tasks.withType<Test>().configureEach {
     dependsOn(cargoBuild)
     environment("MPV_PATH", rootProject.file("mpv").absolutePath)
+    // Общие фикстуры для Kotlin и Rust тестов (см. test-fixtures/README.md).
+    systemProperty("kino.fixtures", rootProject.file("test-fixtures").absolutePath)
     // Integration tests use a local 127.0.0.1 CDN; production SSRF policy
     // blocks loopback unless this explicit test-only hook is present.
     environment("KINO_STREAM_PROXY_ALLOW_LOOPBACK", "1")

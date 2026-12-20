@@ -1,0 +1,1 @@
+[360p]//cdn.fixture.invalid/hdrezka/360-first.mp4 or //cdn.fixture.invalid/hdrezka/360-alt.mp4 ,[720p]//cdn.fixture.invalid/hdrezka/720.mp4 ,[1080p Ultra]//cdn.fixture.invalid/hdrezka/1080.mp4 ,[1080p]//cdn.fixture.invalid/hdrezka/1080-dup.mp4 ,[480p]https://cdn.fixture.invalid/hdrezka/480.mp4 ,[240p]not-a-url ,[2160p]//cdn.fixture.invalid/hdrezka/2160.mp4

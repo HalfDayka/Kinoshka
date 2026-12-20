@@ -118,6 +118,32 @@ class JsSandboxTest {
 
         val notJson = """function manifest() { return "nope"; }"""
         assertTrue(JsSandbox.readManifest(notJson) is JsSandbox.JsCallResult.Failed)
+
+        val noApi = """function manifest() { return JSON.stringify({name: "X", version: "1"}); }"""
+        val r2 = JsSandbox.readManifest(noApi)
+        assertTrue(r2 is JsSandbox.JsCallResult.Failed)
+        assertTrue((r2 as JsSandbox.JsCallResult.Failed).reason.contains("kinoshkaApi"))
+
+        val longName = """function manifest() { return JSON.stringify({name: "${"x".repeat(41)}", version: "1", kinoshkaApi: 1}); }"""
+        assertTrue(JsSandbox.readManifest(longName) is JsSandbox.JsCallResult.Failed)
+
+        val emptyVersion = """function manifest() { return JSON.stringify({name: "X", version: " ", kinoshkaApi: 1}); }"""
+        assertTrue(JsSandbox.readManifest(emptyVersion) is JsSandbox.JsCallResult.Failed)
+    }
+
+    @Test
+    fun `empty and too long code are rejected before execution`() {
+        val empty = JsSandbox.readManifest("")
+        assertTrue(empty is JsSandbox.JsCallResult.Failed)
+
+        val tooLong = " ".repeat(2 * 1024 * 1024 + 1)
+        val byManifest = JsSandbox.readManifest(tooLong)
+        assertTrue(byManifest is JsSandbox.JsCallResult.Failed)
+        assertTrue((byManifest as JsSandbox.JsCallResult.Failed).reason.contains("code too large"))
+
+        val call = JsSandbox.callJsonFunction(tooLong, "resolveMovie", "{}")
+        assertTrue(call is JsSandbox.JsCallResult.Failed)
+        assertTrue((call as JsSandbox.JsCallResult.Failed).reason.contains("code too large"))
     }
 
     @Test

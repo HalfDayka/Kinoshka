@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Fixture Show — онлайн</title>
+</head>
+<body>
+<div id="player"></div>
+<script>
+function makePlayer(opts) {
+    var root = document.getElementById("player");
+    if (!root) { throw "PLAYER_LOAD_FAIL"; }
+    window.VenomPlayer = window.VenomPlayer || {};
+    return opts;
+}
+</script>
+<script>
+makePlayer({
+    title: "Fixture Show",
+    poster: "/assets/poster-fixture.gif",
+    ui: { prevNext: true },
+    playlist: {
+        open: true,
+        autoNext: true,
+        id: 4242,
+        current: { season: 1, episode: "1" },
+        seasons: [
+            {
+                season: 1,
+                blocked: false,
+                episodes: [
+                    {
+                        episode: "1",
+                        hls: "https://cdn.fixture.invalid/collaps/s1e1/master.m3u8",
+                        title: "Серия 1 \"Начало\" [пилот]",
+                        audio: { names: ["Озвучка A", "Озвучка B"], order: [1, 0] },
+                        download: "https://cdn.fixture.invalid/collaps/s1e1/1080.mp4",
+                        cc: [],
+                        duration: 1440
+                    },
+                    {
+                        episode: "2",
+                        hls: "https://cdn.fixture.invalid/collaps/s1e2/master.m3u8",
+                        title: "Серия 2 {продолжение}",
+                        audio: { names: ["Озвучка A"] },
+                        download: "https:\/\/cdn.fixture.invalid\/collaps\/s1e2\/720.mp4?token=fixture\u0026quality=720",
+                        cc: [],
+                        duration: 1380
+                    },
+                    {
+                        episode: "3",
+                        hls: "/local/playback/s1e3.m3u8",
+                        title: "Серия 3 (служебная)",
+                        audio: { names: ["Озвучка A"] },
+                        cc: []
+                    }
+                ]
+            },
+            {
+                season: 2,
+                blocked: false,
+                episodes: [
+                    {
+                        episode: "1",
+                        hls: "https://cdn.fixture.invalid/collaps/s2e1/master.m3u8",
+                        title: "Серия 1 (сезон 2)",
+                        audio: { names: ["Озвучка B"], order: [2] },
+                        cc: [],
+                        duration: 1500
+                    },
+                    {
+                        episode: "2",
+                        hls: "https://cdn.fixture.invalid/collaps/s2e2/master.m3u8",
+                        title: "Серия \"2\" [финал]",
+                        audio: { names: ["Озвучка A", "Озвучка B", "Озвучка C"], order: [0, 2, 1] },
+                        download: "https://cdn.fixture.invalid/collaps/s2e2/1080.mp4",
+                        cc: [],
+                        duration: 1620
+                    }
+                ]
+            }
+        ]
+    },
+    tracker: function() {
+        var t = false;
+        if (lastTracker + 3e5 < now) {
+            t = !t;
+        }
+        return (t) ? "wss://socket.fixture.invalid/v1/ws" : "wss://socket2.fixture.invalid/v1/ws";
+    },
+    longDownload: 30 * 1000
+});
+</script>
+</body>
+</html>

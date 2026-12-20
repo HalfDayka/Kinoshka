@@ -1,0 +1,17 @@
+{
+  "titleName": "Fixture Movie",
+  "isSerial": false,
+  "items": [
+    {
+      "vkId": "movie-v1",
+      "voiceStudio": "Fixture Studio",
+      "voiceType": "Дубляж",
+      "poster": "https://poster.fixture.invalid/videohub/movie.jpg"
+    },
+    {
+      "vkId": "movie-v2",
+      "voiceStudio": "Fixture Studio",
+      "voiceType": "Оригинал"
+    }
+  ]
+}

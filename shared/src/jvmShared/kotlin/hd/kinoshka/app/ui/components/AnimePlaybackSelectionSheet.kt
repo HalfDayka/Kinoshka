@@ -76,6 +76,8 @@ import hd.kinoshka.app.data.local.PlaybackUsageStats
 import hd.kinoshka.app.data.local.UserStateStoreBase
 import hd.kinoshka.app.data.model.ANIME_ID_OFFSET
 import hd.kinoshka.app.data.diagnostics.DebugState
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptOutcome
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
 import hd.kinoshka.app.data.model.ANIME_PICKER_SOURCES
 import hd.kinoshka.app.data.model.AnimeEpisode
 import hd.kinoshka.app.data.model.AnimeMediaStream
@@ -89,6 +91,11 @@ import hd.kinoshka.app.data.source.CustomSource
 import hd.kinoshka.app.data.source.EpisodeRating
 import hd.kinoshka.app.data.source.EpisodeRatingsRepository
 import hd.kinoshka.app.data.source.SourceCategory
+import hd.kinoshka.app.data.source.SourceCircuitBreaker
+import hd.kinoshka.app.data.source.SourceErrorCode
+import hd.kinoshka.app.data.source.SourceFailure
+import hd.kinoshka.app.data.source.SourceStage
+import hd.kinoshka.app.data.source.SourceStageResult
 import hd.kinoshka.app.ui.screens.SourceBrandIcon
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1390,7 +1397,7 @@ fun AnimePlaybackSelectionSheet(
                             hd.kinoshka.app.data.source.SourceHealthChecker.check(builtIn.name, 8_000L)
                         }.getOrNull()
                     } else null
-                    if (health != null && !health.ok) {
+                    if (health != null && health.isProblem) {
                         AnimeSourceLoadState.Failed(health.message)
                     } else {
                         AnimeSourceLoadState.Empty
@@ -1412,6 +1419,9 @@ fun AnimePlaybackSelectionSheet(
 
     fun retrySource(source: AnimePickerSource) {
         val builtIn = source.builtIn
+        // Ручной повтор возвращает доверие источнику: key — канонический
+        // AnimeSourceType.name либо id своего источника.
+        SourceCircuitBreaker.reset(source.builtIn?.name ?: source.custom?.id ?: source.key)
         if (builtIn != null) {
             hd.kinoshka.app.data.source.AnimeStreamResolver.evictSourceMedia(
                 shikimoriId = shikimoriId,
@@ -1426,6 +1436,7 @@ fun AnimePlaybackSelectionSheet(
 
     fun retryAllSources() {
         hd.kinoshka.app.data.source.AnimeStreamResolver.evictAllSourceCaches()
+        SourceCircuitBreaker.resetAll()
         pickerSources.forEach { source ->
             if (sourceStates[source.key] !is AnimeSourceLoadState.Ready) {
                 sourceStates.remove(source.key)
@@ -1609,6 +1620,9 @@ fun AnimePlaybackSelectionSheet(
         failedTranslation = null
         retryEpisode = episode
         scope.launch {
+            val attempt = PlaybackAttemptRuntime.start(translation.source.name, engine = "MPV")
+            val resolveStartedAtMs = System.currentTimeMillis()
+            var handedOff = false
             try {
                 val stream = withContext(Dispatchers.IO) {
                     AnimeStreamResolver.resolveStream(
@@ -1621,9 +1635,13 @@ fun AnimePlaybackSelectionSheet(
                         imdbId = imdbId
                     )
                 }
+                val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
                 if (stream != null) {
+                    attempt.stage(SourceStageResult.passed(SourceStage.STREAM_RESOLVE, elapsedMs))
                     isResolvingStream = false
                     resolvingKey = null
+                    PlaybackAttemptRuntime.handoff(attempt)
+                    handedOff = true
                     onStreamSelected(
                         stream,
                         episode.number,
@@ -1639,12 +1657,42 @@ fun AnimePlaybackSelectionSheet(
                     )
                     onDismissRequest()
                 } else {
+                    attempt.stage(
+                        SourceStageResult.failed(
+                            SourceStage.STREAM_RESOLVE,
+                            elapsedMs,
+                            SourceFailure(
+                                attempt.sourceId,
+                                SourceStage.STREAM_RESOLVE,
+                                SourceErrorCode.STREAM_UNAVAILABLE
+                            )
+                        )
+                    )
+                    attempt.finish(PlaybackAttemptOutcome.FAILED)
                     resolveError = "Не удалось получить ссылку на видео для серии ${episode.number}"
                     failedTranslation = translation
                 }
             } catch (e: CancellationException) {
+                if (!handedOff && !attempt.isFinished) attempt.finish(PlaybackAttemptOutcome.CANCELLED)
                 throw e
             } catch (e: Exception) {
+                if (!handedOff && !attempt.isFinished) {
+                    try {
+                        val elapsedMs = (System.currentTimeMillis() - resolveStartedAtMs).coerceAtLeast(0L)
+                        val failure = PlaybackAttemptRuntime.failureFor(
+                            attempt.sourceId,
+                            SourceStage.STREAM_RESOLVE,
+                            e
+                        )
+                        attempt.stage(
+                            SourceStageResult.failed(SourceStage.STREAM_RESOLVE, elapsedMs, failure)
+                        )
+                        attempt.finish(PlaybackAttemptOutcome.FAILED)
+                    } catch (cancel: CancellationException) {
+                        if (!attempt.isFinished) attempt.finish(PlaybackAttemptOutcome.CANCELLED)
+                        throw cancel
+                    }
+                }
                 resolveError = "Ошибка при получении видеопотока: " +
                     (e.localizedMessage ?: e.message ?: "неизвестная ошибка")
                 failedTranslation = translation

@@ -55,8 +55,26 @@ object StremioAddonResolver {
         val name: String,
         val hasMovieStream: Boolean,
         val hasSeriesStream: Boolean = false,
-        val hasSeriesMeta: Boolean = false
+        val hasSeriesMeta: Boolean = false,
+        /** Диагностика терпимого разбора: предупреждения и ошибки совместимости. */
+        val issues: List<String> = emptyList()
     )
+
+    /**
+     * Результат [inspectManifest]: манифест (если распознан) + ошибки, из-за
+     * которых источник не сможет играть потоки, и некритичные предупреждения.
+     */
+    data class StremioManifestCheck(
+        val manifest: StremioManifest?,
+        val errors: List<String> = emptyList(),
+        val warnings: List<String> = emptyList()
+    ) {
+        /** Все замечания (ошибки + предупреждения) в одном списке. */
+        val issues: List<String> get() = errors + warnings
+
+        /** Манифест распознан и не имеет блокирующих ошибок совместимости. */
+        val supported: Boolean get() = manifest != null && errors.isEmpty()
+    }
 
     /** Один играбельный поток: подпись для строки пикера + ссылка + заголовки. */
     data class StremioStream(
@@ -124,58 +142,149 @@ object StremioAddonResolver {
         QUALITY_ORDER.indexOf(quality).takeIf { it >= 0 }
             ?: (10_000 - (quality.removeSuffix("p").toIntOrNull() ?: 0))
 
+    private val MANIFEST_VERSION_RE = Regex("""^\d+\.\d+(\.\d+)?$""")
+
+    private data class ManifestAnalysis(
+        val manifest: StremioManifest?,
+        val errors: List<String>,
+        val warnings: List<String>
+    ) {
+        val issues: List<String> get() = errors + warnings
+    }
+
     /**
-     * Толерантный парс манифеста: resources — строки ("stream") или объекты
-     * ({name, types, idPrefixes}); типы/префиксы по умолчанию — с верхнего уровня.
-     * null — не JSON или нет id.
+     * Толерантный разбор манифеста + диагностика совместимости. Флаги
+     * hasMovieStream/hasSeriesStream/hasSeriesMeta остаются такими же, как в
+     * [parseManifest]: ресурсы с чужими types/idPrefixes просто не учитываются.
      */
-    fun parseManifest(raw: String): StremioManifest? {
-        StremioNative.parseManifest(raw)?.let { return it }
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        val id = json.optString("id").trim().ifEmpty { return null }
+    private fun analyzeManifest(raw: String): ManifestAnalysis {
+        val json = runCatching { JSONObject(raw) }.getOrNull()
+            ?: return ManifestAnalysis(null, listOf("manifest не является корректным JSON"), emptyList())
+        val id = json.optString("id").trim()
+        if (id.isEmpty()) {
+            return ManifestAnalysis(null, listOf("manifest: пустое обязательное поле id"), emptyList())
+        }
         val version = json.optString("version").trim()
-        val name = json.optString("name").trim().ifEmpty { id }
+        val nameRaw = json.optString("name").trim()
+        val name = nameRaw.ifEmpty { id }
         val topTypes = json.optJSONArray("types")?.stringList().orEmpty()
         val topPrefixes = json.optJSONArray("idPrefixes")?.stringList().orEmpty()
-        val resources = json.optJSONArray("resources")
-            ?: return StremioManifest(id, version, name, false)
+        val errors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+        if (nameRaw.isEmpty()) warnings += "manifest: пустое name — используется id «$id»"
+        if (version.isEmpty()) {
+            warnings += "manifest: пустое version"
+        } else if (!MANIFEST_VERSION_RE.matches(version)) {
+            warnings += "manifest: version «$version» не похожа на x.y[.z]"
+        }
+
         var movieStream = false
         var seriesStream = false
         var seriesMeta = false
-        for (i in 0 until resources.length()) {
-            val entry = resources.opt(i) ?: continue
-            val resName: String
-            var types = topTypes
-            var prefixes = topPrefixes
-            when (entry) {
-                is String -> resName = entry
-                is JSONObject -> {
-                    resName = entry.optString("name")
-                    entry.optJSONArray("types")?.stringList()?.let { types = it }
-                    entry.optJSONArray("idPrefixes")?.stringList()?.let { prefixes = it }
+        val resources = json.optJSONArray("resources")
+        if (resources == null || resources.length() == 0) {
+            errors += "manifest: нет resources (нужен ресурс stream)"
+        } else {
+            var streamDeclared = false
+            var streamSupportsImdb = false
+            var metaDeclared = false
+            var metaSupportsImdb = false
+            for (i in 0 until resources.length()) {
+                val entry = resources.opt(i) ?: continue
+                val resName: String
+                var types = topTypes
+                var prefixes = topPrefixes
+                when (entry) {
+                    is String -> resName = entry.trim()
+                    is JSONObject -> {
+                        resName = entry.optString("name").trim()
+                        entry.optJSONArray("types")?.stringList()?.let { types = it }
+                        entry.optJSONArray("idPrefixes")?.stringList()?.let { prefixes = it }
+                    }
+                    else -> continue
                 }
-                else -> continue
-            }
-            // Пустые types = все типы (по спеке ресурс без фильтров матчит всё).
-            // Пустые idPrefixes = любые id. Непустые должны покрывать tt (IMDb).
-            if (prefixes.isNotEmpty() && prefixes.none { "tt" in it.lowercase() }) continue
-            when {
-                resName.equals("stream", ignoreCase = true) -> {
+                val isStream = resName.equals("stream", ignoreCase = true)
+                val isMeta = resName.equals("meta", ignoreCase = true)
+                if (!isStream && !isMeta) continue
+                // Пустые types = все типы; пустые idPrefixes = любые id.
+                // Непустые idPrefixes должны покрывать tt (IMDb).
+                val coversImdb = prefixes.isEmpty() || prefixes.any { "tt" in it.lowercase() }
+                if (isStream) {
+                    streamDeclared = true
+                    if (coversImdb) streamSupportsImdb = true
+                }
+                if (isMeta) {
+                    metaDeclared = true
+                    if (coversImdb) metaSupportsImdb = true
+                }
+                if (!coversImdb) continue
+                if (isStream) {
                     if (types.isEmpty() || types.any { it.equals("movie", ignoreCase = true) }) {
                         movieStream = true
                     }
                     if (types.isEmpty() || types.any { it.equals("series", ignoreCase = true) }) {
                         seriesStream = true
                     }
-                }
-                resName.equals("meta", ignoreCase = true) -> {
+                } else if (isMeta) {
                     if (types.isEmpty() || types.any { it.equals("series", ignoreCase = true) }) {
                         seriesMeta = true
                     }
                 }
             }
+            if (!streamDeclared) {
+                errors += "manifest: нет ресурса stream"
+            } else if (!streamSupportsImdb) {
+                errors += "manifest: idPrefixes не покрывают IMDb (tt) — stream недоступен для tt-id"
+            } else if (!movieStream && !seriesStream) {
+                errors += "manifest: stream не поддерживает типы movie/series"
+            }
+            if (streamDeclared && streamSupportsImdb) {
+                if (movieStream && !seriesStream) {
+                    warnings += "manifest: нет series stream — сериалы не поддерживаются"
+                }
+                if (seriesStream && !movieStream) {
+                    warnings += "manifest: нет movie stream — фильмы не поддерживаются"
+                }
+                if (seriesStream && !seriesMeta) {
+                    if (metaDeclared && !metaSupportsImdb) {
+                        warnings += "manifest: idPrefixes meta не покрывают IMDb (tt)"
+                    }
+                    warnings += "manifest: нет meta для series — сериальный резолв не заработает"
+                }
+            }
         }
-        return StremioManifest(id, version, name, movieStream, seriesStream, seriesMeta)
+        val manifest = StremioManifest(
+            id = id,
+            version = version,
+            name = name,
+            hasMovieStream = movieStream,
+            hasSeriesStream = seriesStream,
+            hasSeriesMeta = seriesMeta,
+            issues = errors + warnings
+        )
+        return ManifestAnalysis(manifest, errors, warnings)
+    }
+
+    /**
+     * Толерантный парс манифеста: resources — строки ("stream") или объекты
+     * ({name, types, idPrefixes}); типы/префиксы по умолчанию — с верхнего уровня.
+     * null — не JSON или нет id.
+     */
+    fun parseManifest(raw: String): StremioManifest? {
+        val analysis = analyzeManifest(raw)
+        val native = StremioNative.parseManifest(raw)
+        return if (native != null) native.copy(issues = analysis.issues) else analysis.manifest
+    }
+
+    /**
+     * Проверка манифеста Stremio-аддона: обязательные поля, ресурсы stream/meta,
+     * типы movie/series и совместимость idPrefixes с IMDb (`tt`). Не блокирует
+     * терпимый [parseManifest] — возвращает ошибки/предупреждения отдельно.
+     */
+    fun inspectManifest(raw: String): StremioManifestCheck {
+        val analysis = analyzeManifest(raw)
+        val manifest = (analysis.manifest ?: parseManifest(raw))?.copy(issues = analysis.issues)
+        return StremioManifestCheck(manifest, analysis.errors, analysis.warnings)
     }
 
     /**
@@ -282,11 +391,11 @@ object StremioAddonResolver {
             return@withContext null
         }
         val manifest = fetchManifest(custom, fetch) ?: run {
-            KLog.w(TAG, "${custom.id}: manifest not loaded")
+            KLog.w(TAG, "${custom.id}: manifest not loaded/invalid (need JSON with non-empty id)")
             return@withContext null
         }
         if (!manifest.hasMovieStream) {
-            KLog.i(TAG, "${custom.id}: addon '${manifest.name}' has no movie stream resource — skipped")
+            logIncompatible(custom.id, manifest, "has no movie stream resource — skipped")
             return@withContext null
         }
         val raw = fetch(movieStreamUrl(base, imdb)) ?: run {
@@ -337,11 +446,15 @@ object StremioAddonResolver {
             return@withContext null
         }
         val manifest = fetchManifest(custom, fetch) ?: run {
-            KLog.w(TAG, "${custom.id}: manifest not loaded")
+            KLog.w(TAG, "${custom.id}: manifest not loaded/invalid (need JSON with non-empty id)")
             return@withContext null
         }
-        if (!manifest.hasSeriesStream || !manifest.hasSeriesMeta) {
-            KLog.i(TAG, "${custom.id}: addon '${manifest.name}' lacks series stream+meta — skipped")
+        if (!manifest.hasSeriesStream) {
+            logIncompatible(custom.id, manifest, "has no series stream resource — skipped")
+            return@withContext null
+        }
+        if (!manifest.hasSeriesMeta) {
+            logIncompatible(custom.id, manifest, "has no series meta resource — skipped")
             return@withContext null
         }
         val metaRaw = fetch(seriesMetaUrl(base, imdb)) ?: run {
@@ -442,6 +555,15 @@ object StremioAddonResolver {
         // resolveSeriesParse/resolveMovieParse уже залогировали причину.
         if (movieFirst) resolveSeriesParse(custom, imdb, fetch)
         else resolveMovieParse(custom, imdb, false, fetch)
+    }
+
+    /** Понятная причина пропуска несовместимого манифеста — в лог. */
+    private fun logIncompatible(id: String, manifest: StremioManifest, reason: String) {
+        val details = manifest.issues.takeIf { it.isNotEmpty() }?.joinToString("; ")
+        KLog.i(
+            TAG,
+            "${id}: addon '${manifest.name}' $reason" + (details?.let { " ($it)" } ?: "")
+        )
     }
 
     /** Сброс кэша манифестов (проверка черновика в диалоге идёт мимо кэша отдельно). */

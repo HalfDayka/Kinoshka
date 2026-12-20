@@ -5,6 +5,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
 import hd.kinoshka.app.data.local.UserStateStore
 import hd.kinoshka.app.data.model.AnimeMediaStream
 import hd.kinoshka.app.data.model.AnimeSourceType
@@ -13,6 +14,8 @@ import hd.kinoshka.app.data.model.NativePlaybackMode
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.DdbbStreamResolver
+import hd.kinoshka.app.data.source.SourceCircuitBreaker
+import hd.kinoshka.app.data.source.SourceExecutionPolicy
 import hd.kinoshka.app.data.source.WebmasterStreamSources
 import hd.kinoshka.app.player.KinoMpvLib as MPVLib
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +97,7 @@ class KinoSourceController(
     val failedSource = translations.firstOrNull { it.translationId == currentId }?.source
     currentId?.let { activity.autoFallbackTriedIds.add(it) }
     MPVLib.getPropertyDouble("time-pos")?.takeIf { it > 0 }?.let { activity.pendingSeekPosition = it }
+    var skippedOpen = 0
     val candidates = translations
       .filter { track ->
         track.translationId != currentId &&
@@ -101,7 +105,23 @@ class KinoSourceController(
           activity.autoFallbackTriedIds.add(track.translationId)
       }
       .sortedByDescending { it.source != failedSource }
-    if (candidates.isEmpty()) return false
+      .filter { track ->
+        // Неизвестные/DDBB/custom-строки не имеют дескриптора реестра, поэтому
+        // отсекаем только открытый предохранитель (PLAYBACK не блокирует фолбэк).
+        val skip = SourceCircuitBreaker.shouldSkipForPlayback(track.source.name)
+        if (skip) {
+          skippedOpen++
+          Log.i(TAG, "Cross-source fallback: skip ${track.source.name} (open circuit breaker)")
+        }
+        !skip
+      }
+      .take(SourceExecutionPolicy.MAX_AUTO_FALLBACK_ATTEMPTS)
+    if (candidates.isEmpty()) {
+      if (skippedOpen > 0) {
+        Log.w(TAG, "Cross-source fallback: all $skippedOpen alternatives skipped (open circuit breaker)")
+      }
+      return false
+    }
     activity.lifecycleScope.launch {
       val aliveIds = activity.probePreparedRowIds(candidates)
       if (activity.isFinishing || activity.isDestroyed) return@launch
@@ -116,6 +136,13 @@ class KinoSourceController(
       }
       Log.i(TAG, "Cross-source fallback: ${failedSource?.name ?: "current"} failed → ${track.source} <${track.title}>")
       AppDiagnostics.event("cross-source fallback → ${track.source} <${track.title}>")
+      // Mark the active attempt (if the failing load is still unresolved) as having
+      // fallen back from the failed source; finished attempts are never touched.
+      PlaybackAttemptRuntime.active()?.let { activeAttempt ->
+        if (!activeAttempt.isFinished) {
+          runCatching { activeAttempt.markFallback(failedSource?.name ?: activeAttempt.sourceId) }
+        }
+      }
       val kpId = activity.intent.getIntExtra("movie_kinopoisk_id", 0)
       val prepared = if (kpId > 0) hd.kinoshka.app.data.model.MovieVoiceoverStreamStore.get(kpId)[track.translationId] else null
       if (prepared != null) {

@@ -1,0 +1,49 @@
+{
+  "id": 7001,
+  "alias": "fixture-release",
+  "type": "TV",
+  "year": 2024,
+  "name": {"main": "Fixture Release", "english": "Fixture Release EN"},
+  "external_player": "https://player.fixture.invalid/embed/7001",
+  "episodes": [
+    {
+      "id": 9001,
+      "ordinal": 1,
+      "sort_order": 1,
+      "name": "Первый эпизод",
+      "name_english": "First",
+      "duration": 1450,
+      "hls_1080": "https://cdn.fixture.invalid/hls/7001/1080.m3u8",
+      "hls_720": "https://cdn.fixture.invalid/hls/7001/720.m3u8",
+      "hls_480": "https://cdn.fixture.invalid/hls/7001/480.m3u8",
+      "opening": {"start": 90, "stop": 180},
+      "ending": {"start": 1320, "stop": 1410}
+    },
+    {
+      "id": 9002,
+      "ordinal": 2,
+      "sort_order": 2,
+      "name": "",
+      "name_english": "Second",
+      "duration": 1400,
+      "hls_1080": null,
+      "hls_720": "https://cdn.fixture.invalid/hls/7002/720.m3u8",
+      "hls_480": "",
+      "opening": {"start": 30, "stop": 120},
+      "ending": {"start": 1300, "stop": 1300}
+    },
+    {
+      "id": 9003,
+      "ordinal": 3,
+      "sort_order": 3,
+      "name": "  ",
+      "name_english": null,
+      "duration": 0,
+      "hls_1080": "",
+      "hls_720": "null",
+      "hls_480": null,
+      "opening": null,
+      "ending": {"start": 0, "stop": 0}
+    }
+  ]
+}

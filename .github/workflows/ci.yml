@@ -16,6 +16,9 @@ jobs:
       - name: Test portable/JNI core
         working-directory: rust
         run: cargo test --features jni,mpv --lib
+      - name: Test shared fixtures
+        working-directory: rust
+        run: cargo test --test fixtures
       - name: Clippy
         working-directory: rust
         run: cargo clippy --all-targets --features jni,mpv -- -D warnings

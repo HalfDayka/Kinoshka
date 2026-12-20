@@ -128,6 +128,23 @@ object JsPluginResolver {
             KLog.w(TAG, "${custom.id}: no plugin code (not installed?)")
             return@withContext null
         }
+        // Повторная проверка контракта перед исполнением resolveMovie: код с
+        // неподдерживаемым kinoshkaApi (или битым manifest) не запускаем.
+        val rawManifest = JsSandbox.readManifest(pluginCode)
+        if (rawManifest is JsSandbox.JsCallResult.Failed) {
+            KLog.w(TAG, "${custom.id}: manifest rejected: ${rawManifest.reason}")
+            return@withContext null
+        }
+        val manifest = JsSandbox.parseManifest((rawManifest as JsSandbox.JsCallResult.Ok).json)
+        if (manifest == null) {
+            KLog.w(TAG, "${custom.id}: manifest not recognized")
+            return@withContext null
+        }
+        val compat = manifest.compatibility()
+        if (!compat.supported) {
+            KLog.w(TAG, "${custom.id}: incompatible plugin: ${compat.message}")
+            return@withContext null
+        }
         val call = JsSandbox.callJsonFunction(
             pluginCode, "resolveMovie", ctxJson(kinopoiskId, imdbId)
         )
@@ -154,6 +171,10 @@ object JsPluginResolver {
         }
         val manifest = JsSandbox.parseManifest((rawManifest as JsSandbox.JsCallResult.Ok).json)
             ?: return@withContext false to "Манифест не распознан"
+        val compat = manifest.compatibility()
+        if (!compat.supported) {
+            return@withContext false to (compat.message ?: "Несовместимая версия контракта плагина")
+        }
         val call = JsSandbox.callJsonFunction(
             code, "resolveMovie",
             ctxJson(CustomSource.PROBE_KP, CustomSource.PROBE_IMDB)

@@ -1,0 +1,65 @@
+[
+  {
+    "id": 1,
+    "anime_id": 601,
+    "episode": 1,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "A",
+    "url": "https://cdn.fixture.invalid/media/search-1.mp4"
+  },
+  {
+    "id": 2,
+    "anime_id": 602,
+    "episode": 1,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "B",
+    "url": "https://cdn.fixture.invalid/media/search-2.mp4"
+  },
+  {
+    "id": 3,
+    "anime_id": 602,
+    "episode": 2,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "B",
+    "url": "https://cdn.fixture.invalid/media/search-3.mp4"
+  },
+  {
+    "id": 4,
+    "anime_id": 603,
+    "episode": 1,
+    "kind": "субтитры",
+    "language": "russian",
+    "author": "C",
+    "url": "https://cdn.fixture.invalid/media/search-4.mp4"
+  },
+  {
+    "id": 5,
+    "anime_id": 603,
+    "episode": 2,
+    "kind": "субтитры",
+    "language": "russian",
+    "author": "C",
+    "url": "https://cdn.fixture.invalid/media/search-5.mp4"
+  },
+  {
+    "id": 6,
+    "anime_id": 603,
+    "episode": 3,
+    "kind": "субтитры",
+    "language": "russian",
+    "author": "C",
+    "url": "https://cdn.fixture.invalid/media/search-6.mp4"
+  },
+  {
+    "id": 7,
+    "anime_id": 604,
+    "episode": 1,
+    "kind": "озвучка",
+    "language": "russian",
+    "author": "D",
+    "url": "https://cdn.fixture.invalid/media/search-7.mp4"
+  }
+]

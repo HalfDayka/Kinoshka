@@ -70,8 +70,10 @@ object AniStarResolver {
     )
 
     /** Заголовки для проигрывания ссылок an-media.org (Referer обязателен, иначе 403). */
-    fun streamHeaders(): Map<String, String> =
-        mapOf("User-Agent" to USER_AGENT, "Referer" to "${currentBaseKey()}/")
+    fun streamHeaders(): Map<String, String> = headersForBase(currentBaseKey())
+
+    fun headersForBase(base: String): Map<String, String> =
+        mapOf("User-Agent" to USER_AGENT, "Referer" to "$base/")
 
     /**
      * Проверка живости для экрана «Источники»: отвечает ли сам сайт (главная, HTTP 200).
@@ -157,10 +159,32 @@ object AniStarResolver {
         base: String,
         requestedTitle: String? = null,
     ): AniStarCatalog? {
+        val ordered = collectRankedArticles(attempts, requestedTitle) { query ->
+            searchArticles(base, query)
+        }
+        for (candidate in ordered.take(6)) {
+            KLog.i(TAG, "anistar trying score=${candidate.score} \"${candidate.article.label}\" (${candidate.article.path})")
+            val catalog = parseArticle(base, candidate.article.path) ?: continue
+            if (catalog.episodes.isNotEmpty()) return catalog
+        }
+        return null
+    }
+
+    /**
+     * Runs the search cascade over [attempts], scores every article against every query
+     * (spin-offs are skipped unless the query itself asks for one) and returns candidates
+     * best-first. Once a Latin/romaji query produced candidates, pure-Cyrillic DLE queries
+     * are skipped: the alias is authoritative and the Cyrillic DLE search is very slow.
+     * [search] is injected so the selection logic stays testable offline.
+     */
+    fun collectRankedArticles(
+        attempts: List<String>,
+        requestedTitle: String? = null,
+        search: (String) -> List<Article>,
+    ): List<ScoredArticle> {
         // Derived queries must not downgrade a special/sequel to its base season.
         val guardTitle = requestedTitle ?: attempts.firstOrNull()
-        data class Scored(val article: Article, val score: Int)
-        val byPath = LinkedHashMap<String, Scored>()
+        val byPath = LinkedHashMap<String, ScoredArticle>()
         var latinCandidateSeen = false
         for (query in attempts) {
             val isLatinQuery = query.any { it in 'A'..'Z' || it in 'a'..'z' }
@@ -171,7 +195,7 @@ object AniStarResolver {
                 KLog.i(TAG, "anistar skip slow cyrillic query \"$query\" (latin alias matched)")
                 continue
             }
-            val articles = runCatching { searchArticles(base, query) }
+            val articles = runCatching { search(query) }
                 .onFailure { KLog.w(TAG, "search failed for \"$query\": ${it.javaClass.simpleName}") }
                 .getOrDefault(emptyList())
             KLog.i(TAG, "anistar \"$query\" -> ${articles.size} articles")
@@ -191,31 +215,47 @@ object AniStarResolver {
                 }
                 val previous = byPath[article.path]
                 if (previous == null || score > previous.score) {
-                    byPath[article.path] = Scored(article, score)
+                    byPath[article.path] = ScoredArticle(article, score)
                 }
             }
             if (isLatinQuery && byPath.isNotEmpty()) latinCandidateSeen = true
         }
-        val ordered = byPath.values.sortedByDescending { it.score }
-        for (candidate in ordered.take(6)) {
-            KLog.i(TAG, "anistar trying score=${candidate.score} \"${candidate.article.label}\" (${candidate.article.path})")
-            val catalog = parseArticle(base, candidate.article.path) ?: continue
-            if (catalog.episodes.isNotEmpty()) return catalog
-        }
-        return null
+        return byPath.values.sortedByDescending { it.score }
     }
 
     private fun parseArticle(base: String, articlePath: String): AniStarCatalog? {
         val articleBody = httpGet(base + articlePath, referer = "$base/") ?: return null
-        val playerPath = Regex("""/test/player2/videoas(?:_p2p_new)?\.php\?id=\d+&(?:amp;)?hash=[a-f0-9]+""")
-            .findAll(articleBody)
-            .map { it.value.replace("&amp;", "&") }
-            .distinct()
-            .let { paths -> paths.firstOrNull { it.contains("_p2p_new") } ?: paths.firstOrNull() }
+        val playerPath = extractPlayerPath(articleBody)
             ?: run { KLog.i(TAG, "article $articlePath has no p2p player"); return null }
         val playerBody = httpGet(base + playerPath, referer = base + articlePath) ?: return null
         val episodes = parsePlaylistPage(playerBody, base) ?: return null
         return if (episodes.isEmpty()) null else AniStarCatalog(articlePath, episodes)
+    }
+
+    /**
+     * Player iframe path embedded in an AniStar article. Prefers the p2p player (progressive
+     * MP4) and falls back to the legacy videoas.php player; HTML `&amp;` becomes `&`.
+     */
+    fun extractPlayerPath(articleBody: String): String? =
+        Regex("""/test/player2/videoas(?:_p2p_new)?\.php\?id=\d+&(?:amp;)?hash=[a-f0-9]+""")
+            .findAll(articleBody)
+            .map { it.value.replace("&amp;", "&") }
+            .distinct()
+            .let { paths -> paths.firstOrNull { it.contains("_p2p_new") } ?: paths.firstOrNull() }
+
+    /**
+     * Extracts the current AniStar host from the address-stub page. Only full http(s) URLs
+     * count: the old broad regex took the first "AniStar" word from the page title and tried
+     * https://anistar as the API host. appspot/service URLs are ignored; v* mirrors win.
+     */
+    fun extractBaseHostFromAddressPage(body: String): String? {
+        val hosts = Regex("""https?://([a-z0-9.-]+)""", RegexOption.IGNORE_CASE)
+            .findAll(body)
+            .map { it.groupValues[1].lowercase().trimEnd('.') }
+            .filter { it.contains("astar.", ignoreCase = true) && !it.contains("appspot") }
+            .distinct()
+            .toList()
+        return hosts.firstOrNull { it.startsWith("v") } ?: hosts.firstOrNull()
     }
 
     /**
@@ -232,15 +272,7 @@ object AniStarResolver {
             KLog.w(TAG, "address page unreachable")
             return false
         }
-        // Only full http(s) URLs. The old broad regex took the first "AniStar" word from the
-        // page title and tried https://anistar as the API host.
-        val hosts = Regex("""https?://([a-z0-9.-]+)""", RegexOption.IGNORE_CASE)
-            .findAll(body)
-            .map { it.groupValues[1].lowercase().trimEnd('.') }
-            .filter { it.contains("astar.", ignoreCase = true) && !it.contains("appspot") }
-            .distinct()
-            .toList()
-        val host = hosts.firstOrNull { it.startsWith("v") } ?: hosts.firstOrNull()
+        val host = extractBaseHostFromAddressPage(body)
             ?: run { KLog.w(TAG, "no astar address on the address page"); return false }
         val base = "https://$host"
         if (base == currentBaseKey()) return false
@@ -252,10 +284,12 @@ object AniStarResolver {
 
     // ============================ разбор страниц ============================
 
-    private data class Article(val path: String, val label: String)
+    data class Article(val path: String, val label: String)
+
+    data class ScoredArticle(val article: Article, val score: Int)
 
     /** AniStar's DLE is Windows-1251; UTF-8 percent-encoding silently returns zero results. */
-    private fun encodeSearchQuery(query: String): String {
+    fun encodeSearchQuery(query: String): String {
         val bytes = runCatching { query.toByteArray(charset("windows-1251")) }
             .getOrElse { query.toByteArray(Charsets.UTF_8) }
         val hex = "0123456789ABCDEF"
@@ -278,7 +312,12 @@ object AniStarResolver {
     private fun searchArticles(base: String, query: String): List<Article> {
         val url = "$base/index.php?do=search&subaction=search&story=${encodeSearchQuery(query)}"
         val body = httpGet(url, referer = "$base/") ?: return emptyList()
-        return Regex(
+        return parseSearchArticles(body)
+    }
+
+    /** Parses search-result HTML into article paths with cleaned anchor labels. */
+    fun parseSearchArticles(body: String): List<Article> =
+        Regex(
             """<a[^>]+href="(?:https?://[a-z0-9.-]+)?/(\d{2,6}-[a-z0-9_-]+\.html)"[^>]*>([\s\S]*?)</a>""",
             RegexOption.IGNORE_CASE
         )
@@ -298,7 +337,6 @@ object AniStarResolver {
             }
             .distinctBy { it.path }
             .toList()
-    }
 
     /**
      * var playlst=[{title:"Серия N", media_id:"…", files:[{title:"360",file:HLS},…],
@@ -310,7 +348,7 @@ object AniStarResolver {
      * обёртка — master-HLS, но её 720-вариант по мёртвому токену роняет выбор ffmpeg,
      * поэтому декодируем только живой статичный 360 (sf2, Referer-зависимый).
      */
-    private fun parsePlaylistPage(body: String, base: String): List<AniStarEpisode>? {
+    fun parsePlaylistPage(body: String, base: String): List<AniStarEpisode>? {
         AniStarNative.episodes(body, base)?.let { return mergeEpisodeVariants(it) }
 
         if (!body.contains("playlst")) return null
@@ -347,7 +385,7 @@ object AniStarResolver {
      * subtitles. Each entry has its own files; merge them into one episode by number and
      * keep the first label. Without this, a 12-episode season rendered as 36 rows.
      */
-    private fun mergeEpisodeVariants(episodes: List<AniStarEpisode>): List<AniStarEpisode> =
+    fun mergeEpisodeVariants(episodes: List<AniStarEpisode>): List<AniStarEpisode> =
         episodes.groupBy { it.number }
             .map { (number, variants) ->
                 val merged = linkedMapOf<String, String>()
@@ -360,7 +398,7 @@ object AniStarResolver {
             .sortedBy { it.number }
 
     /** [{title:"720", file:"https://…"}] → map("720p" to url). Прогрессивные MP4 важнее HLS. */
-    private fun parseFileArray(chunk: String, arrayName: String): List<Pair<String, String>> {
+    fun parseFileArray(chunk: String, arrayName: String): List<Pair<String, String>> {
         val arrayBody = Regex("""$arrayName\s*:\s*\[([\s\S]*?)\]""").find(chunk)?.groupValues?.get(1)
             ?: return emptyList()
         return Regex("""\{\s*title:\s*"([^"]*)"\s*,\s*file:\s*"([^"]+)""").findAll(arrayBody)
@@ -417,7 +455,7 @@ object AniStarResolver {
     }
 
     /** Мультипаттерн: прямые .torrent, magnet, DLE-/engine/download.php только с «торрент»-текстом. */
-    internal fun extractTorrents(articleBody: String, base: String): List<AniStarTorrent> {
+    fun extractTorrents(articleBody: String, base: String): List<AniStarTorrent> {
         AniStarNative.torrents(articleBody, base)?.let { return it }
 
         val results = linkedMapOf<String, AniStarTorrent>()

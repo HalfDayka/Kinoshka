@@ -164,7 +164,7 @@ object AnimeStreamResolver {
         )
     }
 
-    private fun parseAniLibertyEpisodes(release: JSONObject): List<AnimeEpisode> {
+    fun parseAniLibertyEpisodes(release: JSONObject): List<AnimeEpisode> {
         AnimeCoreNative.anilibertyEpisodes(release)?.let { return it }
         val episodes = release.optJSONArray("episodes") ?: return emptyList()
         // distinctBy is required, not cosmetic: two records can collapse onto the same `number`
@@ -188,6 +188,17 @@ object AnimeStreamResolver {
         }.distinctBy { it.number }.sortedBy { it.number }.toList()
     }
 
+    fun extractAniLibertyQualities(episode: JSONObject): Map<String, String> {
+        val qualities = linkedMapOf<String, String>()
+        // optCleanString, а не optString: при JSON null (hls_1080: null) optString возвращает
+        // буквальную строку "null", она проходила isNotBlank() и попадала в лестницу качеств —
+        // video-add/mpv открывали файл "null", плеер падал в цикл переинициализаций.
+        episode.optCleanString("hls_1080").takeIf { it.isNotBlank() }?.let { qualities["1080p"] = it }
+        episode.optCleanString("hls_720").takeIf { it.isNotBlank() }?.let { qualities["720p"] = it }
+        episode.optCleanString("hls_480").takeIf { it.isNotBlank() }?.let { qualities["480p"] = it }
+        return qualities
+    }
+
     // ---------- Тайминги опенинга/эндинга (AniLiberty) ----------
 
     /** Тайминги релиза по shikimori id: номер серии → скипы. Греется пикером, читается плеером. */
@@ -207,15 +218,9 @@ object AnimeStreamResolver {
      * Складывает тайминги релиза в кэш. Вызывается везде, где detail релиза уже
      * есть в руках (пикер, резолв, торренты), — отдельной сети не требует.
      */
-    private fun cacheAnilibSkips(shikimoriId: Int, release: JSONObject) {
-        if (shikimoriId <= 0) return
-        AnimeCoreNative.anilibertySkips(release)?.let { map ->
-            if (map.isNotEmpty()) {
-                anilibSkipsCache[shikimoriId] = CacheEntry(map, System.currentTimeMillis())
-            }
-            return
-        }
-        val episodes = release.optJSONArray("episodes") ?: return
+    fun parseAniLibertySkips(release: JSONObject): Map<Int, EpisodeSkips> {
+        AnimeCoreNative.anilibertySkips(release)?.let { return it }
+        val episodes = release.optJSONArray("episodes") ?: return emptyMap()
         val map = HashMap<Int, EpisodeSkips>()
         episodes.asSequenceObjects().forEach { episode ->
             val number = episode.optInt("ordinal").takeIf { it > 0 }
@@ -230,6 +235,12 @@ object AnimeStreamResolver {
                 sourceDurationSec = episode.optInt("duration").takeIf { it > 0 }
             )
         }
+        return map
+    }
+
+    private fun cacheAnilibSkips(shikimoriId: Int, release: JSONObject) {
+        if (shikimoriId <= 0) return
+        val map = parseAniLibertySkips(release)
         if (map.isNotEmpty()) {
             anilibSkipsCache[shikimoriId] = CacheEntry(map, System.currentTimeMillis())
         }
@@ -263,7 +274,7 @@ object AnimeStreamResolver {
      * the provider's top variant for that entry. Returns e.g. "720p"; [fallback] applies when
      * the path carries no quality segment (some API rows return bare links).
      */
-    internal fun qualityFromLink(link: String?, fallback: String? = null): String? {
+    fun qualityFromLink(link: String?, fallback: String? = null): String? {
         val qualityTag = Regex("""^(2160|1440|1080|720|480|360|240)p?$""", RegexOption.IGNORE_CASE)
         return link?.substringBefore('?')?.substringBefore('#')
             ?.split('/')?.lastOrNull { qualityTag.matches(it) }
@@ -518,15 +529,18 @@ object AnimeStreamResolver {
             emptyList()
         }
         KLog.i(TAG, "[Kodik] cdnlibs fallback rows: ${rows.size}")
+        adaptCdnlibsRowsToKodik(rows)
+    }
+
+    fun adaptCdnlibsRowsToKodik(rows: List<FlatTranslation>): List<FlatTranslation> =
         rows.map { row ->
             val id = if (row.translationId == "default" || !row.translationId.contains('|')) {
                 "v0|"
             } else row.translationId
             row.copy(source = AnimeSourceType.KODIK, translationId = id)
         }
-    }
 
-    private fun isCdnlibsTranslationId(id: String): Boolean =
+    fun isCdnlibsTranslationId(id: String): Boolean =
         id.contains('|') && (id.startsWith("v") || id.startsWith("s"))
 
     private suspend fun fetchAniLibertyFlatTranslations(shikimoriId: Int, animeTitle: String): List<FlatTranslation> = withContext(Dispatchers.IO) {
@@ -1693,13 +1707,7 @@ object AnimeStreamResolver {
         }
         KLog.d(TAG, "[Aniliberty] resolveStream: found episode, ordinal=${episode.optInt("ordinal")}, sort_order=${episode.optInt("sort_order")}")
 
-        val qualities = linkedMapOf<String, String>()
-        // optCleanString, а не optString: при JSON null (hls_1080: null) optString возвращает
-        // буквальную строку "null", она проходила isNotBlank() и попадала в лестницу качеств —
-        // video-add/mpv открывали файл "null", плеер падал в цикл переинициализаций.
-        episode.optCleanString("hls_1080").takeIf { it.isNotBlank() }?.let { qualities["1080p"] = it }
-        episode.optCleanString("hls_720").takeIf { it.isNotBlank() }?.let { qualities["720p"] = it }
-        episode.optCleanString("hls_480").takeIf { it.isNotBlank() }?.let { qualities["480p"] = it }
+        val qualities = extractAniLibertyQualities(episode)
 
         if (qualities.isEmpty()) {
             KLog.d(TAG, "[Aniliberty] resolveStream: no direct HLS, checking external_player...")
@@ -1882,7 +1890,7 @@ object AnimeStreamResolver {
         tokens
     }
 
-    private fun parseKodikTokens(body: String): List<String> {
+    fun parseKodikTokens(body: String): List<String> {
         AnimeCoreNative.kodikTokens(body)?.let { return it }
         val root = JSONObject(body)
         val groups = listOf("stable", "unstable")
@@ -1893,7 +1901,7 @@ object AnimeStreamResolver {
         }.distinct()
     }
 
-    private fun decodeKodikToken(value: String): String {
+    fun decodeKodikToken(value: String): String {
         AnimeCoreNative.decodeKodikToken(value)?.let { return it }
         val half = value.length / 2
         val first = value.substring(0, half).reversed()
@@ -1925,7 +1933,7 @@ object AnimeStreamResolver {
         }
     }
 
-    private fun extractKodikEpisodes(item: JSONObject): List<AnimeEpisode> {
+    fun extractKodikEpisodes(item: JSONObject): List<AnimeEpisode> {
         AnimeCoreNative.kodikEpisodes(item)?.let { return it }
         val episodes = mutableListOf<AnimeEpisode>()
         val seasons = item.optJSONObject("seasons")
@@ -2078,7 +2086,7 @@ object AnimeStreamResolver {
         return emptyMap()
     }
 
-    private fun extractKodikPayload(html: String): Map<String, String>? {
+    fun extractKodikPayload(html: String): Map<String, String>? {
         val d = Regex("""var\s*domain\s*=\s*['"]([^'"]+)['"]""").find(html)?.groupValues?.get(1)
             ?: Regex("""var\s*d\s*=\s*['"]([^'"]+)['"]""").find(html)?.groupValues?.get(1) ?: return null
         val dSign = Regex("""var\s*d_sign\s*=\s*['"]([^'"]+)['"]""").find(html)?.groupValues?.get(1) ?: ""
@@ -2106,7 +2114,7 @@ object AnimeStreamResolver {
         )
     }
 
-    private fun extractKodikApiEndpoint(jsText: String): String? {
+    fun extractKodikApiEndpoint(jsText: String): String? {
         val match = Regex("""\$\.ajax[^)]+atob\([\"'](\w+=*)[\"']\)""").find(jsText)?.groupValues?.getOrNull(1)
             ?: return null
         return runCatching {
@@ -2114,7 +2122,7 @@ object AnimeStreamResolver {
         }.getOrNull()
     }
 
-    private fun parseKodikLinks(body: String): Map<String, String> {
+    fun parseKodikLinks(body: String): Map<String, String> {
         AnimeCoreNative.kodikLinks(body)?.let { return it }
         val extracted = extractM3u8Links(body)
         if (extracted.isNotEmpty()) return extracted
@@ -2217,7 +2225,7 @@ object AnimeStreamResolver {
         }.getOrNull()
     }
 
-    private fun parseAniLibertyRelease(body: String, preferredAlias: String? = null, expectedTitle: String? = null): JSONObject? {
+    fun parseAniLibertyRelease(body: String, preferredAlias: String? = null, expectedTitle: String? = null): JSONObject? {
         if (body.isBlank() || body == "null") return null
         val trimmed = body.trim()
         return runCatching {
@@ -2314,7 +2322,7 @@ object AnimeStreamResolver {
      *  2. Otherwise rows whose title matches ours after normalisation (used when the catalogue row
      *     carries no shikimori id at all).
      */
-    private fun filterKodikResultsForTitle(
+    fun filterKodikResultsForTitle(
         results: List<JSONObject>,
         shikimoriId: Int,
         animeTitle: String
@@ -2465,7 +2473,7 @@ object AnimeStreamResolver {
         null
     }
 
-    private fun extractKodikPlayerLink(html: String): String? {
+    fun extractKodikPlayerLink(html: String): String? {
         val iframe = Regex("""<iframe[^>]+src=["']((?:https?:)?//[^"']+)["']""", RegexOption.IGNORE_CASE)
             .find(html)
             ?.groupValues
@@ -2497,7 +2505,7 @@ object AnimeStreamResolver {
         }
     }.getOrNull()
 
-    private fun extractM3u8Links(text: String): Map<String, String> {
+    fun extractM3u8Links(text: String): Map<String, String> {
         val map = linkedMapOf<String, String>()
         val regex = Regex("""(?i)(?:["']?(2160|1080|720|480|360|240)p?["']?\s*[:=]\s*)?["'](https?:\\/\\/[^"']+?\.m3u8[^"']*)["']""")
         regex.findAll(text).forEach { match ->
@@ -2517,7 +2525,7 @@ object AnimeStreamResolver {
             .toList()
     }
 
-    private fun decodeKodikUrl(value: String): String {
+    fun decodeKodikUrl(value: String): String {
         AnimeCoreNative.decodeKodikUrl(value)?.let { return it }
         val clean = value.replace("\\/", "/")
         if (clean.endsWith(".m3u8")) {
@@ -2745,7 +2753,7 @@ object AnimeStreamResolver {
     private val anilibLegacyDetailCache = java.util.concurrent.ConcurrentHashMap<Int, CacheEntry<JSONObject>>()
 
     /** hls-key → "NNNNp": терпимо к именованию sd/hd/fullHd/4k разных поколений API. */
-    private fun legacyQualityFromKey(key: String): String? {
+    fun legacyQualityFromKey(key: String): String? {
         val k = key.lowercase()
         return when {
             "2160" in k || "4k" in k || "uhd" in k -> "2160p"
@@ -2758,17 +2766,17 @@ object AnimeStreamResolver {
     }
 
     /** Корневой data-объект ответа: терпит {"data": {...}} и прямой объект. */
-    private fun legacyDataObject(body: String?): JSONObject? {
+    fun legacyDataObject(body: String?): JSONObject? {
         if (body.isNullOrBlank() || body == "null") return null
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
         return root.optJSONObject("data") ?: root.takeIf { it.has("playlist") || it.has("hls") || it.has("id") }
     }
 
-    private fun legacyArray(root: JSONObject?, vararg names: String): JSONArray? =
+    fun legacyArray(root: JSONObject?, vararg names: String): JSONArray? =
         names.firstNotNullOfOrNull { root?.optJSONArray(it)?.takeIf { arr -> arr.length() > 0 } }
 
     /** Название команды/студии из записи плейлиста; поля гуляют между версиями API. */
-    private fun legacyEntryLabel(entry: JSONObject): String {
+    fun legacyEntryLabel(entry: JSONObject): String {
         val fromNested = sequenceOf("studio", "team", "translation", "voice")
             .mapNotNull { entry.optJSONObject(it) }
             .mapNotNull { it.optCleanString("name").ifBlank { it.optCleanString("title") }.ifBlank { null } }
@@ -2780,14 +2788,14 @@ object AnimeStreamResolver {
             .ifBlank { "Озвучка AnimeLib" }
     }
 
-    private fun legacyEntryIsSub(entry: JSONObject): Boolean {
+    fun legacyEntryIsSub(entry: JSONObject): Boolean {
         val tt = entry.optJSONObject("translation_type")?.optCleanString("label")
         val type = entry.optCleanString("type")
         return listOf(tt, type).any { it?.contains("субтитр", true) == true || it?.contains("sub", true) == true }
     }
 
     /** Карта качество→m3u8 одной записи плейлиста. */
-    private fun legacyEntryQualities(entry: JSONObject): Map<String, String> {
+    fun legacyEntryQualities(entry: JSONObject): Map<String, String> {
         val map = linkedMapOf<String, String>()
         val hls = entry.optJSONObject("hls")
         if (hls != null) {
@@ -2990,7 +2998,7 @@ object AnimeStreamResolver {
     }
 
     /** Shikimori id parsed from the title's shikimori_href ("https://shiki-mori.com/animes/30276"). */
-    private fun aniLibShikiId(item: JSONObject): Int =
+    fun aniLibShikiId(item: JSONObject): Int =
         Regex("""/animes/(\d+)""").find(item.optString("shikimori_href"))
             ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 
@@ -3044,7 +3052,7 @@ object AnimeStreamResolver {
         return null
     }
 
-    private fun pickAniLibTitle(body: String, shikimoriId: Int, expectedTitle: String): JSONObject? {
+    fun pickAniLibTitle(body: String, shikimoriId: Int, expectedTitle: String): JSONObject? {
         if (body.isBlank() || body == "null") return null
         val titles = runCatching {
             val root = JSONObject(body.trim())
@@ -3083,28 +3091,31 @@ object AnimeStreamResolver {
             logTag = "[AniLib]",
             headers = ANILIB_HEADERS
         )
-        val episodes = runCatching {
-            val root = JSONObject(body.orEmpty())
-            val arr = root.optJSONArray("data") ?: return@runCatching emptyList<AnimeEpisode>()
-            arr.asSequenceObjects().mapNotNull { item ->
-                val number = item.optInt("item_number").takeIf { it > 0 }
-                    ?: item.optString("number").toIntOrNull().takeIf { (it ?: 0) > 0 }
-                    ?: return@mapNotNull null
-                val title = item.optCleanString("name").ifBlank { "Серия $number" }
-                AnimeEpisode(number = number, title = title, id = item.optInt("id").takeIf { it > 0 })
-            }.distinctBy { it.number }.sortedBy { it.number }.toList()
-        }.getOrDefault(emptyList())
+        val episodes = parseAniLibEpisodesBody(body)
         if (episodes.isNotEmpty()) {
             anilibEpisodesCache[animeId] = CacheEntry(episodes, System.currentTimeMillis())
         }
         return episodes
     }
 
-    private fun getAniLibTitle(release: JSONObject): String =
+    /** Чистый разбор ответа /episodes?anime_id= ({"data":[...]}): номера, названия, id. */
+    fun parseAniLibEpisodesBody(body: String?): List<AnimeEpisode> = runCatching {
+        val root = JSONObject(body.orEmpty())
+        val arr = root.optJSONArray("data") ?: return@runCatching emptyList<AnimeEpisode>()
+        arr.asSequenceObjects().mapNotNull { item ->
+            val number = item.optInt("item_number").takeIf { it > 0 }
+                ?: item.optString("number").toIntOrNull().takeIf { (it ?: 0) > 0 }
+                ?: return@mapNotNull null
+            val title = item.optCleanString("name").ifBlank { "Серия $number" }
+            AnimeEpisode(number = number, title = title, id = item.optInt("id").takeIf { it > 0 })
+        }.distinctBy { it.number }.sortedBy { it.number }.toList()
+    }.getOrDefault(emptyList())
+
+    fun getAniLibTitle(release: JSONObject): String =
         release.optString("ruTitle").ifBlank { release.optString("name") }.ifBlank { "AnimeLib" }
 
     /** players[] of an episode-detail json; tolerates a {"data": {...}} wrapper. */
-    private fun aniLibPlayers(detail: JSONObject): List<JSONObject> {
+    fun aniLibPlayers(detail: JSONObject): List<JSONObject> {
         val direct = detail.optJSONArray("players")
         if (direct != null) return direct.asSequenceObjects().toList()
         val data = detail.optJSONObject("data") ?: return emptyList()
@@ -3112,7 +3123,7 @@ object AnimeStreamResolver {
     }
 
     /** Team display label ("AniLibria.TV", "OnWave", …); falls back to slug, then generic. */
-    private fun aniLibPlayerLabel(player: JSONObject): String {
+    fun aniLibPlayerLabel(player: JSONObject): String {
         val team = player.optJSONObject("team")
         val label = sequenceOf(
             team?.optString("name"),
@@ -3123,7 +3134,7 @@ object AnimeStreamResolver {
     }
 
     /** translation_type: {id: 2, label: "Озвучка"} / {id: 1, label: "Субтитры"}; unknown → voice. */
-    private fun aniLibPlayerIsVoice(player: JSONObject): Boolean {
+    fun aniLibPlayerIsVoice(player: JSONObject): Boolean {
         val tt = player.optJSONObject("translation_type")
         val label = tt?.optString("label").orEmpty().lowercase()
         if (label.contains("субтитр") || label.contains("sub")) return false
@@ -3132,7 +3143,7 @@ object AnimeStreamResolver {
     }
 
     /** Kodik player link of a player ("//kodikplayer.com/seria/…/720p"), made absolute. */
-    private fun aniLibPlayerSrc(player: JSONObject): String? {
+    fun aniLibPlayerSrc(player: JSONObject): String? {
         val raw = player.optString("src").replace("\\/", "/").trim()
         if (raw.isBlank()) return null
         return when {
@@ -3177,10 +3188,32 @@ object AnimeStreamResolver {
         }.filterNotNull()
         if (sampleDetails.isEmpty()) return@withContext emptyList()
 
+        val translations = buildAniLibTeamRows(getAniLibTitle(release), episodes, sampleDetails)
+        if (translations.size == 1 && translations.single().translationId == "default") {
+            KLog.i(TAG, "[AniLib] no team players resolved, falling back to single row")
+            return@withContext translations
+        }
+        KLog.i(TAG, "[AniLib] teams: ${translations.joinToString { "${it.title}[${it.translationId}](${it.episodes.size})" }}")
+        translations
+    }
+
+    /**
+     * Чистая сборка рядов команд AnimeLib из уже разобранных серий и деталей эпизодов:
+     * одна FlatTranslation на команду (озвучка/субтитры), id "v<i>|<метка>"/"s<i>|<метка>",
+     * качество берётся из ссылки Kodik-плеера. Если Kodik-плееров нет — один fallback-ряд
+     * "default" с [releaseTitle] и исходными сериями.
+     */
+    fun buildAniLibTeamRows(
+        releaseTitle: String,
+        episodes: List<AnimeEpisode>,
+        details: List<JSONObject>
+    ): List<FlatTranslation> {
+        if (episodes.isEmpty() || details.isEmpty()) return emptyList()
+
         data class TeamRow(val kind: String, val label: String, val eps: MutableList<AnimeEpisode>)
         val rows = LinkedHashMap<String, TeamRow>()
 
-        for (detail in sampleDetails) {
+        for (detail in details) {
             for (player in aniLibPlayers(detail)) {
                 val src = aniLibPlayerSrc(player) ?: continue
                 // cdnlibs currently returns Kodik embeds for public (logged-out) traffic. Direct
@@ -3202,19 +3235,18 @@ object AnimeStreamResolver {
         }
 
         if (rows.isEmpty()) {
-            KLog.i(TAG, "[AniLib] no team players resolved, falling back to single row")
-            return@withContext listOf(
+            return listOf(
                 FlatTranslation(
                     source = AnimeSourceType.ANILIB,
                     translationId = "default",
-                    title = getAniLibTitle(release),
+                    title = releaseTitle,
                     type = "voice",
                     episodes = episodes
                 )
             )
         }
 
-        val translations = rows.values.mapIndexed { i, row ->
+        return rows.values.mapIndexed { i, row ->
             FlatTranslation(
                 source = AnimeSourceType.ANILIB,
                 translationId = "${if (row.kind == "voice") 'v' else 's'}$i|${row.label.replace('|', ' ')}",
@@ -3223,8 +3255,6 @@ object AnimeStreamResolver {
                 episodes = row.eps.distinctBy { it.number }.sortedBy { it.number }
             )
         }
-        KLog.i(TAG, "[AniLib] teams: ${translations.joinToString { "${it.title}[${it.translationId}](${it.episodes.size})" }}")
-        translations
     }
 
     private suspend fun fetchAniLibTranslations(shikimoriId: Int, animeTitle: String): List<AnimeTranslation> =

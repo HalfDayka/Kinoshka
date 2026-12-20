@@ -10,8 +10,9 @@ import java.nio.ByteOrder
  *
  * little-endian:
  * `u32 count` + записи/пары, каждая строка — `u32 len` + UTF-8 bytes.
+ * Public for unit tests (:app depends on :shared as a separate module).
  */
-internal object DdbbTurboBinaryCodec {
+object DdbbTurboBinaryCodec {
     fun decodeEntries(bytes: ByteArray): List<DdbbTurboNative.Entry>? = runCatching {
         val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val count = buf.int

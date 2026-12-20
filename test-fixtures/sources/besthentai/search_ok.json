@@ -1,0 +1,43 @@
+{
+  "hits": [
+    {
+      "title": "Fixture Title 1",
+      "series": {"title": "Fixture Series"},
+      "directM3u8Url": "https://cdn.fixture.invalid/besthentai/fixture-720p/index.m3u8?token=fixture",
+      "quality": "Q720"
+    },
+    {
+      "title": "Fixture Title 1",
+      "series": {"title": "Fixture Title 1"},
+      "directM3u8Url": "https://cdn.fixture.invalid/besthentai/fixture-1080p/index.m3u8",
+      "quality": "1080p"
+    },
+    {
+      "title": "  Fixture Title 2  ",
+      "series": {"title": "   "},
+      "directM3u8Url": "https://cdn.fixture.invalid/besthentai/fixture-auto/index.m3u8",
+      "quality": "Q"
+    },
+    {
+      "title": "Fixture No Url",
+      "directM3u8Url": "/relative/fixture.m3u8",
+      "quality": "Q480"
+    },
+    {
+      "title": "Fixture Missing Quality",
+      "directM3u8Url": "https://cdn.fixture.invalid/besthentai/fixture-480p/index.m3u8"
+    },
+    {
+      "series": {"title": "Fixture Series Only"},
+      "directM3u8Url": "https://cdn.fixture.invalid/besthentai/fixture-series/index.m3u8",
+      "quality": "480"
+    },
+    "not-an-object",
+    {
+      "title": "Fixture Empty Series Object",
+      "series": {},
+      "directM3u8Url": "https://cdn.fixture.invalid/besthentai/fixture-empty-series/index.m3u8",
+      "quality": "Q360"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "code": 0,
+  "types": [
+    {
+      "id": 11,
+      "name": "Fixture Dub Alpha",
+      "is_sub": false,
+      "view_count": 120,
+      "pinned": false,
+      "episodes_count": 12
+    },
+    {
+      "id": 12,
+      "name": "Fixture Dub Beta",
+      "is_sub": true,
+      "view_count": 500,
+      "pinned": false,
+      "episode_count": 12
+    },
+    {
+      "id": 13,
+      "name": "Fixture Dub Pinned",
+      "is_sub": false,
+      "view_count": 10,
+      "pinned": true,
+      "episodes_count": 1
+    },
+    {
+      "id": 14,
+      "name": "",
+      "is_sub": true,
+      "view_count": 50,
+      "pinned": false
+    },
+    {
+      "id": 0,
+      "name": "Invalid id",
+      "is_sub": false,
+      "view_count": 999,
+      "pinned": true
+    },
+    {
+      "id": 15,
+      "name": "Fixture Dub Partial",
+      "pinned": false,
+      "view_count": null,
+      "episodes_count": null
+    }
+  ]
+}

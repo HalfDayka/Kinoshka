@@ -1,5 +1,6 @@
 package hd.kinoshka.app.data.source
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -88,5 +89,45 @@ class PluginCatalogTest {
         assertTrue(PluginCatalog.isAppVersionOk(entry, "1.1.5"))
         assertFalse(PluginCatalog.isAppVersionOk(entry, "1.1.4"))
         assertTrue(PluginCatalog.isAppVersionOk(entry.copy(minAppVersion = ""), "0.1"))
+    }
+
+    @Test
+    fun `catalog install rejects unsupported kinoshka api without saving`() = runBlocking {
+        val code = """
+            function manifest() {
+                return JSON.stringify({name: "Future", version: "1.0.0", kinoshkaApi: 2});
+            }
+            function resolveMovie() {
+                return JSON.stringify({voices: [{title: "X", url: "https://cdn.example.com/x.m3u8"}]});
+            }
+        """.trimIndent()
+        val entry = PluginCatalog.Entry(
+            id = "future-plugin",
+            name = "Future",
+            author = "",
+            description = "",
+            version = "1.0.0",
+            codeUrl = "https://example.com/future.js",
+            sha256 = PluginCatalog.sha256Hex(code),
+            sections = setOf(SourceCategory.FILMS),
+            minAppVersion = "",
+            verified = false
+        )
+        val http = object : JsSandbox.HostHttp {
+            override fun get(url: String, headers: Map<String, String>): JsSandbox.HttpResult =
+                JsSandbox.HttpResult(200, emptyMap(), code)
+
+            override fun post(url: String, body: String, headers: Map<String, String>): JsSandbox.HttpResult =
+                JsSandbox.HttpResult(404, error = "HTTP 404")
+        }
+        var saved = false
+        val result = PluginCatalog.installFromEntry(
+            entry, emptyList(),
+            save = { _, _ -> saved = true; true },
+            http = http
+        )
+        assertTrue(result is PluginCatalog.InstallResult.Rejected)
+        assertTrue((result as PluginCatalog.InstallResult.Rejected).message.contains("kinoshkaApi"))
+        assertFalse(saved)
     }
 }

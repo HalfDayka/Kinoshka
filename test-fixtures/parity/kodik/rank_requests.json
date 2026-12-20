@@ -1,0 +1,160 @@
+{
+  "cases": [
+    {
+      "id": "movie_kp_imdb_title",
+      "fixture": "sources/kodik/search_movie.json",
+      "request": {
+        "kinopoiskId": 500001,
+        "imdbId": "tt5000001",
+        "titles": ["Fixture Film"],
+        "year": 2024,
+        "kind": "MOVIE"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "movie_title_only",
+      "fixture": "sources/kodik/search_movie.json",
+      "request": {
+        "kinopoiskId": null,
+        "imdbId": null,
+        "titles": ["Fixture Film"],
+        "year": 2024,
+        "kind": "MOVIE"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "movie_other_title_rejects_foreign",
+      "fixture": "sources/kodik/search_movie.json",
+      "request": {
+        "kinopoiskId": 600002,
+        "imdbId": "tt6000002",
+        "titles": ["Other Fixture"],
+        "year": 2021,
+        "kind": "MOVIE"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "movie_conflicting_imdb_rejects",
+      "fixture": "sources/kodik/search_movie.json",
+      "request": {
+        "kinopoiskId": 500001,
+        "imdbId": "tt9999999",
+        "titles": ["Fixture Film"],
+        "year": 2024,
+        "kind": "MOVIE"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "movie_kind_mismatch_rejects",
+      "fixture": "sources/kodik/search_movie.json",
+      "request": {
+        "kinopoiskId": null,
+        "imdbId": null,
+        "titles": ["Fixture Film"],
+        "year": 2024,
+        "kind": "SERIES"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "series_kp_imdb_title",
+      "fixture": "sources/kodik/search_series.json",
+      "request": {
+        "kinopoiskId": 500020,
+        "imdbId": "tt5000020",
+        "titles": ["Fixture Series"],
+        "year": 2023,
+        "kind": "SERIES"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "series_title_only",
+      "fixture": "sources/kodik/search_series.json",
+      "request": {
+        "kinopoiskId": null,
+        "imdbId": null,
+        "titles": ["Fixture Series"],
+        "year": 2023,
+        "kind": "SERIES"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "series_kind_mismatch_rejects",
+      "fixture": "sources/kodik/search_series.json",
+      "request": {
+        "kinopoiskId": null,
+        "imdbId": null,
+        "titles": ["Fixture Series"],
+        "year": 2023,
+        "kind": "MOVIE"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "series_kp_movie_kind_exact_kp_wins",
+      "fixture": "sources/kodik/search_series.json",
+      "request": {
+        "kinopoiskId": 500020,
+        "imdbId": null,
+        "titles": ["Fixture Series"],
+        "year": 2023,
+        "kind": "MOVIE"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "fuzzy_title_series",
+      "fixture": "sources/kodik/search_fuzzy.json",
+      "request": {
+        "kinopoiskId": null,
+        "imdbId": null,
+        "titles": ["Fixture Specials"],
+        "year": 2024,
+        "kind": "SERIES"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "fuzzy_kind_movie_mismatch_rejects",
+      "fixture": "sources/kodik/search_fuzzy.json",
+      "request": {
+        "kinopoiskId": null,
+        "imdbId": null,
+        "titles": ["Fixture Specials"],
+        "year": 2024,
+        "kind": "MOVIE"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "fuzzy_kp_exact_overrides_title_and_kind",
+      "fixture": "sources/kodik/search_fuzzy.json",
+      "request": {
+        "kinopoiskId": 500012,
+        "imdbId": null,
+        "titles": ["Fixture Specials"],
+        "year": 2024,
+        "kind": "MOVIE"
+      },
+      "origin": "TITLE"
+    },
+    {
+      "id": "fuzzy_origin_kp_trusts_rows",
+      "fixture": "sources/kodik/search_fuzzy.json",
+      "request": {
+        "kinopoiskId": 999999,
+        "imdbId": null,
+        "titles": [],
+        "year": null,
+        "kind": "UNKNOWN"
+      },
+      "origin": "KINOPOISK_ID"
+    }
+  ]
+}

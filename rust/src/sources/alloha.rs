@@ -286,3 +286,203 @@ mod tests {
         assert!(parse_catalog(1, &json!({"status": "success", "data": {}})).is_none());
     }
 }
+
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    fn fixtures_root() -> PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("test-fixtures")
+    }
+
+    fn read_fixture(relative: &str) -> String {
+        let path = fixtures_root().join(relative);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "Не удалось прочитать фикстуру '{}' ({}): {}",
+                relative,
+                path.display(),
+                error
+            )
+        })
+    }
+
+    fn load_expected() -> Value {
+        serde_json::from_str(&read_fixture("parity/alloha/expected.json"))
+            .expect("parity/alloha/expected.json должен быть валидным JSON")
+    }
+
+    /// Golden-поле может быть точным значением или списком допустимых вариантов,
+    /// когда результат зависит от неопределённого порядка ключей JSON-объекта.
+    fn assert_matches_expected(actual: &Value, expected: &Value, label: &str) {
+        if let Some(allowed) = expected.as_array() {
+            assert!(
+                allowed.iter().any(|candidate| candidate == actual),
+                "{label}: {actual} не входит в допустимые варианты {allowed:?}"
+            );
+        } else {
+            assert_eq!(actual, expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn fixture_catalogs_match_shared_golden() {
+        let expected = load_expected();
+        let source_name = expected["sourceName"]
+            .as_str()
+            .expect("expected sourceName");
+        let fixtures = expected["fixtures"]
+            .as_object()
+            .expect("expected fixtures object");
+        // 7 catalog fixtures + отдельно проверяемый iframe_cases.json = 8 файлов Alloha.
+        assert_eq!(fixtures.len(), 7, "ожидалось 7 Alloha-каталогов");
+
+        for (name, want) in fixtures {
+            let body = read_fixture(&format!("sources/alloha/{name}"));
+            let parsed = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|root| parse_catalog(101, &root));
+
+            if want["parsed"].as_bool() == Some(false) {
+                assert!(parsed.is_none(), "{name}: ожидался None");
+                continue;
+            }
+
+            let parse = parsed.unwrap_or_else(|| panic!("{name}: ожидался SourceParse"));
+            let actual = serde_json::to_value(&parse).expect("SourceParse сериализуется");
+            assert_eq!(
+                actual["sourceName"].as_str(),
+                Some(source_name),
+                "{name}: sourceName"
+            );
+            assert_matches_expected(&actual["url"], &want["url"], &format!("{name}: url"));
+            assert_eq!(actual["headers"], want["headers"], "{name}: headers");
+            assert_matches_expected(
+                &actual["qualities"],
+                &want["qualities"],
+                &format!("{name}: qualities"),
+            );
+            assert_eq!(actual["ladders"], want["ladders"], "{name}: ladders");
+            assert_eq!(
+                actual["headersByUrl"], want["headersByUrl"],
+                "{name}: headersByUrl"
+            );
+            assert_eq!(actual["tracks"], want["tracks"], "{name}: tracks");
+
+            let actual_rows = actual["voiceRows"]
+                .as_array()
+                .expect("voiceRows должен быть массивом");
+            let expected_rows = want["voiceRows"]
+                .as_array()
+                .expect("ожидаемые voiceRows должны быть массивом");
+            assert_eq!(
+                actual_rows.len(),
+                expected_rows.len(),
+                "{name}: количество озвучек"
+            );
+            let mut seen_titles = HashSet::new();
+            for (index, expected_row) in expected_rows.iter().enumerate() {
+                let expected_pair = expected_row
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: voiceRows[{index}] не пара"));
+                assert_eq!(expected_pair.len(), 2, "{name}: voiceRows[{index}]");
+                let title = expected_pair[0]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: voiceRows[{index}] title"));
+                let allowed = expected_pair[1]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: voiceRows[{index}] allowed urls"));
+                assert!(
+                    !allowed.is_empty(),
+                    "{name}: voiceRows[{index}] пустой allowed list"
+                );
+                let actual_pair = actual_rows[index]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: native voiceRows[{index}] не пара"));
+                assert_eq!(actual_pair.len(), 2, "{name}: native voiceRows[{index}]");
+                assert_eq!(
+                    actual_pair[0].as_str(),
+                    Some(title),
+                    "{name}: порядок voiceRows[{index}]"
+                );
+                let url = actual_pair[1]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: native voiceRows[{index}] URL"));
+                assert!(
+                    allowed.iter().any(|candidate| candidate.as_str() == Some(url)),
+                    "{name}: voiceRows[{index}] URL '{url}' не входит в golden-варианты"
+                );
+                assert!(
+                    seen_titles.insert(title.to_string()),
+                    "{name}: дублирующийся title '{title}'"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn normalize_names_match_shared_golden() {
+        let expected = load_expected();
+        let cases = expected["normalizeName"]
+            .as_array()
+            .expect("ожидаемый normalizeName массив");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let raw = case["raw"].as_str().expect("raw");
+            let want = case["expected"].as_str().expect("expected");
+            assert_eq!(normalize_translation_name(raw), want, "normalize({raw:?})");
+        }
+    }
+
+    #[test]
+    fn iframe_cases_fixture_matches_native_marker_contract() {
+        let root: Value = serde_json::from_str(&read_fixture("sources/alloha/iframe_cases.json"))
+            .expect("iframe_cases.json должен быть валидным JSON");
+        let cases = root["cases"].as_array().expect("cases массив");
+        assert_eq!(cases.len(), 13);
+        for case in cases {
+            let raw_url = case["url"].as_str().expect("url");
+            let expected = case["expected"].as_bool().expect("expected");
+            let reason = case["reason"].as_str().unwrap_or("");
+            let lower = raw_url.to_ascii_lowercase();
+            let has_stable_marker = lower.contains("token_movie=")
+                || url::Url::parse(raw_url)
+                    .ok()
+                    .and_then(|parsed| parsed.host_str().map(|host| host.to_ascii_lowercase()))
+                    .map(|host| host.contains("stravers.live"))
+                    .unwrap_or(false);
+            let native = is_alloha_iframe(raw_url);
+            if has_stable_marker {
+                assert!(
+                    native,
+                    "нативный stable marker должен срабатывать для {raw_url}"
+                );
+            } else {
+                assert!(
+                    !native,
+                    "без stable marker нативный детектор должен возвращать false: {raw_url}"
+                );
+            }
+            if expected && !has_stable_marker {
+                assert!(
+                    reason.contains("host contains alloha") || reason.contains("rotating host"),
+                    "ожидался Kotlin-эвристический true для {raw_url}: {reason}"
+                );
+            }
+            let media_hint = [".m3u8", ".mp4", "/manifest"]
+                .iter()
+                .any(|hint| lower.contains(hint));
+            if !expected && has_stable_marker {
+                assert!(
+                    media_hint,
+                    "false-кейс со stable marker должен быть media URL, отсекаемым Kotlin: {raw_url}"
+                );
+            }
+        }
+    }
+}

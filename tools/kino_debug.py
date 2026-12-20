@@ -8,6 +8,11 @@ Examples:
   python tools/kino_debug.py movie --kp 301 --title "Матрица"
   python tools/kino_debug.py adult --title "Bible Black" --provider HENTFLIX
   python tools/kino_debug.py health
+  python tools/kino_debug.py health --deep
+  python tools/kino_debug.py health --source ANIXART
+  python tools/kino_debug.py attempts --limit 5
+  python tools/kino_debug.py last-attempt
+  python tools/kino_debug.py circuits
   python tools/kino_debug.py open details 301
   python tools/kino_debug.py play "https://example/master.m3u8" --title "Test"
 """
@@ -71,7 +76,13 @@ def main() -> int:
 
     sub.add_parser("state")
     sub.add_parser("events")
-    sub.add_parser("health")
+    health = sub.add_parser("health")
+    health.add_argument("--deep", action="store_true", help="deep check (stream/manifest)")
+    health.add_argument("--source", default=None, help="check a single source id")
+    attempts = sub.add_parser("attempts")
+    attempts.add_argument("--limit", type=int, default=20)
+    sub.add_parser("last-attempt")
+    sub.add_parser("circuits")
 
     resolve = sub.add_parser("resolve")
     resolve.add_argument("--title", required=True)
@@ -119,7 +130,18 @@ def main() -> int:
     elif args.command == "events":
         print(request("/events"))
     elif args.command == "health":
-        print_json(request("/health"))
+        query: dict[str, str] = {}
+        if args.deep:
+            query["deep"] = "1"
+        if args.source:
+            query["source"] = args.source
+        print_json(request("/health", query or None))
+    elif args.command == "attempts":
+        print_json(request("/attempts", {"limit": str(args.limit)}))
+    elif args.command == "last-attempt":
+        print_json(request("/last-attempt"))
+    elif args.command == "circuits":
+        print_json(request("/circuits"))
     elif args.command == "resolve":
         query = {
             "title": args.title,

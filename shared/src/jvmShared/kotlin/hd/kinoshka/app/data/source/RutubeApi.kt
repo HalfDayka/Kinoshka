@@ -97,8 +97,9 @@ object RutubeApi {
             // on the 424x176 variant. Parse RESOLUTION here and start on the best rung.
             val ladder = master?.let { runCatching { parseLadder(it, play.m3u8) }.getOrNull() }.orEmpty()
             val qualities = ladder.ifEmpty { mapOf("Auto" to play.m3u8) }
-            val bestKey = qualities.keys.maxByOrNull(::qualityRank)
-            val bestUrl = bestKey?.let { qualities[it] } ?: play.m3u8
+            val bestRung = pickBestRung(qualities)
+            val bestKey = bestRung?.first
+            val bestUrl = bestRung?.second ?: play.m3u8
             KLog.i(
                 TAG,
                 "resolved ${best.title} (${best.durationSec / 60} min, ${qualities.keys}, playing=$bestKey)"
@@ -128,12 +129,16 @@ object RutubeApi {
         }
         val url = "$BASE/api/search/video/?query=${URLEncoder.encode(clean, "UTF-8")}&limit=25"
         val body = getText(url) ?: return@withContext emptyList()
-        val hits = runCatching { parseSearch(JSONObject(body)) }
-            .onFailure { KLog.w(TAG, "search parse failed: ${it.javaClass.simpleName}") }
-            .getOrDefault(emptyList())
+        val hits = parseSearchBody(body)
         searchCache[clean.lowercase()] = Cached(hits)
         hits
     }
+
+    /** Public for unit tests. Malformed or empty response bodies yield an empty list. */
+    fun parseSearchBody(body: String): List<Hit> =
+        runCatching { parseSearch(JSONObject(body)) }
+            .onFailure { KLog.w(TAG, "search parse failed: ${it.javaClass.simpleName}") }
+            .getOrDefault(emptyList())
 
     /** Public for unit tests. */
     fun parseSearch(root: JSONObject): List<Hit> {
@@ -291,6 +296,12 @@ object RutubeApi {
             if (current == null || score > current.first) best[label] = score to absolute
         }
         return best.mapValues { it.value.second }
+    }
+
+    /** Public for unit tests. Unknown labels (including "Auto") rank below known rungs. */
+    fun pickBestRung(qualities: Map<String, String>): Pair<String, String>? {
+        val bestKey = qualities.keys.maxByOrNull(::qualityRank) ?: return null
+        return bestKey to qualities.getValue(bestKey)
     }
 
     private fun playHeaders(videoId: String): Map<String, String> = mapOf(

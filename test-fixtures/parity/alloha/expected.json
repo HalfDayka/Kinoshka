@@ -1,0 +1,280 @@
+{
+  "sourceName": "Alloha",
+  "normalizeName": [
+    { "raw": "не требуется", "expected": "Оригинал" },
+    { "raw": "Не требуется", "expected": "Оригинал" },
+    { "raw": "", "expected": "Оригинал" },
+    { "raw": "   ", "expected": "Оригинал" },
+    { "raw": "none", "expected": "Оригинал" },
+    { "raw": "NONE", "expected": "Оригинал" },
+    { "raw": "null", "expected": "Оригинал" },
+    { "raw": " - ", "expected": "Оригинал" },
+    { "raw": "  Озвучка B  ", "expected": "Озвучка B" },
+    { "raw": "AniDUB", "expected": "AniDUB" }
+  ],
+  "fixtures": {
+    "catalog_movie_multi_dub.json": {
+      "parsed": true,
+      "url": "https://player.fixture.invalid/embed?token_movie=fixture-movie-a&translation=80&token=fixture-token-a",
+      "headers": {},
+      "qualities": {
+        "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-movie-a&translation=80&token=fixture-token-a"
+      },
+      "voiceRows": [
+        [
+          "Озвучка A",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-movie-a&translation=80&token=fixture-token-a",
+            "https://player.fixture.invalid/embed?token_movie=fixture-movie-dupe-a&translation=86&token=fixture-token-g"
+          ]
+        ],
+        [
+          "Озвучка B",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-movie-b&translation=81&token=fixture-token-b"
+          ]
+        ],
+        [
+          "Оригинал",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-1&translation=82&token=fixture-token-c",
+            "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-2&translation=83&token=fixture-token-d",
+            "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-3&translation=84&token=fixture-token-e",
+            "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-4&translation=85&token=fixture-token-f",
+            "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-5&translation=87&token=fixture-token-h"
+          ]
+        ]
+      ],
+      "tracks": [],
+      "ladders": {
+        "https://player.fixture.invalid/embed?token_movie=fixture-movie-a&translation=80&token=fixture-token-a": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-movie-a&translation=80&token=fixture-token-a"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-movie-b&translation=81&token=fixture-token-b": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-movie-b&translation=81&token=fixture-token-b"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-1&translation=82&token=fixture-token-c": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-1&translation=82&token=fixture-token-c"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-2&translation=83&token=fixture-token-d": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-2&translation=83&token=fixture-token-d"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-3&translation=84&token=fixture-token-e": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-3&translation=84&token=fixture-token-e"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-4&translation=85&token=fixture-token-f": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-4&translation=85&token=fixture-token-f"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-movie-dupe-a&translation=86&token=fixture-token-g": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-movie-dupe-a&translation=86&token=fixture-token-g"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-5&translation=87&token=fixture-token-h": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-movie-orig-5&translation=87&token=fixture-token-h"
+        }
+      },
+      "headersByUrl": {}
+    },
+    "catalog_series_nested.json": {
+      "parsed": true,
+      "url": [
+        "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-a&translation=80&season=2&episode=1&token=fixture-token-s2e1-a",
+        "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-a&translation=80&season=1&episode=1&token=fixture-token-s1e1-a"
+      ],
+      "headers": {},
+      "qualities": [
+        {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-a&translation=80&season=2&episode=1&token=fixture-token-s2e1-a"
+        },
+        {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-a&translation=80&season=1&episode=1&token=fixture-token-s1e1-a"
+        }
+      ],
+      "voiceRows": [
+        [
+          "Озвучка A",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-series-header&translation=80&token=fixture-token-series-header"
+          ]
+        ],
+        [
+          "Оригинал",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-orig&translation=93&season=1&episode=1&token=fixture-token-s1e1-o",
+            "https://player.fixture.invalid/embed?token_movie=fixture-s1e2-orig&translation=93&season=1&episode=2&token=fixture-token-s1e2-o",
+            "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-orig&translation=93&season=2&episode=1&token=fixture-token-s2e1-o"
+          ]
+        ]
+      ],
+      "tracks": [
+        {
+          "dubId": "alloha|80",
+          "dubTitle": "Озвучка A",
+          "seasonNumber": 1,
+          "episodeNumber": 1,
+          "title": "Fixture Episode 1",
+          "playerUrl": "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-a&translation=80&season=1&episode=1&token=fixture-token-s1e1-a"
+        },
+        {
+          "dubId": "alloha|93",
+          "dubTitle": "Оригинал",
+          "seasonNumber": 1,
+          "episodeNumber": 1,
+          "title": "Fixture Episode 1",
+          "playerUrl": "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-orig&translation=93&season=1&episode=1&token=fixture-token-s1e1-o"
+        },
+        {
+          "dubId": "alloha|80",
+          "dubTitle": "Озвучка A",
+          "seasonNumber": 1,
+          "episodeNumber": 2,
+          "title": "Fixture Episode 2",
+          "playerUrl": "https://player.fixture.invalid/embed?token_movie=fixture-s1e2-a&translation=80&season=1&episode=2&token=fixture-token-s1e2-a"
+        },
+        {
+          "dubId": "alloha|93",
+          "dubTitle": "Оригинал",
+          "seasonNumber": 1,
+          "episodeNumber": 2,
+          "title": "Fixture Episode 2",
+          "playerUrl": "https://player.fixture.invalid/embed?token_movie=fixture-s1e2-orig&translation=93&season=1&episode=2&token=fixture-token-s1e2-o"
+        },
+        {
+          "dubId": "alloha|80",
+          "dubTitle": "Озвучка A",
+          "seasonNumber": 2,
+          "episodeNumber": 1,
+          "title": "Fixture Episode 3",
+          "playerUrl": "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-a&translation=80&season=2&episode=1&token=fixture-token-s2e1-a"
+        },
+        {
+          "dubId": "alloha|93",
+          "dubTitle": "Оригинал",
+          "seasonNumber": 2,
+          "episodeNumber": 1,
+          "title": "Fixture Episode 3",
+          "playerUrl": "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-orig&translation=93&season=2&episode=1&token=fixture-token-s2e1-o"
+        }
+      ],
+      "ladders": {
+        "https://player.fixture.invalid/embed?token_movie=fixture-series-header&translation=80&token=fixture-token-series-header": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-series-header&translation=80&token=fixture-token-series-header"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-a&translation=80&season=2&episode=1&token=fixture-token-s2e1-a": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-a&translation=80&season=2&episode=1&token=fixture-token-s2e1-a"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-orig&translation=93&season=2&episode=1&token=fixture-token-s2e1-o": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-s2e1-orig&translation=93&season=2&episode=1&token=fixture-token-s2e1-o"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-s1e2-a&translation=80&season=1&episode=2&token=fixture-token-s1e2-a": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-s1e2-a&translation=80&season=1&episode=2&token=fixture-token-s1e2-a"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-s1e2-orig&translation=93&season=1&episode=2&token=fixture-token-s1e2-o": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-s1e2-orig&translation=93&season=1&episode=2&token=fixture-token-s1e2-o"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-a&translation=80&season=1&episode=1&token=fixture-token-s1e1-a": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-a&translation=80&season=1&episode=1&token=fixture-token-s1e1-a"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-orig&translation=93&season=1&episode=1&token=fixture-token-s1e1-o": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-s1e1-orig&translation=93&season=1&episode=1&token=fixture-token-s1e1-o"
+        }
+      },
+      "headersByUrl": {}
+    },
+    "catalog_movie_single_iframe.json": {
+      "parsed": true,
+      "url": "https://player.fixture.invalid/embed?token_movie=fixture-single&translation=1&token=fixture-token-single",
+      "headers": {},
+      "qualities": {
+        "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-single&translation=1&token=fixture-token-single"
+      },
+      "voiceRows": [
+        [
+          "Fixture Movie Single",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-single&translation=1&token=fixture-token-single"
+          ]
+        ]
+      ],
+      "tracks": [],
+      "ladders": {
+        "https://player.fixture.invalid/embed?token_movie=fixture-single&translation=1&token=fixture-token-single": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-single&translation=1&token=fixture-token-single"
+        }
+      },
+      "headersByUrl": {}
+    },
+    "catalog_missing_fields.json": {
+      "parsed": true,
+      "url": "https://player.fixture.invalid/embed?token_movie=fixture-missing-s&translation=90&season=1&episode=1&token=fixture-token-missing-s",
+      "headers": {},
+      "qualities": {
+        "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-missing-s&translation=90&season=1&episode=1&token=fixture-token-missing-s"
+      },
+      "voiceRows": [
+        [
+          "Озвучка A",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-missing-a&translation=80&token=fixture-token-missing-a"
+          ]
+        ],
+        [
+          "Оригинал",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-missing-noname&translation=81&token=fixture-token-missing-b"
+          ]
+        ],
+        [
+          "Озвучка Key",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-missing-key&translation=abc&token=fixture-token-missing-key"
+          ]
+        ],
+        [
+          "Озвучка S",
+          [
+            "https://player.fixture.invalid/embed?token_movie=fixture-missing-s&translation=90&season=1&episode=1&token=fixture-token-missing-s"
+          ]
+        ]
+      ],
+      "tracks": [
+        {
+          "dubId": "alloha|90",
+          "dubTitle": "Озвучка S",
+          "seasonNumber": 1,
+          "episodeNumber": 1,
+          "title": null,
+          "playerUrl": "https://player.fixture.invalid/embed?token_movie=fixture-missing-s&translation=90&season=1&episode=1&token=fixture-token-missing-s"
+        },
+        {
+          "dubId": "alloha|92",
+          "dubTitle": "Оригинал",
+          "seasonNumber": 1,
+          "episodeNumber": 1,
+          "title": null,
+          "playerUrl": "https://player.fixture.invalid/embed?token_movie=fixture-missing-s2&translation=92&season=1&episode=1&token=fixture-token-missing-s2"
+        }
+      ],
+      "ladders": {
+        "https://player.fixture.invalid/embed?token_movie=fixture-missing-a&translation=80&token=fixture-token-missing-a": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-missing-a&translation=80&token=fixture-token-missing-a"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-missing-noname&translation=81&token=fixture-token-missing-b": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-missing-noname&translation=81&token=fixture-token-missing-b"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-missing-key&translation=abc&token=fixture-token-missing-key": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-missing-key&translation=abc&token=fixture-token-missing-key"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-missing-s&translation=90&season=1&episode=1&token=fixture-token-missing-s": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-missing-s&translation=90&season=1&episode=1&token=fixture-token-missing-s"
+        },
+        "https://player.fixture.invalid/embed?token_movie=fixture-missing-s2&translation=92&season=1&episode=1&token=fixture-token-missing-s2": {
+          "Auto": "https://player.fixture.invalid/embed?token_movie=fixture-missing-s2&translation=92&season=1&episode=1&token=fixture-token-missing-s2"
+        }
+      },
+      "headersByUrl": {}
+    },
+    "catalog_empty.json": { "parsed": false },
+    "catalog_broken.json": { "parsed": false },
+    "catalog_changed_format.json": { "parsed": false }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "titleName": "Fixture Series",
+  "isSerial": true,
+  "items": [
+    {
+      "vkId": " vh-s1e1-ru ",
+      "season": 1,
+      "episode": 1,
+      "voiceStudio": " AniDUB ",
+      "voiceType": " Многоголосый "
+    },
+    {
+      "vkId": "vh-s1e1-orig",
+      "season": 1,
+      "episode": 1,
+      "voiceStudio": "",
+      "voiceType": "не требуется"
+    },
+    {
+      "vkId": "vh-s1e2-ru",
+      "season": 1,
+      "episode": 2,
+      "voiceStudio": "AniDUB",
+      "voiceType": "Многоголосый"
+    },
+    {
+      "vkId": "vh-s2e1-orig",
+      "season": 2,
+      "episode": 1,
+      "voiceStudio": "Original",
+      "voiceType": "unknown"
+    },
+    {
+      "vkId": "vh-s2e2-dup",
+      "season": 2,
+      "episode": 2,
+      "voiceStudio": "AniDUB",
+      "voiceType": "Многоголосый"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "code": 0,
+  "sources": [
+    {
+      "id": 1,
+      "name": "Sibnet"
+    },
+    {
+      "id": 2,
+      "name": "Libria"
+    },
+    {
+      "id": 3,
+      "name": "Источник 3 (не работает)"
+    },
+    {
+      "id": 4,
+      "name": "   "
+    },
+    {
+      "id": 0,
+      "name": "Invalid"
+    },
+    {
+      "id": 7,
+      "name": "Kodik"
+    },
+    null
+  ]
+}

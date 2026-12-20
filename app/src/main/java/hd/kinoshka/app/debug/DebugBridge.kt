@@ -11,6 +11,8 @@ import hd.kinoshka.app.BuildConfig
 import hd.kinoshka.app.MainActivity
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
 import hd.kinoshka.app.data.diagnostics.DebugState
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptFormatter
+import hd.kinoshka.app.data.diagnostics.PlaybackAttemptStore
 import hd.kinoshka.app.data.model.AnimeSourceType
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.AnixartVideoResolver
@@ -18,6 +20,9 @@ import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.HentaiProvider
 import hd.kinoshka.app.data.source.HentaiStreamResolver
 import hd.kinoshka.app.data.source.PlaybackSources
+import hd.kinoshka.app.data.source.SourceCircuitBreaker
+import hd.kinoshka.app.data.source.SourceHealth
+import hd.kinoshka.app.data.source.SourceHealthChecker
 import hd.kinoshka.app.data.source.WebmasterStreamSources
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -78,22 +83,10 @@ object DebugBridge {
             when (uri) {
                 "/state" -> json(DebugState.snapshot())
                 "/events" -> json(AppDiagnostics.snapshotEvents())
-                "/health" -> {
-                    val ids = PlaybackSources.MOVIE_IDS + PlaybackSources.ANIME_IDS + PlaybackSources.ADULT_IDS
-                    val results = runBlocking(Dispatchers.IO) {
-                        hd.kinoshka.app.data.source.SourceHealthChecker.checkAll(ids, 8_000L)
-                    }
-                    val arr = JSONArray()
-                    results.values.forEach { health ->
-                        arr.put(JSONObject().apply {
-                            put("id", health.id)
-                            put("ok", health.ok)
-                            put("latencyMs", health.latencyMs)
-                            put("message", health.message)
-                        })
-                    }
-                    json(arr.toString())
-                }
+                "/attempts" -> attempts(session.parameters)
+                "/last-attempt" -> lastAttempt()
+                "/circuits" -> circuits()
+                "/health" -> health(session.parameters)
                 "/resolve" -> resolve(session.parameters)
                 "/movie" -> movie(session.parameters)
                 "/alloha" -> alloha(session.parameters)
@@ -282,6 +275,90 @@ object DebugBridge {
                 }
             }))
         }.toString(2))
+    }
+
+    /**
+     * Health-check источников. Query: `deep` (1/true/yes — глубокая проверка),
+     * опционально `source` или `id` — проверить только один источник.
+     */
+    private fun health(params: Map<String, List<String>>): Response {
+        val deep = params["deep"]?.firstOrNull()?.trim()?.lowercase() in setOf("1", "true", "yes")
+        val singleId = (params["source"]?.firstOrNull() ?: params["id"]?.firstOrNull())
+            ?.trim()?.takeIf { it.isNotEmpty() }
+        val results: List<SourceHealth> = runBlocking(Dispatchers.IO) {
+            if (singleId != null) {
+                listOf(SourceHealthChecker.check(singleId, 8_000L, deep))
+            } else {
+                val ids = PlaybackSources.MOVIE_IDS + PlaybackSources.ANIME_IDS + PlaybackSources.ADULT_IDS
+                SourceHealthChecker.checkAll(ids, 8_000L, deep).values.toList()
+            }
+        }
+        val arr = JSONArray()
+        results.forEach { health ->
+            arr.put(JSONObject().apply {
+                put("id", health.id)
+                put("ok", health.ok)
+                put("latencyMs", health.latencyMs)
+                put("message", health.message)
+                put("status", health.status.name)
+                put("deep", health.deep)
+                put("lastCheckedAtMs", health.lastCheckedAtMs)
+                put("lastSuccessAtMs", health.lastSuccessAtMs ?: JSONObject.NULL)
+                put("stages", JSONArray().apply {
+                    health.stages.forEach { stage ->
+                        put(JSONObject().apply {
+                            put("stage", stage.stage.name)
+                            put("status", stage.status.name)
+                            put("durationMs", stage.durationMs)
+                            put("failure", stage.failure?.let { failure ->
+                                JSONObject().apply {
+                                    put("code", failure.code.name)
+                                    put("httpStatus", failure.httpStatus ?: JSONObject.NULL)
+                                    put("retryAfterMs", failure.retryAfterMs ?: JSONObject.NULL)
+                                }
+                            } ?: JSONObject.NULL)
+                        })
+                    }
+                })
+            })
+        }
+        return json(arr.toString())
+    }
+
+    /** Последние попытки воспроизведения: limit по умолчанию 20, ограничен 1..100. */
+    private fun attempts(params: Map<String, List<String>>): Response {
+        val limit = (params["limit"]?.firstOrNull()?.toIntOrNull() ?: 20).coerceIn(1, 100)
+        return json(PlaybackAttemptFormatter.toJsonArray(PlaybackAttemptStore.recent(limit)))
+    }
+
+    /** Последняя попытка воспроизведения; `{}`, если попыток ещё не было. */
+    private fun lastAttempt(): Response {
+        val last = PlaybackAttemptStore.last() ?: return json("{}")
+        return json(PlaybackAttemptFormatter.toJson(last))
+    }
+
+    /**
+     * Снимок circuit breaker источников (β32): массив `(sourceId, scope, state,
+     * consecutiveFailures, openedAtMs, openedUntilMs, cooldownMs, lastFailureCode)`.
+     * Сортировка детерминированная (sourceId, scope); URL/токенов в снимке нет.
+     */
+    private fun circuits(): Response {
+        val snapshots = SourceCircuitBreaker.snapshot()
+            .sortedWith(compareBy({ it.sourceId }, { it.scope.name }))
+        val arr = JSONArray()
+        snapshots.forEach { snap ->
+            arr.put(JSONObject().apply {
+                put("sourceId", snap.sourceId)
+                put("scope", snap.scope.name)
+                put("state", snap.state.name)
+                put("consecutiveFailures", snap.consecutiveFailures)
+                put("openedAtMs", snap.openedAtMs ?: JSONObject.NULL)
+                put("openedUntilMs", snap.openedUntilMs ?: JSONObject.NULL)
+                put("cooldownMs", snap.cooldownMs ?: JSONObject.NULL)
+                put("lastFailureCode", snap.lastFailureCode?.name ?: JSONObject.NULL)
+            })
+        }
+        return json(arr.toString())
     }
 
     private fun open(params: Map<String, List<String>>): Response {

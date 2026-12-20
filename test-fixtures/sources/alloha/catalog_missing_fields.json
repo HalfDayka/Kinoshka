@@ -1,0 +1,54 @@
+{
+  "status": "success",
+  "data": {
+    "name": "Fixture Missing Fields",
+    "translation_iframe": {
+      "80": {
+        "name": "Озвучка A",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-missing-a&translation=80&token=fixture-token-missing-a"
+      },
+      "81": {
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-missing-noname&translation=81&token=fixture-token-missing-b"
+      },
+      "abc": {
+        "name": "  Озвучка Key ",
+        "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-missing-key&translation=abc&token=fixture-token-missing-key"
+      },
+      "82": {
+        "name": "Озвучка без ссылки"
+      },
+      "83": {
+        "name": "Озвучка битая",
+        "iframe": "ftp://files.fixture.invalid/broken"
+      },
+      "broken-key": {
+        "name": "Озвучка X",
+        "iframe": "not-a-url"
+      }
+    },
+    "seasons": {
+      "abc": {
+        "episodes": {
+          "xyz": {
+            "translation": {
+              "90": {
+                "translation": "Озвучка S",
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-missing-s&translation=90&season=1&episode=1&token=fixture-token-missing-s"
+              },
+              "91": {
+                "translation": "Битая серия",
+                "iframe": "player.fixture.invalid/no-scheme"
+              },
+              "92": {
+                "iframe": "https://player.fixture.invalid/embed?token_movie=fixture-missing-s2&translation=92&season=1&episode=1&token=fixture-token-missing-s2"
+              }
+            }
+          }
+        }
+      },
+      "2": {
+        "season": 2
+      }
+    }
+  }
+}
