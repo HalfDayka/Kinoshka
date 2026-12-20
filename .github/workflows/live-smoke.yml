@@ -1,0 +1,35 @@
+name: Live source smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  live-anime-sources:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run live anime source smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          pwsh -NoProfile -File tools/check_anime_sources.ps1 -ShikimoriId 1 -AnimeTitle "Cowboy Bebop" 2>&1 |
+            Tee-Object -FilePath live-smoke.log |
+            Tee-Object -FilePath live-smoke-output.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload live smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-smoke
+          path: |
+            live-smoke.log
+            live-smoke-output.txt
+          if-no-files-found: warn

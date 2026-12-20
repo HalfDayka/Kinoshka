@@ -1,5 +1,6 @@
 package hd.kinoshka.app.data.api
 
+import hd.kinoshka.app.data.source.SourceEndpointConfig
 import okhttp3.Cache
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -319,7 +320,7 @@ object ApiClient {
             .build()
 
         return Retrofit.Builder()
-            .baseUrl("https://shiki-mori.com/")
+            .baseUrl(SourceEndpointConfig.shikimoriApiBaseUrl())
             .client(client)
             .addConverterFactory(GsonConverterFactory.create())
             .build()

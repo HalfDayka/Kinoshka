@@ -13,6 +13,7 @@ Examples:
   python tools/kino_debug.py attempts --limit 5
   python tools/kino_debug.py last-attempt
   python tools/kino_debug.py circuits
+  python tools/kino_debug.py passive-health
   python tools/kino_debug.py open details 301
   python tools/kino_debug.py play "https://example/master.m3u8" --title "Test"
 """
@@ -83,6 +84,7 @@ def main() -> int:
     attempts.add_argument("--limit", type=int, default=20)
     sub.add_parser("last-attempt")
     sub.add_parser("circuits")
+    sub.add_parser("passive-health")
 
     resolve = sub.add_parser("resolve")
     resolve.add_argument("--title", required=True)
@@ -142,6 +144,8 @@ def main() -> int:
         print_json(request("/last-attempt"))
     elif args.command == "circuits":
         print_json(request("/circuits"))
+    elif args.command == "passive-health":
+        print_json(request("/passive-health"))
     elif args.command == "resolve":
         query = {
             "title": args.title,

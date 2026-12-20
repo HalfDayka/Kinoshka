@@ -93,6 +93,7 @@ import hd.kinoshka.app.data.source.SourceHealth
 import hd.kinoshka.app.data.source.SourceHealthChecker
 import hd.kinoshka.app.data.source.SourceHealthStatus
 import hd.kinoshka.app.data.source.SourceHealthSummary
+import hd.kinoshka.app.data.source.SourcePassiveHealth
 import hd.kinoshka.app.data.source.SourceRegistry
 import hd.kinoshka.app.data.source.SourceStage
 import hd.kinoshka.app.data.source.SourceStageResult
@@ -482,6 +483,8 @@ fun SourcesSettingsScreen(
                                 info = info,
                                 enabled = isEnabled(info.id, category),
                                 health = sourcesHealth[info.id],
+                                passiveNote = SourcePassiveHealth.snapshot(info.id)
+                                    ?.let { SourcePassiveHealth.formatLastAttempt(it) },
                                 checking = checkingOne == info.id || checkingAll,
                                 onEnabledChanged = { onSourceEnabledChanged(info.id, category, it) },
                                 onCheck = { checkOne(info.id, deepCheck) },
@@ -499,6 +502,8 @@ fun SourcesSettingsScreen(
                         // переключение применяется сразу ко всем разделам источника.
                         enabled = info.categories.all { isEnabled(info.id, it) },
                         health = sourcesHealth[info.id],
+                        passiveNote = SourcePassiveHealth.snapshot(info.id)
+                            ?.let { SourcePassiveHealth.formatLastAttempt(it) },
                         checking = checkingOne == info.id || checkingAll,
                         onEnabledChanged = { v ->
                             info.categories.forEach { onSourceEnabledChanged(info.id, it, v) }
@@ -565,6 +570,8 @@ fun SourcesSettingsScreen(
                             // переключение применяется сразу ко всем (как у встроенных).
                             enabled = info.categories.all { isEnabled(info.id, it) },
                             health = sourcesHealth[info.id],
+                            passiveNote = SourcePassiveHealth.snapshot(custom.id)
+                                ?.let { SourcePassiveHealth.formatLastAttempt(it) },
                             checking = checkingOne == info.id || checkingAll,
                             onEnabledChanged = { v ->
                                 info.categories.forEach { onSourceEnabledChanged(info.id, it, v) }
@@ -1017,7 +1024,9 @@ private fun SourcePageRow(
     updating: Boolean = false,
     // Порядок своих: null прячет шеврон (края списка и встроенные).
     onMoveUp: (() -> Unit)? = null,
-    onMoveDown: (() -> Unit)? = null
+    onMoveDown: (() -> Unit)? = null,
+    // Компактная строка пассивного health по реальным попыткам (если были).
+    passiveNote: String? = null
 ) {
     val statusColor = sourceStatusColor(health, enabled, checking)
     Surface(
@@ -1106,6 +1115,15 @@ private fun SourcePageRow(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                if (passiveNote != null) {
+                    Text(
+                        text = passiveNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             if (onMoveUp != null || onMoveDown != null) {
@@ -1311,7 +1329,9 @@ private fun CustomSourceCompactRow(
     onUpdate: (() -> Unit)? = null,
     updating: Boolean = false,
     onMoveUp: (() -> Unit)? = null,
-    onMoveDown: (() -> Unit)? = null
+    onMoveDown: (() -> Unit)? = null,
+    // Компактная строка пассивного health по реальным попыткам (если были).
+    passiveNote: String? = null
 ) {
     val statusColor = sourceStatusColor(health, enabled, checking)
     Surface(
@@ -1380,6 +1400,15 @@ private fun CustomSourceCompactRow(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (passiveNote != null) {
+                    Text(
+                        text = passiveNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

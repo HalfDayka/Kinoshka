@@ -118,6 +118,14 @@ class KinoApplication : Application(), ImageLoaderFactory {
         hd.kinoshka.app.data.source.JsPluginStore.init(filesDir)
         // Кэш витрины каталога плагинов — там же.
         hd.kinoshka.app.data.source.PluginCatalog.init(filesDir)
+        // Подписанная удалённая конфигурация источников (эксперимент): публичный ключ
+        // пока не зашит — провайдер возвращает null, поэтому кэш/сеть не применяются.
+        // При включении эксперимента сюда подставляется PEM/DER публичного ключа.
+        hd.kinoshka.app.data.source.RemoteConfigStore.configureVerification(
+            publicKeyProvider = { null },
+            appVersionCodeProvider = { BuildConfig.VERSION_CODE }
+        )
+        hd.kinoshka.app.data.source.RemoteConfigStore.init(filesDir)
         // Каталог hanime (теги/трейлер/кадры 18+) больше не греется на старте:
         // он нужен только разделу «Хентай» и грузится при его открытии.
 

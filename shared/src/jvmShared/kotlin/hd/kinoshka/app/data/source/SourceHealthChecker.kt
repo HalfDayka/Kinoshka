@@ -23,14 +23,19 @@ import java.util.concurrent.TimeUnit
  * Проверка работоспособности источников для экрана «Настройки → Источники»
  * и пикера (при пустой выдаче).
  *
- * Для 8 пилотных источников ([PILOT_IDS]) выполняется стадийная проверка:
+ * Для всех активных встроенных источников ([STAGED_IDS] — весь [PlaybackSources.ALL])
+ * выполняется стадийная проверка L0–L2:
  * - обычная (`deep = false`): L0 ENDPOINT + L1 (поиск → тайтл → озвучки → серии)
  *   через те же публичные функции резолверов, что использует воспроизведение;
  * - глубокая (`deep = true`): дополнительно L2 — резолв потока и проверка
  *   HLS-манифеста (`#EXTM3U` + варианты/сегменты) либо MP4 (диапазонный запрос).
+ *   Где проверка потока невозможна без тяжёлых побочных эффектов (WebView, сессии),
+ *   этапы L2 честно помечаются как SKIPPED.
  *
- * Для остальных источников сохранены прежние legacy-пробы: их результат
- * оборачивается в новую модель (ok → HEALTHY, fail → UNAVAILABLE, этап ENDPOINT).
+ * Legacy-проба (`probe`/`checkLegacy`) осталась только для пользовательских и
+ * неизвестных id; её результат оборачивается в модель (ok → HEALTHY,
+ * fail → UNAVAILABLE, этап ENDPOINT). Legacy VEOVEO вне [PlaybackSources.ALL]
+ * сразу возвращает статус [SourceHealthStatus.DISABLED] без сети.
  * Проверка всегда ограничена [withTimeoutOrNull], отмена корутины пробрасывается,
  * а сообщения не содержат URL/токенов и названий проверочных тайтлов 18+.
  */
@@ -58,23 +63,24 @@ object SourceHealthChecker {
     private const val PROBE_MOVIE_YEAR = 1999
     private const val PROBE_HENTFLIX_QUERY = "Bible Black"
 
+    /** Нейтральные запросы для 18+-проб: в сообщениях health они не отражаются. */
+    private const val PROBE_HENTAI_QUERY_RU = "Библия"
+    private const val PROBE_HANIME1_QUERY = "バイブルブラック"
+
     private const val ANIXART_APP_USER_AGENT =
         "AnixartApp/9.0 BETA 7-25082901 (Android 9; SDK 28; x86_64; ROG ASUS AI2201_B; ru)"
 
     // Turbo/Collaps-пробы тянут embed-страницу вслед за списком плееров — 12 с впритык.
     const val DEFAULT_TIMEOUT_MS = 20_000L
 
-    /** Пилоты, для которых включена стадийная проверка L0–L1/L2. */
-    private val PILOT_IDS: Set<String> = setOf(
-        PlaybackSources.ANIXART,
-        PlaybackSources.KODIK,
-        PlaybackSources.RUTUBE,
-        PlaybackSources.ALLOHA,
-        PlaybackSources.COLLAPS,
-        PlaybackSources.ANILIBERTY,
-        PlaybackSources.ANISTAR,
-        PlaybackSources.HENTAI_HENTFLIX
-    )
+    /** Все активные встроенные источники: стадийная проверка L0–L1/L2. */
+    private val STAGED_IDS: Set<String> = PlaybackSources.ALL.map { it.id }.toSet()
+
+    /** Публичный снимок стадийно проверяемых id (для тестов покрытия и диагностики). */
+    fun stagedSourceIds(): Set<String> = STAGED_IDS
+
+    /** true, если id (в любом регистре) проверяется стадийной пробой L0–L2. */
+    fun usesStagedProbe(id: String): Boolean = PlaybackSources.canonical(id) in STAGED_IDS
 
     /** Последний успешный ответ по id — чтобы переживать неудачные проверки. */
     private val lastSuccessAt = ConcurrentHashMap<String, Long>()
@@ -101,10 +107,19 @@ object SourceHealthChecker {
     ): SourceHealth = withContext(Dispatchers.IO) {
         val canonical = PlaybackSources.canonical(id)
         val start = System.currentTimeMillis()
-        val health = if (canonical in PILOT_IDS) {
-            checkPilot(canonical, timeoutMs, deep, start)
-        } else {
-            checkLegacy(canonical, timeoutMs, start)
+        val health = when {
+            canonical == PlaybackSources.VEOVEO -> {
+                val now = System.currentTimeMillis()
+                SourceHealth.disabled(
+                    id = canonical,
+                    latencyMs = now - start,
+                    nowMs = now,
+                    lastSuccessAtMs = lastSuccessAt[canonical],
+                    deep = deep
+                )
+            }
+            canonical in STAGED_IDS -> checkStaged(canonical, timeoutMs, deep, start)
+            else -> checkLegacy(canonical, timeoutMs, start)
         }
         // Успешная проверка (HEALTHY/DEGRADED) — ручное подтверждение живости:
         // возвращаем источник в ротацию, не дожидаясь cooldown предохранителя.
@@ -131,7 +146,7 @@ object SourceHealthChecker {
         }
     }
 
-    // ============================ Стадийная проверка пилотов ============================
+    // ============================ Стадийная проверка built-in ============================
 
     private class ProbeOutcome(val messageOverride: String? = null)
 
@@ -186,7 +201,7 @@ object SourceHealthChecker {
         }
     }
 
-    private suspend fun checkPilot(
+    private suspend fun checkStaged(
         id: String,
         timeoutMs: Long,
         deep: Boolean,
@@ -197,7 +212,7 @@ object SourceHealthChecker {
         var messageOverride: String? = null
         try {
             val outcome = withTimeoutOrNull(timeoutMs) {
-                probePilot(id, deep, tracker)
+                probeStaged(id, deep, tracker)
             }
             if (outcome == null) {
                 stages = tracker.timeoutStages()
@@ -284,7 +299,7 @@ object SourceHealthChecker {
         return health
     }
 
-    private suspend fun probePilot(
+    private suspend fun probeStaged(
         id: String,
         deep: Boolean,
         tracker: StageTracker
@@ -297,6 +312,20 @@ object SourceHealthChecker {
         PlaybackSources.ANILIBERTY -> probeAniLibertyPilot(deep, tracker)
         PlaybackSources.ANISTAR -> probeAniStarPilot(deep, tracker)
         PlaybackSources.HENTAI_HENTFLIX -> probeHentflixPilot(deep, tracker)
+        PlaybackSources.SHIKIMORI -> probeShikimoriPilot(deep, tracker)
+        PlaybackSources.ANILIB -> probeAniLibPilot(deep, tracker)
+        PlaybackSources.SMARTHARD -> probeSmarthardPilot(deep, tracker)
+        PlaybackSources.TURBO -> probeTurboPilot(deep, tracker)
+        PlaybackSources.VIDEOCDN -> probeVideoCdnPilot(deep, tracker)
+        PlaybackSources.VOIDBOOST -> probeVoidboostPilot(deep, tracker)
+        PlaybackSources.HDREZKA -> probeHdrezkaPilot(deep, tracker)
+        PlaybackSources.VIDEOHUB -> probeVideoHubPilot(deep, tracker)
+        PlaybackSources.HENTAI_ALLHENTAI -> probeAllHentaiPilot(deep, tracker)
+        PlaybackSources.HENTAI_HENTAIDREAM -> probeHentaiDreamPilot(deep, tracker)
+        PlaybackSources.HENTAI_HENTAIZ -> probeHentaizPilot(deep, tracker)
+        PlaybackSources.HENTAI_HANIME1 -> probeHanime1Pilot(deep, tracker)
+        PlaybackSources.HENTAI_OPPAI -> probeOppaiPilot(deep, tracker)
+        PlaybackSources.HENTAI_BESTHENTAI -> probeBestHentaiPilot(deep, tracker)
         else -> ProbeOutcome()
     }
 
@@ -1175,6 +1204,912 @@ object SourceHealthChecker {
         return ProbeOutcome()
     }
 
+    // ---- L0/L1/L2: Shikimori ----
+
+    private suspend fun probeShikimoriPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val playlistUrl = "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist" +
+            "?pub=3058&id=$PROBE_SHIKIMORI_ID&aggr=mali"
+        val body = fetchStageBody(
+            tracker = tracker,
+            stage = SourceStage.ENDPOINT,
+            url = playlistUrl,
+            referer = ShikimoriVideoApi.REFERER,
+            headers = mapOf("Accept" to "application/json"),
+            maxBytes = 512 * 1024L
+        ) ?: return ProbeOutcome()
+
+        val searchStart = tracker.start(SourceStage.SEARCH)
+        if (body.isNotBlank() && runCatching { JSONObject(body) }.getOrNull() == null) {
+            tracker.failed(SourceStage.SEARCH, searchStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+            return ProbeOutcome()
+        }
+        val parsed = ShikimoriVideoApi.parsePlaylist(body)
+        tracker.passed(SourceStage.SEARCH, searchStart)
+        if (parsed.items.isEmpty()) {
+            tracker.inconclusive(
+                SourceStage.TRANSLATIONS,
+                searchStart,
+                SourceFailure(
+                    tracker.sourceId,
+                    SourceStage.TRANSLATIONS,
+                    SourceErrorCode.TRANSLATION_NOT_FOUND
+                )
+            )
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TRANSLATIONS, searchStart)
+        tracker.passed(SourceStage.EPISODES, searchStart)
+        if (deep) {
+            val first = parsed.items.first()
+            val stream = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) {
+                ShikimoriVideoApi.resolveVideo(first.vkId)
+            }
+            if (stream != null) {
+                recordStreamCheck(tracker, stream.url, emptyMap())
+            } else {
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+            }
+        }
+        return ProbeOutcome()
+    }
+
+    // ---- L0/L1/L2: AniLib (cdnlibs) ----
+
+    private suspend fun probeAniLibPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val searchStart = tracker.start(SourceStage.SEARCH)
+        val cdnOk = try {
+            AnimeStreamResolver.probeCdnlibsCatalog()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            tracker.failed(
+                SourceStage.ENDPOINT,
+                searchStart,
+                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
+            )
+            return ProbeOutcome()
+        }
+        if (!cdnOk) {
+            val failure = probeAnyHostFailure(
+                tracker = tracker,
+                stage = SourceStage.ENDPOINT,
+                urls = listOf("https://api.cdnlibs.org/api/anime?q=naruto"),
+                headers = mapOf("Site-Id" to "5", "Accept" to "application/json"),
+                refererFor = { "https://v5.animelib.org/" }
+            )
+            if (failure != null) {
+                tracker.failed(SourceStage.ENDPOINT, searchStart, failure)
+            } else {
+                tracker.passed(SourceStage.ENDPOINT, searchStart)
+                tracker.failed(SourceStage.SEARCH, searchStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+            }
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.ENDPOINT, searchStart)
+        tracker.passed(SourceStage.SEARCH, searchStart)
+
+        val titleStart = tracker.start(SourceStage.TITLE_MATCH)
+        val rows = try {
+            AnimeStreamResolver.fetchSourceMedia(
+                PROBE_SHIKIMORI_ID,
+                PROBE_ANIME_TITLE,
+                AnimeSourceType.ANILIB
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            tracker.failed(
+                SourceStage.TITLE_MATCH,
+                titleStart,
+                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.TITLE_MATCH, e)
+            )
+            return ProbeOutcome()
+        }
+        if (rows.isEmpty()) {
+            tracker.inconclusive(
+                SourceStage.TITLE_MATCH,
+                titleStart,
+                SourceFailure(tracker.sourceId, SourceStage.TITLE_MATCH, SourceErrorCode.TITLE_NOT_FOUND)
+            )
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TITLE_MATCH, titleStart)
+        tracker.passed(SourceStage.TRANSLATIONS, titleStart)
+        val row = rows.firstOrNull { it.episodes.isNotEmpty() }
+        if (row == null) {
+            tracker.inconclusive(
+                SourceStage.EPISODES,
+                titleStart,
+                SourceFailure(tracker.sourceId, SourceStage.EPISODES, SourceErrorCode.EPISODE_NOT_FOUND)
+            )
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.EPISODES, titleStart)
+        if (deep) {
+            val stream = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) {
+                AnimeStreamResolver.resolveStream(
+                    PROBE_SHIKIMORI_ID,
+                    PROBE_ANIME_TITLE,
+                    AnimeSourceType.ANILIB,
+                    row.translationId,
+                    row.episodes.first().number
+                )
+            }
+            if (stream != null) {
+                recordStreamCheck(tracker, stream.url, stream.headers)
+            } else {
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+            }
+        }
+        return ProbeOutcome()
+    }
+
+    // ---- L0/L1/L2: Smarthard ----
+
+    private suspend fun probeSmarthardPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val endpointStart = tracker.start(SourceStage.ENDPOINT)
+        val records = try {
+            SmarthardApi.loadRecords(PROBE_SHIKIMORI_ID)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            tracker.failed(
+                SourceStage.ENDPOINT,
+                endpointStart,
+                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
+            )
+            return ProbeOutcome()
+        }
+
+        val effectiveRecords: List<SmarthardApi.SmarthardRecord>
+        if (records.isEmpty()) {
+            val response = httpFetch(
+                sourceId = tracker.sourceId,
+                stage = SourceStage.ENDPOINT,
+                url = "https://smarthard.net/api/shikivideos/$PROBE_SHIKIMORI_ID?limit=1000&offset=0",
+                referer = "https://smarthard.net/",
+                maxBytes = 512 * 1024L
+            )
+            if (failHttpProbe(tracker, SourceStage.ENDPOINT, endpointStart, response)) {
+                return ProbeOutcome()
+            }
+            val body = (response as HttpProbeResult.Ok).body
+            tracker.passed(SourceStage.ENDPOINT, endpointStart)
+            val searchStart = tracker.start(SourceStage.SEARCH)
+            if (!body.trimStart().startsWith("[")) {
+                tracker.failed(SourceStage.SEARCH, searchStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+                return ProbeOutcome()
+            }
+            effectiveRecords = SmarthardApi.parseRecords(body)
+            tracker.passed(SourceStage.SEARCH, searchStart)
+            if (effectiveRecords.isEmpty()) {
+                tracker.inconclusive(
+                    SourceStage.TRANSLATIONS,
+                    searchStart,
+                    SourceFailure(
+                        tracker.sourceId,
+                        SourceStage.TRANSLATIONS,
+                        SourceErrorCode.TRANSLATION_NOT_FOUND
+                    )
+                )
+                tracker.skipped(SourceStage.EPISODES)
+                if (deep) skipDeep(tracker)
+                return ProbeOutcome()
+            }
+        } else {
+            tracker.passed(SourceStage.ENDPOINT, endpointStart)
+            tracker.passed(SourceStage.SEARCH, endpointStart)
+            effectiveRecords = records
+        }
+
+        val catalogStart = tracker.start(SourceStage.TRANSLATIONS)
+        val groups = SmarthardApi.groupRecords(effectiveRecords)
+        if (groups.isNotEmpty()) {
+            tracker.passed(SourceStage.TRANSLATIONS, catalogStart)
+        } else {
+            tracker.inconclusive(
+                SourceStage.TRANSLATIONS,
+                catalogStart,
+                SourceFailure(
+                    tracker.sourceId,
+                    SourceStage.TRANSLATIONS,
+                    SourceErrorCode.TRANSLATION_NOT_FOUND
+                )
+            )
+        }
+        if (groups.any { it.episodeRecords.isNotEmpty() }) {
+            tracker.passed(SourceStage.EPISODES, catalogStart)
+        } else {
+            tracker.inconclusive(
+                SourceStage.EPISODES,
+                catalogStart,
+                SourceFailure(tracker.sourceId, SourceStage.EPISODES, SourceErrorCode.EPISODE_NOT_FOUND)
+            )
+        }
+        if (deep) {
+            val record = effectiveRecords.firstOrNull { it.url.isNotBlank() }
+            if (record == null) {
+                skipDeep(tracker)
+            } else {
+                val link = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) {
+                    SmarthardApi.resolveLink(record.url)
+                }
+                if (link != null) {
+                    recordStreamCheck(tracker, link.url, link.headers)
+                } else {
+                    tracker.skipped(SourceStage.MANIFEST)
+                    tracker.skipped(SourceStage.MEDIA_DATA)
+                }
+            }
+        }
+        return ProbeOutcome()
+    }
+
+    // ---- L0/L1/L2: Turbo ----
+
+    private suspend fun probeTurboPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val endpointStart = tracker.start(SourceStage.ENDPOINT)
+        val players = try {
+            DdbbStreamResolver.fetchPlayersSnapshot(PROBE_KINOPOISK_ID)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            tracker.failed(
+                SourceStage.ENDPOINT,
+                endpointStart,
+                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
+            )
+            return ProbeOutcome()
+        }
+        if (players.isEmpty()) {
+            val body = fetchStageBody(
+                tracker = tracker,
+                stage = SourceStage.ENDPOINT,
+                url = "https://ddbb.lol/",
+                referer = "https://ddbb.lol/",
+                maxBytes = 256 * 1024L
+            )
+            if (body == null) return ProbeOutcome()
+            val emptyStart = tracker.start(SourceStage.SEARCH)
+            tracker.inconclusive(SourceStage.SEARCH, emptyStart)
+            tracker.skipped(SourceStage.TITLE_MATCH)
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.ENDPOINT, endpointStart)
+        val searchStart = tracker.start(SourceStage.SEARCH)
+        tracker.passed(SourceStage.SEARCH, searchStart)
+        val titleStart = tracker.start(SourceStage.TITLE_MATCH)
+        val iframe = players.firstOrNull { it.first.equals("turbo", ignoreCase = true) }?.second
+        if (iframe.isNullOrBlank() || !iframe.startsWith("http", ignoreCase = true)) {
+            tracker.inconclusive(
+                SourceStage.TITLE_MATCH,
+                titleStart,
+                SourceFailure(tracker.sourceId, SourceStage.TITLE_MATCH, SourceErrorCode.TITLE_NOT_FOUND)
+            )
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TITLE_MATCH, titleStart)
+        tracker.skipped(SourceStage.TRANSLATIONS)
+        tracker.skipped(SourceStage.EPISODES)
+
+        val streamStart = tracker.start(SourceStage.STREAM_RESOLVE)
+        val embed = httpFetch(
+            sourceId = tracker.sourceId,
+            stage = SourceStage.STREAM_RESOLVE,
+            url = iframe,
+            referer = "https://ddbb.lol/",
+            maxBytes = 512 * 1024L
+        )
+        if (failHttpProbe(tracker, SourceStage.STREAM_RESOLVE, streamStart, embed)) {
+            if (deep) {
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+            }
+            return ProbeOutcome()
+        }
+        val html = (embed as HttpProbeResult.Ok).body
+        val blob = DdbbStreamResolver.turboBlob(html)
+        if (blob == null) {
+            tracker.failed(SourceStage.STREAM_RESOLVE, streamStart, SourceErrorCode.PARSE_FAILED)
+            if (deep) {
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+            }
+            return ProbeOutcome()
+        }
+        val qualities = DdbbStreamResolver.extractTurboQualities(blob)
+        if (qualities.isEmpty()) {
+            tracker.failed(SourceStage.STREAM_RESOLVE, streamStart, SourceErrorCode.INVALID_MANIFEST)
+            if (deep) {
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+            }
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.STREAM_RESOLVE, streamStart)
+        if (deep) {
+            val best = DdbbStreamResolver.bestOfLadder(qualities)?.second
+                ?: qualities.values.firstOrNull()
+            if (best == null) {
+                val manifestStart = tracker.start(SourceStage.MANIFEST)
+                tracker.failed(SourceStage.MANIFEST, manifestStart, SourceErrorCode.INVALID_MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+            } else {
+                val headers = mapOf(
+                    "Referer" to (originOf(iframe) ?: "https://ddbb.lol/"),
+                    "User-Agent" to USER_AGENT
+                )
+                recordStreamCheck(tracker, best, headers)
+            }
+            return ProbeOutcome()
+        }
+        return ProbeOutcome(messageOverride = "OK: конфиг плеера разбирается")
+    }
+
+    // ---- L0/L1/L2: VideoCDN / Voidboost ----
+
+    private suspend fun probeVideoCdnPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome =
+        probeSourceParse(
+            tracker = tracker,
+            deep = deep,
+            fallbackHosts = listOf("https://cdn.svetacdn.in/", "https://cdnmovies.net/"),
+            resolve = { WebmasterStreamSources.resolveVideoCdn(PROBE_KINOPOISK_ID) }
+        )
+
+    private suspend fun probeVoidboostPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome =
+        probeSourceParse(
+            tracker = tracker,
+            deep = deep,
+            fallbackHosts = listOf("https://voidboost.net/", "https://voidboost.tv/"),
+            resolve = { WebmasterStreamSources.resolveVoidboost(PROBE_KINOPOISK_ID) }
+        )
+
+    // ---- L0/L1/L2: VideoHub ----
+
+    private suspend fun probeVideoHubPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val endpointStart = tracker.start(SourceStage.ENDPOINT)
+        val parse = try {
+            VideoHubApi.fetch(PROBE_KINOPOISK_ID)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            tracker.failed(
+                SourceStage.ENDPOINT,
+                endpointStart,
+                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
+            )
+            return ProbeOutcome()
+        }
+        if (parse == null) {
+            val failure = probeAnyHostFailure(
+                tracker = tracker,
+                stage = SourceStage.ENDPOINT,
+                urls = listOf(
+                    "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist" +
+                        "?pub=12&aggr=kp&id=$PROBE_KINOPOISK_ID"
+                ),
+                headers = VideoHubApi.headers(),
+                refererFor = { "https://www.kinopoisk.ru/" }
+            )
+            if (failure != null) {
+                tracker.failed(SourceStage.ENDPOINT, endpointStart, failure)
+            } else {
+                tracker.passed(SourceStage.ENDPOINT, endpointStart)
+                tracker.inconclusive(SourceStage.SEARCH, endpointStart)
+                tracker.skipped(SourceStage.TRANSLATIONS)
+                tracker.skipped(SourceStage.EPISODES)
+                if (deep) skipDeep(tracker)
+            }
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.ENDPOINT, endpointStart)
+        tracker.passed(SourceStage.SEARCH, endpointStart)
+        val hasTranslations = parse.voiceRows.isNotEmpty() || parse.tracks.isNotEmpty()
+        if (hasTranslations) {
+            tracker.passed(SourceStage.TRANSLATIONS, endpointStart)
+        } else {
+            tracker.inconclusive(
+                SourceStage.TRANSLATIONS,
+                endpointStart,
+                SourceFailure(
+                    tracker.sourceId,
+                    SourceStage.TRANSLATIONS,
+                    SourceErrorCode.TRANSLATION_NOT_FOUND
+                )
+            )
+        }
+        if (parse.tracks.isNotEmpty()) tracker.passed(SourceStage.EPISODES, endpointStart)
+        else tracker.skipped(SourceStage.EPISODES)
+        if (deep) {
+            if (VideoHubApi.isLazyLink(parse.url)) {
+                val resolved = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) {
+                    VideoHubApi.resolveLazy(parse.url)
+                }
+                if (resolved != null) {
+                    recordStreamCheck(tracker, resolved.url, resolved.headers)
+                } else {
+                    tracker.skipped(SourceStage.MANIFEST)
+                    tracker.skipped(SourceStage.MEDIA_DATA)
+                }
+            } else {
+                deepCheckParseStream(tracker, parse)
+            }
+        }
+        return ProbeOutcome()
+    }
+
+    // ---- L0/L1/L2: HDRezka ----
+
+    private suspend fun probeHdrezkaPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val endpointStart = tracker.start(SourceStage.ENDPOINT)
+        val hits = try {
+            HdrezkaApi.searchTitles("матрица")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            tracker.failed(
+                SourceStage.ENDPOINT,
+                endpointStart,
+                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
+            )
+            return ProbeOutcome()
+        }
+        if (hits.isEmpty()) {
+            val failure = probeAnyHostFailure(
+                tracker = tracker,
+                stage = SourceStage.ENDPOINT,
+                urls = HdrezkaApi.MIRRORS.map { "$it/" }
+            )
+            if (failure != null) {
+                tracker.failed(SourceStage.ENDPOINT, endpointStart, failure)
+            } else {
+                tracker.passed(SourceStage.ENDPOINT, endpointStart)
+                tracker.inconclusive(SourceStage.SEARCH, endpointStart)
+                tracker.skipped(SourceStage.TITLE_MATCH)
+                tracker.skipped(SourceStage.TRANSLATIONS)
+                tracker.skipped(SourceStage.EPISODES)
+                if (deep) skipDeep(tracker)
+            }
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.ENDPOINT, endpointStart)
+        val searchStart = tracker.start(SourceStage.SEARCH)
+        tracker.passed(SourceStage.SEARCH, searchStart)
+        val titleStart = tracker.start(SourceStage.TITLE_MATCH)
+        val expectedTitle = KodikMovieParser.normalizeTitle(PROBE_MOVIE_TITLE)
+        val matched = hits.firstOrNull { hit ->
+            KodikMovieParser.normalizeTitle(hit.title) == expectedTitle &&
+                (hit.year == null || kotlin.math.abs(hit.year - PROBE_MOVIE_YEAR) <= 1)
+        }
+        if (matched == null) {
+            tracker.inconclusive(
+                SourceStage.TITLE_MATCH,
+                titleStart,
+                SourceFailure(tracker.sourceId, SourceStage.TITLE_MATCH, SourceErrorCode.TITLE_NOT_FOUND)
+            )
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TITLE_MATCH, titleStart)
+        tracker.skipped(SourceStage.TRANSLATIONS)
+        tracker.skipped(SourceStage.EPISODES)
+        if (deep) {
+            val parse = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) {
+                HdrezkaApi.resolve(probeMovieRequest())
+            }
+            if (parse != null) {
+                recordStreamCheck(tracker, parse.url, parse.headers)
+            } else {
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+            }
+        }
+        return ProbeOutcome()
+    }
+
+    // ---- L0/L1/L2: 18+ провайдеры ----
+
+    private fun browserHeaders(): Map<String, String> = mapOf(
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language" to "en-US,en;q=0.9"
+    )
+
+    private suspend fun probeAllHentaiPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome =
+        probeDleHentai("https://allhentai.fun", PROBE_HENTAI_QUERY_RU, deep, tracker)
+
+    private suspend fun probeHentaiDreamPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome =
+        probeDleHentai("https://hentaidream.fun", PROBE_HENTAI_QUERY_RU, deep, tracker)
+
+    private suspend fun probeDleHentai(
+        base: String,
+        query: String,
+        deep: Boolean,
+        tracker: StageTracker
+    ): ProbeOutcome {
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+        val searchUrl = "$base/index.php?do=search&subaction=search&story=$encoded"
+        val body = fetchStageBody(
+            tracker = tracker,
+            stage = SourceStage.ENDPOINT,
+            url = searchUrl,
+            referer = "$base/",
+            headers = mapOf("Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+            maxBytes = 512 * 1024L
+        ) ?: return ProbeOutcome()
+
+        val searchStart = tracker.start(SourceStage.SEARCH)
+        if (body.isBlank()) {
+            tracker.failed(SourceStage.SEARCH, searchStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+            return ProbeOutcome()
+        }
+        val articles = HentaiStreamResolver.parseAllHentaiSearch(body, base)
+        tracker.passed(SourceStage.SEARCH, searchStart)
+        if (articles.isEmpty()) {
+            tracker.inconclusive(
+                SourceStage.TITLE_MATCH,
+                searchStart,
+                SourceFailure(tracker.sourceId, SourceStage.TITLE_MATCH, SourceErrorCode.TITLE_NOT_FOUND)
+            )
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        val pickedPath = HentaiStreamResolver.pickBest(
+            articles.map {
+                HentaiStreamResolver.CandidateView(
+                    it.path,
+                    "${it.label} ${HentaiStreamResolver.slugWords(it.path)}"
+                )
+            },
+            query
+        )
+        val picked = articles.firstOrNull { it.path == pickedPath } ?: articles.first()
+        tracker.passed(SourceStage.TITLE_MATCH, searchStart)
+        tracker.skipped(SourceStage.TRANSLATIONS)
+        tracker.skipped(SourceStage.EPISODES)
+        if (deep) {
+            deepDlePlaylist(tracker, base, picked.path)
+        }
+        return ProbeOutcome()
+    }
+
+    private suspend fun deepDlePlaylist(tracker: StageTracker, base: String, articlePath: String) {
+        val started = tracker.start(SourceStage.STREAM_RESOLVE)
+        val articleUrl = base + articlePath
+        val articleBody = when (
+            val r = httpFetch(
+                sourceId = tracker.sourceId,
+                stage = SourceStage.STREAM_RESOLVE,
+                url = articleUrl,
+                referer = "$base/",
+                maxBytes = 512 * 1024L
+            )
+        ) {
+            is HttpProbeResult.Ok -> r.body
+            is HttpProbeResult.HttpError -> {
+                tracker.failed(
+                    SourceStage.STREAM_RESOLVE,
+                    started,
+                    SourceErrorClassifier.fromHttp(
+                        tracker.sourceId,
+                        SourceStage.STREAM_RESOLVE,
+                        r.code,
+                        r.retryAfter
+                    )
+                )
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+                return
+            }
+            is HttpProbeResult.NetworkError -> {
+                tracker.failed(SourceStage.STREAM_RESOLVE, started, r.failure)
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+                return
+            }
+        }
+        val playlistPath = HentaiStreamResolver.parsePlaylistPath(articleBody)
+        if (playlistPath == null) {
+            tracker.failed(SourceStage.STREAM_RESOLVE, started, SourceErrorCode.PARSE_FAILED)
+            tracker.skipped(SourceStage.MANIFEST)
+            tracker.skipped(SourceStage.MEDIA_DATA)
+            return
+        }
+        val playlistBody = when (
+            val r = httpFetch(
+                sourceId = tracker.sourceId,
+                stage = SourceStage.STREAM_RESOLVE,
+                url = base + playlistPath,
+                referer = articleUrl,
+                maxBytes = 512 * 1024L
+            )
+        ) {
+            is HttpProbeResult.Ok -> r.body
+            is HttpProbeResult.HttpError -> {
+                tracker.failed(
+                    SourceStage.STREAM_RESOLVE,
+                    started,
+                    SourceErrorClassifier.fromHttp(
+                        tracker.sourceId,
+                        SourceStage.STREAM_RESOLVE,
+                        r.code,
+                        r.retryAfter
+                    )
+                )
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+                return
+            }
+            is HttpProbeResult.NetworkError -> {
+                tracker.failed(SourceStage.STREAM_RESOLVE, started, r.failure)
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+                return
+            }
+        }
+        val stream = HentaiStreamResolver.buildPlaylistStream(
+            HentaiStreamResolver.parsePlaylistEpisodes(playlistBody)
+        )
+        if (stream == null) {
+            tracker.failed(SourceStage.STREAM_RESOLVE, started, SourceErrorCode.PARSE_FAILED)
+            tracker.skipped(SourceStage.MANIFEST)
+            tracker.skipped(SourceStage.MEDIA_DATA)
+            return
+        }
+        tracker.passed(SourceStage.STREAM_RESOLVE, started)
+        recordStreamCheck(tracker, stream.url, stream.headers)
+    }
+
+    private suspend fun probeHentaizPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val base = "https://ru.hentaiiz.org"
+        val articlePath = "/1711-chernaya-bibliya.html"
+        val body = fetchStageBody(
+            tracker = tracker,
+            stage = SourceStage.ENDPOINT,
+            url = base + articlePath,
+            referer = "$base/",
+            headers = mapOf("Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+            maxBytes = 512 * 1024L
+        ) ?: return ProbeOutcome()
+
+        val catalogStart = tracker.start(SourceStage.TRANSLATIONS)
+        val track = HentaiStreamResolver.parseHentaizAllData(body)
+        if (track == null || track.episodes.isEmpty()) {
+            tracker.failed(SourceStage.EPISODES, catalogStart, SourceErrorCode.UNSUPPORTED_FORMAT)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TRANSLATIONS, catalogStart)
+        tracker.passed(SourceStage.EPISODES, catalogStart)
+        if (deep) {
+            val streamStart = tracker.start(SourceStage.STREAM_RESOLVE)
+            val stream = HentaiStreamResolver.hentaizEntryToStream(articlePath to track)
+            if (stream == null) {
+                tracker.failed(SourceStage.STREAM_RESOLVE, streamStart, SourceErrorCode.STREAM_UNAVAILABLE)
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+            } else {
+                tracker.passed(SourceStage.STREAM_RESOLVE, streamStart)
+                recordStreamCheck(tracker, stream.url, stream.headers)
+            }
+        }
+        return ProbeOutcome()
+    }
+
+    private suspend fun probeHanime1Pilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val base = "https://hanime1.me"
+        val endpointOk = fetchStageBody(
+            tracker = tracker,
+            stage = SourceStage.ENDPOINT,
+            url = "$base/",
+            headers = browserHeaders(),
+            maxBytes = 256 * 1024L
+        ) != null
+        if (!endpointOk) return ProbeOutcome()
+
+        val searchStart = tracker.start(SourceStage.SEARCH)
+        val hits = try {
+            HentaiStreamResolver.probeHanime1Search(PROBE_HANIME1_QUERY)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            tracker.failed(
+                SourceStage.SEARCH,
+                searchStart,
+                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.SEARCH, e)
+            )
+            return ProbeOutcome()
+        }
+        if (hits == null) {
+            tracker.inconclusive(SourceStage.SEARCH, searchStart)
+            tracker.skipped(SourceStage.TITLE_MATCH)
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.SEARCH, searchStart)
+        if (hits.isEmpty()) {
+            tracker.inconclusive(
+                SourceStage.TITLE_MATCH,
+                searchStart,
+                SourceFailure(tracker.sourceId, SourceStage.TITLE_MATCH, SourceErrorCode.TITLE_NOT_FOUND)
+            )
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TITLE_MATCH, searchStart)
+        tracker.skipped(SourceStage.TRANSLATIONS)
+        tracker.skipped(SourceStage.EPISODES)
+        if (deep) {
+            skipDeep(tracker)
+            return ProbeOutcome(messageOverride = "OK: поиск отвечает; поток не проверялся")
+        }
+        return ProbeOutcome()
+    }
+
+    private suspend fun probeOppaiPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val base = "https://oppai.stream"
+        val headers = browserHeaders() + mapOf(
+            "Sec-Ch-Ua" to "\"Chromium\";v=\"126\", \"Google Chrome\";v=\"126\"",
+            "Sec-Ch-Ua-Mobile" to "?0",
+            "Sec-Ch-Ua-Platform" to "\"Windows\"",
+            "Sec-Fetch-Dest" to "document",
+            "Sec-Fetch-Mode" to "navigate",
+            "Sec-Fetch-Site" to "same-origin",
+            "Sec-Fetch-User" to "?1",
+            "Upgrade-Insecure-Requests" to "1"
+        )
+        val rootBody = fetchStageBody(
+            tracker = tracker,
+            stage = SourceStage.ENDPOINT,
+            url = "$base/",
+            headers = headers,
+            maxBytes = 256 * 1024L
+        )
+        if (rootBody == null) return ProbeOutcome()
+
+        val catalogBody = fetchStageBody(
+            tracker = tracker,
+            stage = SourceStage.SEARCH,
+            url = "$base/actions/results.php?sc=search&am=30&of=0&sts=1&ibt=1",
+            referer = "$base/",
+            headers = headers,
+            maxBytes = 512 * 1024L
+        ) ?: return ProbeOutcome()
+        val entries = HentaiStreamResolver.parseOppaiCatalog(catalogBody, base)
+        val titleStart = tracker.start(SourceStage.TITLE_MATCH)
+        if (entries.isEmpty()) {
+            tracker.inconclusive(
+                SourceStage.TITLE_MATCH,
+                titleStart,
+                SourceFailure(tracker.sourceId, SourceStage.TITLE_MATCH, SourceErrorCode.TITLE_NOT_FOUND)
+            )
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TITLE_MATCH, titleStart)
+        tracker.skipped(SourceStage.TRANSLATIONS)
+        tracker.skipped(SourceStage.EPISODES)
+        if (deep) {
+            skipDeep(tracker)
+            return ProbeOutcome(messageOverride = "OK: каталог отвечает; поток не проверялся")
+        }
+        return ProbeOutcome()
+    }
+
+    private suspend fun probeBestHentaiPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val base = "https://besthentaitube.com"
+        val endpointOk = fetchStageBody(
+            tracker = tracker,
+            stage = SourceStage.ENDPOINT,
+            url = "$base/",
+            maxBytes = 256 * 1024L
+        ) != null
+        if (!endpointOk) return ProbeOutcome()
+
+        val searchStart = tracker.start(SourceStage.SEARCH)
+        val query = java.net.URLEncoder.encode(PROBE_HENTFLIX_QUERY, "UTF-8")
+        val searchResponse = httpFetch(
+            sourceId = tracker.sourceId,
+            stage = SourceStage.SEARCH,
+            url = "$base/api/search?q=$query",
+            referer = "$base/",
+            headers = mapOf("Accept" to "application/json"),
+            maxBytes = 512 * 1024L
+        )
+        if (failHttpProbe(tracker, SourceStage.SEARCH, searchStart, searchResponse)) {
+            return ProbeOutcome()
+        }
+        val searchBody = (searchResponse as HttpProbeResult.Ok).body
+        val root = runCatching { JSONObject(searchBody) }.getOrNull()
+        if (root == null || !root.has("hits")) {
+            tracker.failed(SourceStage.SEARCH, searchStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+            return ProbeOutcome()
+        }
+        val hits = HentaiStreamResolver.parseBestHentaiSearch(searchBody)
+        tracker.passed(SourceStage.SEARCH, searchStart)
+        if (hits.isEmpty()) {
+            tracker.inconclusive(
+                SourceStage.TITLE_MATCH,
+                searchStart,
+                SourceFailure(tracker.sourceId, SourceStage.TITLE_MATCH, SourceErrorCode.TITLE_NOT_FOUND)
+            )
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        val hit = HentaiStreamResolver.pickBestHentaiHit(hits, PROBE_HENTFLIX_QUERY)
+            ?: hits.first()
+        tracker.passed(SourceStage.TITLE_MATCH, searchStart)
+        tracker.skipped(SourceStage.TRANSLATIONS)
+        tracker.skipped(SourceStage.EPISODES)
+
+        val streamStart = tracker.start(SourceStage.STREAM_RESOLVE)
+        tracker.passed(SourceStage.STREAM_RESOLVE, streamStart)
+        val stream = HentaiStreamResolver.buildBestHentaiStream(hit)
+        if (deep) {
+            recordStreamCheck(tracker, stream.url, stream.headers)
+            return ProbeOutcome()
+        }
+        val manifestStart = tracker.start(SourceStage.MANIFEST)
+        val hostCheck = httpFetch(
+            sourceId = tracker.sourceId,
+            stage = SourceStage.MANIFEST,
+            url = "https://hanime.tv/",
+            referer = "$base/",
+            maxBytes = 256 * 1024L
+        )
+        val hostOk = when (hostCheck) {
+            is HttpProbeResult.Ok -> {
+                tracker.passed(SourceStage.MANIFEST, manifestStart)
+                true
+            }
+            is HttpProbeResult.HttpError -> {
+                tracker.failed(
+                    SourceStage.MANIFEST,
+                    manifestStart,
+                    SourceErrorClassifier.fromHttp(
+                        tracker.sourceId,
+                        SourceStage.MANIFEST,
+                        hostCheck.code,
+                        hostCheck.retryAfter
+                    )
+                )
+                false
+            }
+            is HttpProbeResult.NetworkError -> {
+                tracker.failed(SourceStage.MANIFEST, manifestStart, hostCheck.failure)
+                false
+            }
+        }
+        return ProbeOutcome(
+            messageOverride = if (hostOk) "OK: каталог и HLS-хост отвечают" else null
+        )
+    }
+
     // ============================ HTTP/манифест-хелперы ============================
 
     private sealed interface HttpProbeResult {
@@ -1192,6 +2127,204 @@ object SourceHealthChecker {
         data class NetworkError(
             val failure: SourceFailure
         ) : HttpProbeResult
+    }
+
+    /**
+     * Стадийный GET: при успехе фиксирует PASSED и возвращает тело (пустая строка —
+     * валидный пустой ответ), при сети/HTTP-ошибке фиксирует FAILED и возвращает null.
+     */
+    private suspend fun fetchStageBody(
+        tracker: StageTracker,
+        stage: SourceStage,
+        url: String,
+        referer: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        maxBytes: Long = 512 * 1024L
+    ): String? {
+        val started = tracker.start(stage)
+        return when (
+            val r = httpFetch(
+                sourceId = tracker.sourceId,
+                stage = stage,
+                url = url,
+                referer = referer,
+                headers = headers,
+                maxBytes = maxBytes
+            )
+        ) {
+            is HttpProbeResult.Ok -> {
+                tracker.passed(stage, started)
+                r.body
+            }
+            is HttpProbeResult.HttpError -> {
+                tracker.failed(
+                    stage,
+                    started,
+                    SourceErrorClassifier.fromHttp(tracker.sourceId, stage, r.code, r.retryAfter)
+                )
+                null
+            }
+            is HttpProbeResult.NetworkError -> {
+                tracker.failed(stage, started, r.failure)
+                null
+            }
+        }
+    }
+
+    /** Записывает сетевую/HTTP-ошибку результата в этап; true — если это была ошибка. */
+    private fun failHttpProbe(
+        tracker: StageTracker,
+        stage: SourceStage,
+        startedAt: Long,
+        result: HttpProbeResult
+    ): Boolean = when (result) {
+        is HttpProbeResult.NetworkError -> {
+            tracker.failed(stage, startedAt, result.failure)
+            true
+        }
+        is HttpProbeResult.HttpError -> {
+            tracker.failed(
+                stage,
+                startedAt,
+                SourceErrorClassifier.fromHttp(
+                    tracker.sourceId,
+                    stage,
+                    result.code,
+                    result.retryAfter
+                )
+            )
+            true
+        }
+        is HttpProbeResult.Ok -> false
+    }
+
+    /**
+     * Диагностика «резолвер вернул пусто»: проверяет хосты-кандидаты. Null, если хотя бы
+     * один ответил (каталог жив, просто нет проверочных данных), иначе нормализованный сбой.
+     */
+    private suspend fun probeAnyHostFailure(
+        tracker: StageTracker,
+        stage: SourceStage,
+        urls: List<String>,
+        headers: Map<String, String> = emptyMap(),
+        refererFor: (String) -> String? = { originOf(it) }
+    ): SourceFailure? {
+        var httpError: HttpProbeResult.HttpError? = null
+        var networkFailure: SourceFailure? = null
+        for (url in urls) {
+            when (
+                val r = httpFetch(
+                    sourceId = tracker.sourceId,
+                    stage = stage,
+                    url = url,
+                    referer = refererFor(url),
+                    headers = headers
+                )
+            ) {
+                is HttpProbeResult.Ok -> return null
+                is HttpProbeResult.HttpError -> {
+                    // 4xx кроме 401/403/429 — хост жив и ответил (зеркала/корни часто 404).
+                    val hardFailure = r.code == 401 || r.code == 403 || r.code == 429 ||
+                        r.code in 500..599
+                    if (!hardFailure) return null
+                    if (httpError == null) httpError = r
+                }
+                is HttpProbeResult.NetworkError -> if (networkFailure == null) networkFailure = r.failure
+            }
+        }
+        val error = httpError
+        if (error != null) {
+            return SourceErrorClassifier.fromHttp(tracker.sourceId, stage, error.code, error.retryAfter)
+        }
+        return networkFailure
+            ?: SourceFailure(tracker.sourceId, stage, SourceErrorCode.NETWORK_UNAVAILABLE)
+    }
+
+    /**
+     * Общая L0/L1/L2-проба парсящего источник резолвера (VideoCDN/Voidboost):
+     * ENDPOINT/SEARCH → TRANSLATIONS/EPISODES по [DdbbStreamResolver.SourceParse],
+     * при deep — проверка потока общим валидатором; при пустом результате уточняет
+     * причину по хостам, чтобы отличить сети/HTTP от валидной пустоты.
+     */
+    private suspend fun probeSourceParse(
+        tracker: StageTracker,
+        deep: Boolean,
+        fallbackHosts: List<String>,
+        resolve: suspend () -> DdbbStreamResolver.SourceParse?
+    ): ProbeOutcome {
+        val started = tracker.start(SourceStage.ENDPOINT)
+        val parse = try {
+            resolve()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            tracker.failed(
+                SourceStage.ENDPOINT,
+                started,
+                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
+            )
+            return ProbeOutcome()
+        }
+        if (parse == null) {
+            val failure = probeAnyHostFailure(tracker, SourceStage.ENDPOINT, fallbackHosts)
+            if (failure != null) {
+                tracker.failed(SourceStage.ENDPOINT, started, failure)
+            } else {
+                tracker.passed(SourceStage.ENDPOINT, started)
+                val searchStart = tracker.start(SourceStage.SEARCH)
+                tracker.inconclusive(SourceStage.SEARCH, searchStart)
+                tracker.skipped(SourceStage.TRANSLATIONS)
+                tracker.skipped(SourceStage.EPISODES)
+                if (deep) skipDeep(tracker)
+            }
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.ENDPOINT, started)
+        tracker.passed(SourceStage.SEARCH, started)
+        val hasTranslations = parse.voiceRows.isNotEmpty() || parse.tracks.isNotEmpty()
+        if (hasTranslations) {
+            tracker.passed(SourceStage.TRANSLATIONS, started)
+        } else {
+            tracker.inconclusive(
+                SourceStage.TRANSLATIONS,
+                started,
+                SourceFailure(
+                    tracker.sourceId,
+                    SourceStage.TRANSLATIONS,
+                    SourceErrorCode.TRANSLATION_NOT_FOUND
+                )
+            )
+        }
+        if (parse.tracks.isNotEmpty()) tracker.passed(SourceStage.EPISODES, started)
+        else tracker.skipped(SourceStage.EPISODES)
+        if (deep) deepCheckParseStream(tracker, parse)
+        return ProbeOutcome()
+    }
+
+    /** L2 для [DdbbStreamResolver.SourceParse]: поток должен быть прямым http(s), затем валидатор. */
+    private fun deepCheckParseStream(
+        tracker: StageTracker,
+        parse: DdbbStreamResolver.SourceParse
+    ) {
+        val url = parse.url
+        val started = tracker.start(SourceStage.STREAM_RESOLVE)
+        if (url.isBlank() || !url.startsWith("http", ignoreCase = true)) {
+            tracker.inconclusive(
+                SourceStage.STREAM_RESOLVE,
+                started,
+                SourceFailure(
+                    tracker.sourceId,
+                    SourceStage.STREAM_RESOLVE,
+                    SourceErrorCode.STREAM_UNAVAILABLE
+                )
+            )
+            tracker.skipped(SourceStage.MANIFEST)
+            tracker.skipped(SourceStage.MEDIA_DATA)
+            return
+        }
+        tracker.passed(SourceStage.STREAM_RESOLVE, started)
+        val headers = parse.headersByUrl[url] ?: parse.headers
+        recordStreamCheck(tracker, url, headers)
     }
 
     /**
@@ -1410,148 +2543,11 @@ object SourceHealthChecker {
 
     // ============================ Legacy-пробы ============================
 
-    /** true + пояснение при живом источнике, false + причина иначе. */
-    private suspend fun probe(id: String): Pair<Boolean, String> = when (id) {
-        PlaybackSources.KODIK -> {
-            // The no-VPN path is cdnlibs; probing the black-holed kodik-api.com first made
-            // the health check itself take 20-25s. Try the fallback catalog first.
-            if (AnimeStreamResolver.probeCdnlibsCatalog()) {
-                true to "OK: аниме через AnimeLib; фильмы Kodik — VPN"
-            } else {
-                val result = AnimeStreamResolver.kodikSearchMovieByKinopoiskId(PROBE_KINOPOISK_ID)
-                when (result.failure) {
-                    AnimeStreamResolver.KodikSearchFailure.NONE ->
-                        if (result.items.isNotEmpty()) true to "OK: найдено ${result.items.size}"
-                        else true to "API отвечает, результатов нет"
-                    AnimeStreamResolver.KodikSearchFailure.NETWORK ->
-                        false to "Kodik API и резервный каталог недоступны"
-                    AnimeStreamResolver.KodikSearchFailure.PROVIDER ->
-                        false to "Kodik API и резервный каталог недоступны"
-                }
-            }
-        }
-        PlaybackSources.SHIKIMORI -> {
-            val rows = ShikimoriVideoApi.loadPlaylist(PROBE_SHIKIMORI_ID)
-            true to if (rows.isEmpty()) "API отвечает (плейлист пуст)" else "OK: дорожек ${rows.size}"
-        }
-        PlaybackSources.ANILIBERTY -> {
-            // Тот же путь, что у резолвера: поиск по всем трём базам. Живым считается
-            // любой ответ в форме поиска релизов — пустая выдача тоже ответ, а не авария.
-            probeAniLiberty()
-        }
-        PlaybackSources.ANILIB -> {
-            if (AnimeStreamResolver.probeCdnlibsCatalog()) {
-                true to "OK: API отвечает"
-            } else {
-                false to "Каталог AnimeLib (cdnlibs) не отвечает"
-            }
-        }
-        PlaybackSources.ANISTAR -> {
-            // Сначала каталог (несколько популярных тайтлов), затем живость сайта:
-            // отсутствие конкретной статьи не означает мёртвый источник.
-            val catalog = AniStarResolver.findCatalog(listOf("наруто", "naruto", "ван пис", "one piece"))
-            if (catalog != null && catalog.episodes.isNotEmpty()) true to "OK: серий ${catalog.episodes.size}"
-            else if (AniStarResolver.ping()) true to "Сайт отвечает, проба не найдена"
-            else false to "Сайт не отвечает"
-        }
-        PlaybackSources.ANIXART -> {
-            // Проба — живость API каталога, а не наличие тайтла: пустая выдача тоже ответ.
-            if (AnixartVideoResolver.ping()) true to "OK: API отвечает"
-            else false to "API не отвечает — включите VPN/прокси"
-        }
-        PlaybackSources.SMARTHARD -> {
-            val records = SmarthardApi.loadRecords(PROBE_SHIKIMORI_ID)
-            true to if (records.isEmpty()) "API отвечает (записей нет)" else "OK: записей ${records.size}"
-        }
-        PlaybackSources.TURBO -> {
-            // Зелёный — только когда embed реально разбирается в потоки, а не просто
-            // присутствует в списке: раньше наличие типа красило источник в зелёный,
-            // хотя нативный резолв ничего из него не извлекал.
-            val players = DdbbStreamResolver.fetchPlayersSnapshot(PROBE_KINOPOISK_ID)
-            if (players.isEmpty()) return false to "Список плееров пуст"
-            val iframe = players.firstOrNull { it.first.equals("turbo", ignoreCase = true) }?.second
-            if (iframe.isNullOrEmpty() || !iframe.startsWith("http")) return false to "ddbb отвечает, turbo нет"
-            val html = ddbbEmbedHtml(iframe) ?: return false to "Embed не загрузился"
-            val blob = DdbbStreamResolver.turboBlob(html) ?: return false to "Плеер без конфига"
-            val qualities = DdbbStreamResolver.extractTurboQualities(blob)
-            if (qualities.isNotEmpty()) true to "OK: конфиг разбирается (${qualities.size} качеств)"
-            else false to "Конфиг не разобрался"
-        }
-        PlaybackSources.VIDEOHUB -> {
-            val parse = VideoHubApi.fetch(PROBE_KINOPOISK_ID)
-            if (parse != null) {
-                true to "OK: ${parse.voiceRows.size} озвучек, качеств ${parse.qualities.size}"
-            } else {
-                false to "Каталог VideoHub не ответил"
-            }
-        }
-        PlaybackSources.ALLOHA -> {
-            // Alloha is resolved through its own API now (independent of ddbb): green means the
-            // catalog answered for the probe title, not merely that an iframe exists.
-            val parse = AllohaApi.fetch(PROBE_KINOPOISK_ID)
-            if (parse != null) {
-                true to "OK: ${parse.voiceRows.size} озвучек, ${parse.tracks.size} серий"
-            } else {
-                false to "Каталог Alloha не ответил"
-            }
-        }
-        PlaybackSources.VEOVEO -> false to "Источник отключён: нет нативного плеера"
-        PlaybackSources.COLLAPS -> {
-            // ddbb-embed и стендалон — два независимых пути с одним именем: жив любой — зелёный.
-            val players = DdbbStreamResolver.fetchPlayersSnapshot(PROBE_KINOPOISK_ID)
-            val iframe = players.firstOrNull { it.first.equals("collaps", ignoreCase = true) }?.second
-            val ddbbOk = !iframe.isNullOrEmpty() && iframe.startsWith("http") &&
-                ddbbEmbedHtml(iframe)?.let {
-                    runCatching { WebmasterStreamSources.parseCollapsMakePlayer(it) }.getOrNull()
-                } != null
-            val (directOk, directMsg) = probeCollapsDirect()
-            when {
-                ddbbOk && directOk -> true to "OK: ddbb-embed + стендалон ($directMsg)"
-                ddbbOk -> true to "OK: ddbb-embed разбирается"
-                directOk -> true to "OK (стендалон): $directMsg"
-                players.isEmpty() -> false to "ddbb пуст и стендалон молчит"
-                else -> false to "ddbb и стендалон не ответили"
-            }
-        }
-        PlaybackSources.VIDEOCDN -> {
-            val parse = WebmasterStreamSources.resolveVideoCdn(PROBE_KINOPOISK_ID)
-            if (parse != null) true to "OK: ${parse.voiceRows.size} озвучек, ${parse.tracks.size} серий"
-            else false to "Ничего не найдено для kp=$PROBE_KINOPOISK_ID"
-        }
-        PlaybackSources.HDREZKA -> {
-            // Поиск без kp: проба — «Матрица», tajtl обязан найтись с годом 1999.
-            val hits = HdrezkaApi.searchTitles("матрица")
-            if (hits.isNotEmpty()) true to "OK: поиск отвечает (${hits.size})"
-            else false to "Поиск ничего не нашёл"
-        }
-        PlaybackSources.RUTUBE -> {
-            if (RutubeApi.probe()) true to "OK: поиск и плеер отвечают"
-            else false to "Поиск Rutube не отвечает"
-        }
-        PlaybackSources.VOIDBOOST -> {
-            val parse = WebmasterStreamSources.resolveVoidboost(PROBE_KINOPOISK_ID)
-            if (parse != null) true to "OK: ${parse.voiceRows.size} озвучек, ${parse.tracks.size} серий"
-            else false to "Ничего не найдено для kp=$PROBE_KINOPOISK_ID"
-        }
-        PlaybackSources.HENTAI_ALLHENTAI -> probeHttpHost("https://allhentai.fun/")
-        PlaybackSources.HENTAI_HENTAIDREAM -> probeHentaiDream()
-        PlaybackSources.HENTAI_HENTAIZ -> probeHentaiz()
-        PlaybackSources.HENTAI_HANIME1 -> probeHttpHost("https://hanime1.me/")
-        PlaybackSources.HENTAI_OPPAI -> probeHttpHost("https://oppai.stream/")
-        PlaybackSources.HENTAI_HENTFLIX -> probeHentflix()
-        PlaybackSources.HENTAI_BESTHENTAI -> {
-            // The catalog API answers from RU, but every directM3u8Url lives on hanime.tv.
-            // A green card without checking that host sent users into a guaranteed 403.
-            val catalog = probeHttpHost("https://besthentaitube.com/")
-            if (!catalog.first) catalog
-            else if (probeHttpHost("https://hanime.tv/").first) {
-                true to "OK: каталог и HLS-хост отвечают"
-            } else {
-                false to "Каталог жив, но hanime.tv/HLS требуют VPN"
-            }
-        }
-        else -> probeCustom(id)
-    }
+    /**
+     * Legacy-проба только для своих/неизвестных id: все активные встроенные источники
+     * проверяются стадийно в [probeStaged]. true + пояснение при живом источнике, false + причина иначе.
+     */
+    private suspend fun probe(id: String): Pair<Boolean, String> = probeCustom(id)
 
     /**
      * Проба своего источника: шаблон с kp=301 → fetch → extractFromEmbed. Извлеклось —
@@ -1674,110 +2670,6 @@ object SourceHealthChecker {
         return probeCustomSource(custom)
     }
 
-    /**
-     * Hentaiz still answers search, but its old allData player was removed. Probe a known
-     * title: HTTP 200 alone used to paint the source green while every resolve failed.
-     */
-    private fun probeHentaiz(): Pair<Boolean, String> {
-        val base = "https://ru.hentaiiz.org"
-        val body = httpGet("$base/1711-chernaya-bibliya.html", "$base/")
-            ?: return false to "Хост не отвечает"
-        return if (body.contains("allData") || body.contains("const allData")) {
-            true to "OK: плеер найден"
-        } else {
-            false to "Сайт отвечает, но новый плеер не поддерживается"
-        }
-    }
-
-    /** HentaiDream: search must return real article links, not just a 200 home page. */
-    private fun probeHentaiDream(): Pair<Boolean, String> {
-        val base = "https://hentaidream.fun"
-        val query = runCatching { java.net.URLEncoder.encode("Библия", "UTF-8") }
-            .getOrDefault("Bible")
-        val body = httpGet("$base/index.php?do=search&subaction=search&story=$query", "$base/")
-            ?: return false to "Хост не отвечает"
-        val articles = Regex("""href="[^"]+/\d{2,6}-[^"]+\.html"""")
-            .findAll(body).count()
-        return if (articles > 0) true to "OK: поиск отдаёт $articles статей"
-        else false to "Поиск не вернул статей"
-    }
-
-    /** Hentflix's root is 404 by design; its quick-search JSON is the real health signal. */
-    private fun probeHentflix(): Pair<Boolean, String> {
-        val base = "https://v2.hentflix.org"
-        val body = httpGet("$base/search/quick?q=Bible%20Black", "$base/")
-            ?: return false to "Поиск не отвечает"
-        val root = runCatching { org.json.JSONObject(body) }.getOrNull()
-            ?: return false to "Поиск вернул не JSON"
-        val episodes = root.optJSONObject("results")?.optJSONArray("episodes")
-        return if (episodes != null && episodes.length() > 0) {
-            true to "OK: поиск отдаёт ${episodes.length()} серий"
-        } else {
-            false to "Поиск не вернул серий"
-        }
-    }
-
-    /**
-     * Поиск релизов по всем базам AniLiberty (тот же каскад, что у резолвера):
-     * одна мёртвая база больше не красит весь источник в красный.
-     */
-    private suspend fun probeAniLiberty(): Pair<Boolean, String> {
-        val bases = listOf(
-            "https://anilibria.top",
-            "https://api.anilibria.pro",
-            "https://api.anilibria.tv"
-        )
-        var answered = 0
-        for (base in bases) {
-            val body = httpGet(
-                "$base/api/v1/app/search/releases?query=naruto",
-                "https://anilibria.top/"
-            ) ?: continue
-            answered++
-            val trimmed = body.trim()
-            // Формы, которые понимает парсер резолвера: объект с data/items/results
-            // либо топ-уровневый массив; пустая выдача — тоже ответ.
-            if (body.contains("\"data\"") || body.contains("\"items\"") ||
-                body.contains("\"results\"") || trimmed.startsWith("[")
-            ) {
-                return true to "OK: API отвечает ($base)"
-            }
-            KLog.w(TAG, "health ANILIBERTY $base unexpected: ${body.take(200).replace(Regex("\\s+"), " ")}")
-        }
-        return if (answered > 0) false to "Неожиданный ответ API"
-        else false to "Нет ответа API"
-    }
-
-    /** Стендалон-Collaps: (жив, "N озвучек, M серий"). Сообщение компонует вызывающий. */
-    private suspend fun probeCollapsDirect(): Pair<Boolean, String> {
-        val parse = WebmasterStreamSources.resolveCollaps(PROBE_KINOPOISK_ID)
-        return if (parse != null) true to "${parse.voiceRows.size} озвучек, ${parse.tracks.size} серий"
-        else false to ""
-    }
-
-    /** Embed-страница ddbb-плеера (Turbo/Collaps/Alloha/Veoveo): тем же путём, что резолвер. */
-    private fun ddbbEmbedHtml(url: String): String? = runCatching {
-        val req = Request.Builder().url(url)
-            .addHeader("User-Agent", USER_AGENT)
-            .addHeader("Referer", "https://ddbb.lol/")
-            .build()
-        httpClient.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) {
-                KLog.w(TAG, "ddbb embed ${url.take(60)} -> HTTP ${response.code}")
-                return null
-            }
-            response.body.string().takeIf { it.isNotEmpty() }
-        }
-    }.onFailure {
-        KLog.w(TAG, "ddbb embed fetch failed: ${it.javaClass.simpleName}")
-    }.getOrNull()
-
-    private fun probeHttpHost(url: String): Pair<Boolean, String> {
-        val code = httpCode(url) ?: return false to "Хост не отвечает"
-        return if (code < 400) true to "OK: HTTP $code"
-        else false to "HTTP $code"
-    }
-
     private fun httpGet(url: String, referer: String?): String? = runCatching {
         val req = Request.Builder().url(url)
             .addHeader("User-Agent", USER_AGENT)
@@ -1804,12 +2696,5 @@ object SourceHealthChecker {
     private fun originOf(referer: String): String? = runCatching {
         val uri = java.net.URI(referer)
         "${uri.scheme}://${uri.host}"
-    }.getOrNull()
-
-    private fun httpCode(url: String): Int? = runCatching {
-        val req = Request.Builder().url(url)
-            .addHeader("User-Agent", USER_AGENT)
-            .build()
-        httpClient.newCall(req).execute().use { it.code }
     }.getOrNull()
 }

@@ -84,6 +84,8 @@ import androidx.navigation.navArgument
 import hd.kinoshka.app.BuildConfig
 import hd.kinoshka.app.data.cloud.CloudBackupManager
 import hd.kinoshka.app.data.diagnostics.AppDiagnostics
+import hd.kinoshka.app.data.jellyfin.JellyfinSession
+import hd.kinoshka.app.data.jellyfin.JellyfinSessionStore
 import hd.kinoshka.app.data.local.CloudSyncStore
 import hd.kinoshka.app.data.local.CloudSyncType
 import java.io.File
@@ -133,6 +135,7 @@ import hd.kinoshka.app.ui.screens.HomeScreen
 import hd.kinoshka.app.ui.screens.HomeTab
 import hd.kinoshka.app.ui.screens.MainSection
 import hd.kinoshka.app.ui.screens.InAppWebScreen
+import hd.kinoshka.app.ui.screens.JellyfinScreen
 import hd.kinoshka.app.ui.screens.MpvExPlayerScreen
 import hd.kinoshka.app.ui.screens.MpvExPreferencesHost
 import hd.kinoshka.app.ui.screens.OAuthWebLoginDialog
@@ -230,6 +233,13 @@ fun KinoApp() {
         val appContext = LocalContext.current.applicationContext
         // Android TV: скачивание серий отключено, страница Загрузки скрыта.
         val isTv = remember(appContext) { isTvDevice(appContext) }
+        // Jellyfin MVP: сохранённая сессия и стабильный deviceId (SharedPreferences, MODE_PRIVATE).
+        val jellyfinStore = remember(appContext) { JellyfinSessionStore(appContext) }
+        var jellyfinSession by remember { mutableStateOf<JellyfinSession?>(null) }
+        val jellyfinDeviceId = remember(jellyfinStore) { jellyfinStore.deviceId() }
+        LaunchedEffect(jellyfinStore) {
+            jellyfinSession = withContext(kotlinx.coroutines.Dispatchers.IO) { jellyfinStore.load() }
+        }
         // Anixart-видео: гость без входа, персонализировано со входом (токен читается
         // лениво в момент запроса — после логина/выхода подхватывается сам).
         remember(appContext) {
@@ -1594,6 +1604,7 @@ fun KinoApp() {
                                     onOpenPlayerSettings = { navController.navigate("player_settings") },
                                     onOpenAbout = { navController.navigate("about") },
                                     onOpenSources = { navController.navigate("sources") },
+                                    onOpenJellyfin = { navController.navigate("jellyfin") },
                                     onOpenStorage = { navController.navigate("storage") },
                                     onOpenNavMenu = { navController.navigate("nav_menu") },
                                     onOpenOverview = { navController.navigate("settings_overview") },
@@ -1653,6 +1664,56 @@ fun KinoApp() {
                                             outlined = hd.kinoshka.app.R.drawable.ic_nav_library_outlined,
                                             selected = false,
                                             size = 24.dp
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        composable(
+                            route = "jellyfin",
+                            enterTransition = {
+                                fadeIn(animationSpec = tween(220, easing = FastOutSlowInEasing))
+                            },
+                            exitTransition = {
+                                fadeOut(animationSpec = tween(160))
+                            },
+                            popEnterTransition = {
+                                fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing))
+                            },
+                            popExitTransition = {
+                                fadeOut(animationSpec = tween(160))
+                            }
+                        ) {
+                            TvAdaptiveSecondary {
+                                JellyfinScreen(
+                                    session = jellyfinSession,
+                                    deviceId = jellyfinDeviceId,
+                                    onSessionChanged = { newSession ->
+                                        if (newSession == null) {
+                                            jellyfinStore.clear()
+                                        } else {
+                                            jellyfinStore.save(newSession)
+                                        }
+                                        jellyfinSession = newSession
+                                    },
+                                    onBack = { navController.popBackStack() },
+                                    onPlay = { stream, title, episodeTitle, episodeNumber ->
+                                        val playerTitle = when {
+                                            episodeTitle.isNotBlank() ->
+                                                "$title • Серия $episodeNumber ($episodeTitle)"
+                                            episodeNumber > 1 ->
+                                                "$title • Серия $episodeNumber"
+                                            else -> title
+                                        }
+                                        activeNativePlayerArgs = NativePlayerArgs(
+                                            streamUrl = stream.url,
+                                            headers = stream.headers,
+                                            qualities = stream.qualities,
+                                            animeTitle = playerTitle,
+                                            episodeNumber = episodeNumber,
+                                            episodeTitle = episodeTitle,
+                                            sourceType = "JELLYFIN",
+                                            playbackMode = NativePlaybackMode.QUALITY_ONLY_MOVIE
                                         )
                                     }
                                 )

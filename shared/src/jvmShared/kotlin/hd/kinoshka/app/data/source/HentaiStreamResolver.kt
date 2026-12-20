@@ -1473,6 +1473,18 @@ object HentaiStreamResolver {
         return parseH1Search(body)
     }
 
+    /**
+     * Health check: real hanime1 search via the warmed cookie session.
+     * Null when the site did not answer; empty list for an answered search without cards.
+     */
+    suspend fun probeHanime1Search(query: String): List<H1Item>? = withContext(Dispatchers.IO) {
+        warmH1()
+        val url = "$H1_BASE/search?query=${java.net.URLEncoder.encode(query, "UTF-8")}"
+        val body = httpGet(url, referer = "$H1_BASE/", extraHeaders = oppaiHeaders("$H1_BASE/"))
+            ?: return@withContext null
+        parseH1Search(body)
+    }
+
     /** Parses hanime1 search cards (`video-item-container` + `title="…"` + `watch?v=ID`). */
     fun parseH1Search(body: String): List<H1Item> =
         body.split("video-item-container").drop(1).mapNotNull { chunk ->

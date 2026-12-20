@@ -146,6 +146,9 @@ fun SettingsScreen(
     onOpenAbout: (() -> Unit)? = null,
     // Управление источниками живёт на отдельной странице.
     onOpenSources: (() -> Unit)? = null,
+    // Домашний медиасервер Jellyfin (только Android: экран живёт в app-модуле;
+    // null — строка скрыта, как на desktop).
+    onOpenJellyfin: (() -> Unit)? = null,
     // Память и хранилище (только Android: замеры и очистка живут в app-модуле;
     // null — строка скрыта, как на desktop).
     onOpenStorage: (() -> Unit)? = null,
@@ -225,7 +228,7 @@ fun SettingsScreen(
                 }
             }
         })
-        if (onOpenPlayerSettings != null || onOpenSources != null ||
+        if (onOpenPlayerSettings != null || onOpenSources != null || onOpenJellyfin != null ||
             onFastEpisodeLaunchChanged != null || onAutoPlayNextEpisodeChanged != null
         ) {
             add({
@@ -248,8 +251,17 @@ fun SettingsScreen(
                             onClick = onOpenSources
                         )
                     }
-                    if (onAutoPlayNextEpisodeChanged != null) {
+                    if (onOpenJellyfin != null) {
                         if (onOpenPlayerSettings != null || onOpenSources != null) KinoSettingsDivider()
+                        KinoSettingsRow(
+                            title = "Jellyfin",
+                            summary = "Домашний медиасервер",
+                            icon = Icons.Outlined.Public,
+                            onClick = onOpenJellyfin
+                        )
+                    }
+                    if (onAutoPlayNextEpisodeChanged != null) {
+                        if (onOpenPlayerSettings != null || onOpenSources != null || onOpenJellyfin != null) KinoSettingsDivider()
                         KinoSettingsRow(
                             title = "Продолжать серии автоматически",
                             summary = if (autoPlayNextEpisode) {
@@ -267,7 +279,9 @@ fun SettingsScreen(
                         )
                     }
                     if (onFastEpisodeLaunchChanged != null) {
-                        if (onOpenPlayerSettings != null || onOpenSources != null || onAutoPlayNextEpisodeChanged != null) KinoSettingsDivider()
+                        if (onOpenPlayerSettings != null || onOpenSources != null ||
+                            onOpenJellyfin != null || onAutoPlayNextEpisodeChanged != null
+                        ) KinoSettingsDivider()
                         KinoSettingsRow(
                             title = "Быстрый запуск серий (экспериментально)",
                             summary = "Тап по серии сразу играет её с любимой озвучкой и источником",
@@ -282,7 +296,8 @@ fun SettingsScreen(
                     }
                     if (onAutoResumePlaybackChanged != null) {
                         if (onOpenPlayerSettings != null || onOpenSources != null ||
-                            onAutoPlayNextEpisodeChanged != null || onFastEpisodeLaunchChanged != null
+                            onOpenJellyfin != null || onAutoPlayNextEpisodeChanged != null ||
+                            onFastEpisodeLaunchChanged != null
                         ) KinoSettingsDivider()
                         KinoSettingsRow(
                             title = "Продолжать с места остановки",

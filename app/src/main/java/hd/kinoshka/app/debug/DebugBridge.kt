@@ -23,6 +23,7 @@ import hd.kinoshka.app.data.source.PlaybackSources
 import hd.kinoshka.app.data.source.SourceCircuitBreaker
 import hd.kinoshka.app.data.source.SourceHealth
 import hd.kinoshka.app.data.source.SourceHealthChecker
+import hd.kinoshka.app.data.source.SourcePassiveHealth
 import hd.kinoshka.app.data.source.WebmasterStreamSources
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -86,6 +87,7 @@ object DebugBridge {
                 "/attempts" -> attempts(session.parameters)
                 "/last-attempt" -> lastAttempt()
                 "/circuits" -> circuits()
+                "/passive-health" -> passiveHealth()
                 "/health" -> health(session.parameters)
                 "/resolve" -> resolve(session.parameters)
                 "/movie" -> movie(session.parameters)
@@ -360,6 +362,13 @@ object DebugBridge {
         }
         return json(arr.toString())
     }
+
+    /**
+     * Пассивный health источников по реальным попыткам воспроизведения:
+     * JSON-массив [SourcePassiveHealth.all], отсортированный по `sourceId`.
+     * Для 18+ `sourceId` маскируется как `18+`; URL и токенов в снимке нет.
+     */
+    private fun passiveHealth(): Response = json(SourcePassiveHealth.toJsonArray())
 
     private fun open(params: Map<String, List<String>>): Response {
         val screen = params["screen"]?.firstOrNull().orEmpty()

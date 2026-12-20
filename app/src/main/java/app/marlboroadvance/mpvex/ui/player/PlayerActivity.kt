@@ -1003,6 +1003,10 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
    */
   private fun prepareStreamProxyTarget(loadUrl: String?): String? {
     if (loadUrl.isNullOrBlank()) return null
+    // Jellyfin Direct Play: a self-hosted/LAN progressive stream authenticated by its own
+    // X-Emby-Token header. The loopback proxy is built for public HLS CDNs (it rejects
+    // private hosts and rewrites playlists), so hand the URL and headers directly to mpv.
+    if (intent.getStringExtra("anime_source_type") == "JELLYFIN") return null
     if (loadUrl.startsWith("http://127.0.0.1", ignoreCase = true) ||
       loadUrl.startsWith("http://localhost", ignoreCase = true)
     ) {
@@ -1774,24 +1778,17 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
       }
     }
 
-    // Process headers from extras (these can override the auto-detected referer)
+    // Process headers from extras (these can override the auto-detected referer).
+    // The extra is a flat [name, value, name, value, ...] array; the first pair is not always
+    // User-Agent (Jellyfin sends only X-Emby-Token), so parse every pair uniformly.
     extras?.getStringArray("headers")?.let { headers ->
-      if (headers.isEmpty()) return@let
-
-      if (headers[0].startsWith("User-Agent", ignoreCase = true)) {
-        headerMap["User-Agent"] = headers[1]
-      }
-
-      if (headers.size > 2) {
-        headers
-          .asSequence()
-          .drop(2)
-          .chunked(2)
-          .filter { it.size == 2 }
-          .forEach { (key, value) ->
-            headerMap[key] = value
-          }
-      }
+      headers
+        .asSequence()
+        .chunked(2)
+        .filter { it.size == 2 && it[0].isNotBlank() && it[1].isNotBlank() }
+        .forEach { (key, value) ->
+          headerMap[key] = value
+        }
     }
 
     // One path for mpv properties and for the Rust HLS proxy: applyHttpHeaders

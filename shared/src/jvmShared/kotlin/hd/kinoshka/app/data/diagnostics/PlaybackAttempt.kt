@@ -3,6 +3,7 @@ package hd.kinoshka.app.data.diagnostics
 import hd.kinoshka.app.data.source.SourceCircuitBreaker
 import hd.kinoshka.app.data.source.SourceErrorCode
 import hd.kinoshka.app.data.source.SourceFailure
+import hd.kinoshka.app.data.source.SourcePassiveHealth
 import hd.kinoshka.app.data.source.SourceStage
 import hd.kinoshka.app.data.source.SourceStageResult
 import hd.kinoshka.app.data.source.SourceStageStatus
@@ -226,7 +227,8 @@ object PlaybackAttemptStore {
 
     /**
      * Добавляет отчёт, вытесняя самые старые записи при превышении ёмкости,
-     * и передаёт его в [SourceCircuitBreaker] как обратную связь о попытке.
+     * и передаёт его в [SourceCircuitBreaker] и [SourcePassiveHealth] как
+     * обратную связь о попытке.
      */
     fun record(report: PlaybackAttemptReport) {
         synchronized(lock) {
@@ -236,6 +238,7 @@ object PlaybackAttemptStore {
             }
         }
         SourceCircuitBreaker.recordAttempt(report)
+        SourcePassiveHealth.recordAttempt(report)
     }
 
     /** Последние [limit] попыток в порядке новых первыми; `limit <= 0` → пустой список. */

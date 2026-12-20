@@ -85,5 +85,30 @@ data class SourceHealth(
             lastSuccessAtMs = lastSuccessAtMs,
             errorCode = errorCode
         )
+
+        /**
+         * Отключённый источник (например, legacy VEOVEO вне [PlaybackSources.ALL]):
+         * проба не выполняется, `ok = false`, статус [SourceHealthStatus.DISABLED].
+         * [SourceHealthEvaluator] статус DISABLED из этапов не выводит, поэтому
+         * результат собирается здесь напрямую; в stages кладётся пропущенный ENDPOINT.
+         */
+        fun disabled(
+            id: String,
+            latencyMs: Long = 0L,
+            message: String = "Источник отключён",
+            nowMs: Long = System.currentTimeMillis(),
+            lastSuccessAtMs: Long? = null,
+            deep: Boolean = false
+        ): SourceHealth = SourceHealth(
+            id = id,
+            ok = false,
+            latencyMs = latencyMs.coerceAtLeast(0L),
+            message = SourceHealthEvaluator.sanitizeMessage(message),
+            status = SourceHealthStatus.DISABLED,
+            stages = listOf(SourceStageResult.skipped(SourceStage.ENDPOINT)),
+            lastCheckedAtMs = nowMs,
+            lastSuccessAtMs = lastSuccessAtMs,
+            deep = deep
+        )
     }
 }
