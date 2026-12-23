@@ -2,10 +2,14 @@ package hd.kinoshka.app.data.source
 
 import hd.kinoshka.app.util.log.KLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -42,10 +46,14 @@ object ShikimoriVideoApi {
     private data class CacheEntry<T>(val data: T, val timestamp: Long)
     private const val PLAYLIST_TTL_MS = 10 * 60 * 1000L
     private const val NEGATIVE_TTL_MS = 3 * 60 * 1000L
+    private const val RATE_LIMIT_RETRIES = 2
+    private const val RATE_LIMIT_BACKOFF_MS = 900L
 
     private val playlistCache = ConcurrentHashMap<Int, CacheEntry<List<CvhItem>>>()
     private val playlistTitleCache = ConcurrentHashMap<Int, String>()
     private val resolvedCache = ConcurrentHashMap<String, CacheEntry<ResolvedVideo?>>()
+    /** Serializes /sv/video misses: a burst triggers HTTP 429, and concurrent callers would just multiply it. */
+    private val videoFetchMutex = Mutex()
 
     private val client by lazy {
         OkHttpClient.Builder()
@@ -168,18 +176,68 @@ object ShikimoriVideoApi {
      * переключателя качеств. okcdn не требует Referer — достаточно UA. Результат кэшируется
      * (успех 10 мин, неудача 3 мин): проба качества при листинге и последующее
      * воспроизведение серии резолвят один и тот же vkId — без кэша это дубль запросов.
+     * HTTP 429/5xx и сетевые сбои не кэшируются негативно: после лимита резолв должен
+     * восстановиться, а не отдавать null ещё 3 минуты.
      */
     suspend fun resolveVideo(vkId: String): ResolvedVideo? = withContext(Dispatchers.IO) {
         if (vkId.isBlank()) return@withContext null
-        resolvedCache[vkId]?.let { entry ->
-            val age = System.currentTimeMillis() - entry.timestamp
-            val valid = if (entry.data == null) age < NEGATIVE_TTL_MS else age < PLAYLIST_TTL_MS
-            if (valid) return@withContext entry.data
-            resolvedCache.remove(vkId)
+        cachedResolution(vkId)?.let { return@withContext it.value }
+        val fetch = videoFetchMutex.withLock {
+            // Another coroutine may have resolved (or definitively failed) this vkId while we waited.
+            cachedResolution(vkId)?.let { return@withLock VideoFetch(it.value, cacheable = false) }
+            fetchVideoWithRetry(vkId)
         }
-        val resolved = fetchVideo(vkId)
-        resolvedCache[vkId] = CacheEntry(resolved, System.currentTimeMillis())
-        resolved
+        if (fetch.cacheable) {
+            resolvedCache[vkId] = CacheEntry(fetch.video, System.currentTimeMillis())
+        }
+        fetch.video
+    }
+
+    private data class CachedResolution(val value: ResolvedVideo?)
+
+    private fun cachedResolution(vkId: String): CachedResolution? {
+        val entry = resolvedCache[vkId] ?: return null
+        val age = System.currentTimeMillis() - entry.timestamp
+        val valid = if (entry.data == null) age < NEGATIVE_TTL_MS else age < PLAYLIST_TTL_MS
+        if (valid) return CachedResolution(entry.data)
+        resolvedCache.remove(vkId)
+        return null
+    }
+
+    private data class VideoFetch(val video: ResolvedVideo?, val cacheable: Boolean)
+
+    /** HTTP 429 from cdnvideohub is a transient per-IP limit, not a verdict on the video. */
+    fun shouldRetryShikimoriVideoRequest(statusCode: Int?, attempt: Int): Boolean =
+        statusCode == 429 && attempt < RATE_LIMIT_RETRIES
+
+    /** Only definitive failures may poison the 3-minute negative cache; 429/5xx/network may recover. */
+    fun isDefinitiveShikimoriVideoFailure(statusCode: Int?): Boolean =
+        statusCode != null && statusCode != 429 && statusCode < 500
+
+    private suspend fun fetchVideoWithRetry(vkId: String): VideoFetch {
+        var attempt = 0
+        while (true) {
+            val result = httpGet("$VIDEO_URL/$vkId")
+            val statusCode = result?.code
+            if (shouldRetryShikimoriVideoRequest(statusCode, attempt)) {
+                attempt++
+                KLog.w(TAG, "resolveVideo($vkId): HTTP $statusCode, retry $attempt")
+                delay(RATE_LIMIT_BACKOFF_MS * attempt)
+                continue
+            }
+            if (result == null || statusCode !in 200..299) {
+                KLog.w(TAG, "resolveVideo($vkId): failed (${statusCode ?: "network"})")
+                return VideoFetch(null, cacheable = isDefinitiveShikimoriVideoFailure(statusCode))
+            }
+            val hls = parseVideoHlsUrl(result.body) ?: run {
+                KLog.w(TAG, "resolveVideo($vkId): no hlsUrl in response")
+                return VideoFetch(null, cacheable = true)
+            }
+            return VideoFetch(
+                video = ResolvedVideo(url = hls, qualities = parseMasterVariants(hls)),
+                cacheable = true
+            )
+        }
     }
 
     /**
@@ -195,15 +253,6 @@ object ShikimoriVideoApi {
     fun parseVideoHlsUrl(body: String?): String? = body
         ?.let { runCatching { JSONObject(it).optJSONObject("sources")?.optString("hlsUrl") }.getOrNull() }
         ?.takeIf { it.startsWith("http") }
-
-    private suspend fun fetchVideo(vkId: String): ResolvedVideo? {
-        val body = get("$VIDEO_URL/$vkId") ?: return null
-        val hls = parseVideoHlsUrl(body) ?: run {
-            KLog.w(TAG, "resolveVideo($vkId): no hlsUrl in response")
-            return null
-        }
-        return ResolvedVideo(url = hls, qualities = parseMasterVariants(hls))
-    }
 
     /** Варианты из мастер-плейлиста: "720p" -> URL уровня; одинаковые высоты — первый. */
     private suspend fun parseMasterVariants(masterUrl: String): Map<String, String> {
@@ -242,22 +291,50 @@ object ShikimoriVideoApi {
         return variants
     }
 
-    private fun get(url: String): String? = runCatching {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            // cdnvideohub now rejects /sv/video without a Shikimori referer (403 forbidden).
-            .header("Referer", REFERER)
-            .header("Accept", "application/json")
-            .build()
+    /**
+     * Origin для веб-базы Shikimori (`scheme://host[:port]`, без завершающего `/`).
+     * cdnvideohub требует его в паре с Referer для `/sv/video` — без Origin отвечает 403.
+     * Для не-URL значения (fallback) возвращает строку без хвостовых слэшей.
+     */
+    fun originOf(baseUrl: String): String {
+        val trimmed = baseUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+        val scheme = uri?.scheme
+        val host = uri?.host
+        if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
+            return if (uri.port > 0) "$scheme://$host:${uri.port}" else "$scheme://$host"
+        }
+        return trimmed.trimEnd('/')
+    }
+
+    /**
+     * Заголовки GET-запросов к cdnvideohub/okcdn: Origin всегда согласован с Referer
+     * (включая remote-config override `shikimori.web`).
+     */
+    fun requestHeaders(referer: String = REFERER): Map<String, String> = buildMap {
+        put("User-Agent", USER_AGENT)
+        put("Referer", referer)
+        originOf(referer).takeIf { it.isNotBlank() }?.let { put("Origin", it) }
+        put("Accept", "application/json")
+    }
+
+    private data class HttpResult(val code: Int, val body: String)
+
+    private fun httpGet(url: String): HttpResult? = runCatching {
+        val builder = Request.Builder().url(url)
+        requestHeaders().forEach { (name, value) -> builder.header(name, value) }
+        val request = builder.build()
         client.newCall(request).execute().use { response ->
-            val body = response.body
+            val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                KLog.w(TAG, "GET $url -> HTTP ${response.code}")
-                return@use null
+                KLog.w(TAG, "GET -> HTTP ${response.code}")
             }
-            body.string()
+            HttpResult(response.code, body)
         }
     }.getOrNull()
+
+    private fun get(url: String): String? =
+        httpGet(url)?.takeIf { it.code in 200..299 }?.body
 }
 

@@ -47,6 +47,14 @@ object AnimeStreamResolver {
     // Kodik's de-facto top variant (resolveStream also prefers the 720p track); used as the
     // quality-badge fallback when a player link carries no explicit quality tag.
     private const val KODIK_DEFAULT_QUALITY = "720p"
+    // cdnvideohub rate-limits bursts of /sv/video (HTTP 429 after ~4 rapid calls per IP). Quality
+    // probing every translation row concurrently used to trip the limit and cache negative
+    // results, so the first playback resolve returned null. Only the first rows are probed for
+    // the picker badge; the rest resolve their qualities lazily on playback.
+    private const val SHIKIMORI_QUALITY_PROBE_LIMIT = 2
+
+    fun shikimoriQualityProbeLimit(rowCount: Int): Int =
+        rowCount.coerceIn(0, SHIKIMORI_QUALITY_PROBE_LIMIT)
 
     private val KODIK_TOKEN_FALLBACKS = listOf(
         "56a768d08f43091901c44b54fe970049",
@@ -741,8 +749,11 @@ object AnimeStreamResolver {
             // консистентен) резолвом vkId в мастер-HLS — лучший вариант становится бейджем
             // всех серий ряда. Резолвы кэшируются в ShikimoriVideoApi и переигрываются
             // resolveStream'ом без повторных запросов.
+            val probeLimit = shikimoriQualityProbeLimit(translations.size)
             val probeQualities = kotlinx.coroutines.coroutineScope {
-                translations.map { row -> async { probeShikimoriRowQuality(row) } }.awaitAll()
+                translations.mapIndexed { index, row ->
+                    async { if (index < probeLimit) probeShikimoriRowQuality(row) else null }
+                }.awaitAll()
             }
             translations.zip(probeQualities) { row, quality ->
                 quality?.let { q ->
@@ -2210,14 +2221,20 @@ object AnimeStreamResolver {
             .distinct()
         KLog.d(TAG, "[Aniliberty] findRelease: ${candidateAliases.size} candidate aliases: ${candidateAliases.take(5)}")
         for (base in ANILIBERTY_API) {
+            // A usable response from this mirror (even an empty catalog) is authoritative for the
+            // title: old mirrors (anilibria.top / api.anilibria.tv) are blocked from RU and only add
+            // 25s+ timeouts when the release is legitimately absent from the primary host.
+            val hostUsable = java.util.concurrent.atomic.AtomicBoolean(false)
             // Probe every alias candidate concurrently instead of one-by-one: a miss costs a full
             // round-trip, and 8 sequential misses dominated the episode-sheet load time.
             val byAlias = kotlinx.coroutines.coroutineScope {
                 candidateAliases.map { alias ->
                     async {
                         KLog.d(TAG, "[Aniliberty] findRelease: trying alias=\"$alias\" on $base")
-                        val summary = get("$base/api/v1/anime/releases/list?aliases=${enc(alias)}", referer = ANILIBERTY_REFERER)
-                            ?.let { parseAniLibertyRelease(it, alias, animeTitle) } ?: return@async null
+                        val body = get("$base/api/v1/anime/releases/list?aliases=${enc(alias)}", referer = ANILIBERTY_REFERER)
+                        if (isAniLibertyResponseUsable(body)) hostUsable.set(true)
+                        val summary = body?.let { parseAniLibertyRelease(it, alias, animeTitle, shikimoriId) }
+                            ?: return@async null
                         fetchAniLibertyReleaseDetail(base, summary.optString("alias").ifBlank { summary.optInt("id").toString() })
                             ?.also {
                                 KLog.i(TAG, "[Aniliberty] findRelease: FOUND by alias=\"$alias\" on $base, title=${getAniLibertyTitle(it)}")
@@ -2230,17 +2247,25 @@ object AnimeStreamResolver {
 
             if (animeTitle.isNotBlank()) {
                 KLog.d(TAG, "[Aniliberty] findRelease: free-text search \"$animeTitle\" on $base")
-                val summary = get("$base/api/v1/app/search/releases?query=${enc(animeTitle)}", referer = ANILIBERTY_REFERER)
-                    ?.let { parseAniLibertyRelease(it, slugifyAnimeTitle(animeTitle), animeTitle) } ?: run {
+                val searchBody = get("$base/api/v1/app/search/releases?query=${enc(animeTitle)}", referer = ANILIBERTY_REFERER)
+                if (isAniLibertyResponseUsable(searchBody)) hostUsable.set(true)
+                val summary = searchBody?.let {
+                    parseAniLibertyRelease(it, slugifyAnimeTitle(animeTitle), animeTitle, shikimoriId)
+                }
+                if (summary == null) {
                     KLog.d(TAG, "[Aniliberty] findRelease: free-text search returned nothing on $base")
-                    continue
+                } else {
+                    val detail = fetchAniLibertyReleaseDetail(base, summary.optString("alias").ifBlank { summary.optInt("id").toString() })
+                    if (detail != null) {
+                        KLog.i(TAG, "[Aniliberty] findRelease: FOUND by free-text on $base, title=${getAniLibertyTitle(detail)}")
+                        aniLibertyReleaseCache[cacheKey] = detail
+                        return detail
+                    }
                 }
-                val detail = fetchAniLibertyReleaseDetail(base, summary.optString("alias").ifBlank { summary.optInt("id").toString() })
-                if (detail != null) {
-                    KLog.i(TAG, "[Aniliberty] findRelease: FOUND by free-text on $base, title=${getAniLibertyTitle(detail)}")
-                    aniLibertyReleaseCache[cacheKey] = detail
-                    return detail
-                }
+            }
+            if (hostUsable.get()) {
+                KLog.i(TAG, "[Aniliberty] findRelease: $base answered without a matching release; skipping fallback mirrors")
+                break
             }
         }
         KLog.w(TAG, "[Aniliberty] findRelease: no release found for id=$shikimoriId, title=\"$animeTitle\"")
@@ -2255,12 +2280,34 @@ object AnimeStreamResolver {
         }.getOrNull()
     }
 
-    fun parseAniLibertyRelease(body: String, preferredAlias: String? = null, expectedTitle: String? = null): JSONObject? {
+    /** True for a JSON body from the AniLiberty API (empty list/detail still counts as an answer). */
+    fun isAniLibertyResponseUsable(body: String?): Boolean {
+        if (body.isNullOrBlank() || body.trim() == "null") return false
+        val trimmed = body.trim()
+        return runCatching {
+            if (trimmed.startsWith("[")) {
+                JSONArray(trimmed)
+                true
+            } else {
+                val json = JSONObject(trimmed)
+                json.has("episodes") || json.has("data") || json.has("items") ||
+                    json.has("releases") || json.has("results")
+            }
+        }.getOrDefault(false)
+    }
+
+    fun parseAniLibertyRelease(
+        body: String,
+        preferredAlias: String? = null,
+        expectedTitle: String? = null,
+        expectedShikimoriId: Int? = null,
+    ): JSONObject? {
         if (body.isBlank() || body == "null") return null
         val trimmed = body.trim()
         return runCatching {
             when {
-                trimmed.startsWith("[") -> firstReleaseMatchingAlias(JSONArray(trimmed), preferredAlias, expectedTitle)
+                trimmed.startsWith("[") ->
+                    firstReleaseMatchingAlias(JSONArray(trimmed), preferredAlias, expectedTitle, expectedShikimoriId)
                 else -> {
                     val json = JSONObject(trimmed)
                     val data = json.optJSONArray("data")
@@ -2269,7 +2316,7 @@ object AnimeStreamResolver {
                         ?: json.optJSONArray("items")
                         ?: json.optJSONArray("results")
                         ?: return@runCatching if (json.has("episodes")) json else null
-                    firstReleaseMatchingAlias(data, preferredAlias, expectedTitle)
+                    firstReleaseMatchingAlias(data, preferredAlias, expectedTitle, expectedShikimoriId)
                 }
             }
         }.getOrNull()
@@ -2749,19 +2796,48 @@ object AnimeStreamResolver {
         }
     }
 
-    private fun firstReleaseMatchingAlias(data: JSONArray, preferredAlias: String?, expectedTitle: String? = null): JSONObject? {
+    /** Shikimori id attached to an AniLiberty release (present on list and detail payloads). */
+    private fun aniLibertyShikimoriId(release: JSONObject): Int? =
+        release.optJSONObject("shikimori")?.optInt("id", 0)?.takeIf { it > 0 }
+
+    private fun firstReleaseMatchingAlias(
+        data: JSONArray,
+        preferredAlias: String?,
+        expectedTitle: String? = null,
+        expectedShikimoriId: Int? = null,
+    ): JSONObject? {
         if (data.length() == 0) {
             KLog.d(TAG, "[Aniliberty] firstReleaseMatchingAlias: empty data")
             return null
         }
-        val items = data.asSequenceObjects().toList()
-        KLog.d(TAG, "[Aniliberty] firstReleaseMatchingAlias: ${items.size} items, alias=$preferredAlias, expectedTitle=$expectedTitle")
-        items.forEachIndexed { i, item ->
+        val allItems = data.asSequenceObjects().toList()
+        KLog.d(TAG, "[Aniliberty] firstReleaseMatchingAlias: ${allItems.size} items, alias=$preferredAlias, expectedTitle=$expectedTitle, expectedId=$expectedShikimoriId")
+        allItems.forEachIndexed { i, item ->
             val t = getAniLibertyTitle(item, false)
             val te = getAniLibertyTitle(item, true)
             val al = item.optString("alias")
             val tp = item.optString("type")
-            KLog.d(TAG, "  [$i] alias=$al, type=$tp, title=\"$t\", english=\"$te\"")
+            KLog.d(TAG, "  [$i] alias=$al, type=$tp, shikimori=${aniLibertyShikimoriId(item)}, title=\"$t\", english=\"$te\"")
+        }
+
+        // AniLiberty attaches the exact Shikimori id to every release. A fuzzy title match must
+        // never cross ids: "Наруто" (20) must not resolve to "Наруто Ураганные хроники" (1735).
+        val requestedId = expectedShikimoriId?.takeIf { it > 0 }
+        val items = if (requestedId != null) {
+            val exactId = allItems.filter { aniLibertyShikimoriId(it) == requestedId }
+            if (exactId.isNotEmpty()) {
+                KLog.d(TAG, "[Aniliberty] firstReleaseMatchingAlias: matched by shikimori id=$requestedId -> ${getAniLibertyTitle(exactId.first())}")
+                return exactId.first()
+            }
+            // Releases without the id field may still be matched by alias/title (older payloads);
+            // releases that explicitly carry a different id are rejected.
+            allItems.filter { aniLibertyShikimoriId(it) == null }
+        } else {
+            allItems
+        }
+        if (items.isEmpty()) {
+            KLog.d(TAG, "[Aniliberty] firstReleaseMatchingAlias: no releases for shikimori id=$requestedId")
+            return null
         }
 
         preferredAlias?.takeIf { it.isNotBlank() }?.let { alias ->

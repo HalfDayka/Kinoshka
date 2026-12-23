@@ -178,12 +178,13 @@ class LiveSourceAuditTest {
                             sourceId = id,
                             kind = "ANIME_PICKER",
                             call = "AnimeStreamResolver.fetchSourceMedia($PROBE_SHIKIMORI_ID, " +
-                                "\"$PROBE_ANIME_TITLE\", ${type.name})"
+                                "\"$PROBE_ANIME_TITLE\", ${type.name}, $PROBE_ANIME_TITLE_ALIASES)"
                         ) {
                             val rows = AnimeStreamResolver.fetchSourceMedia(
                                 PROBE_SHIKIMORI_ID,
                                 PROBE_ANIME_TITLE,
-                                type
+                                type,
+                                PROBE_ANIME_TITLE_ALIASES
                             )
                             if (rows.isEmpty()) {
                                 PickerOutcome("EMPTY", "translations=0 episodes=0")
@@ -409,7 +410,8 @@ class LiveSourceAuditTest {
         /** Same public probes the health checker uses. */
         const val PROBE_KINOPOISK_ID = SourceHealthChecker.PROBE_KINOPOISK_ID
         const val PROBE_SHIKIMORI_ID = 1
-        const val PROBE_ANIME_TITLE = "Naruto"
+        const val PROBE_ANIME_TITLE = "Ковбой Бибоп"
+        val PROBE_ANIME_TITLE_ALIASES = listOf("Cowboy Bebop")
         const val PROBE_MOVIE_TITLE = "Матрица"
         const val PROBE_MOVIE_YEAR = 1999
     }

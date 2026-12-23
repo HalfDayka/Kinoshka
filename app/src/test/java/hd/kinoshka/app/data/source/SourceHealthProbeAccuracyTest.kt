@@ -111,4 +111,23 @@ class SourceHealthProbeAccuracyTest {
         )
         assertEquals(SourceHealthStatus.DEGRADED, SourceHealthEvaluator.evaluate(stages404))
     }
+
+    @Test
+    fun `anime probe pair is matched to shikimori id 1 and does not use naruto`() {
+        assertEquals(1, SourceHealthChecker.PROBE_SHIKIMORI_ID)
+        assertEquals("Ковбой Бибоп", SourceHealthChecker.PROBE_ANIME_TITLE)
+        assertTrue(
+            SourceHealthChecker.PROBE_ANIME_TITLE_ALIASES.any {
+                it.equals("Cowboy Bebop", ignoreCase = true)
+            }
+        )
+        assertFalse(SourceHealthChecker.PROBE_ANIME_TITLE.contains("naruto", ignoreCase = true))
+        SourceHealthChecker.PROBE_ANIME_TITLE_ALIASES.forEach { alias ->
+            assertFalse(alias.contains("naruto", ignoreCase = true))
+        }
+        assertTrue(
+            AnimeStreamResolver.buildAnimeSearchQueries(SourceHealthChecker.PROBE_ANIME_TITLE)
+                .any { it.equals("Ковбой Бибоп", ignoreCase = true) }
+        )
+    }
 }

@@ -62,10 +62,12 @@ object SourceHealthChecker {
     private const val PROBE_SERIES_IMDB = "tt0903747"
 
     /** Аниме-проба Shikimori id=1 (Cowboy Bebop): плейлист может быть пустым (лицензия),
-     *  важен сам факт ответа API. */
-    private const val PROBE_SHIKIMORI_ID = 1
+     *  важен сам факт ответа API; для остальных источников согласованная пара
+     *  «Ковбой Бибоп» + ромадзи-алиас стабильно находится точным матчем. */
+    const val PROBE_SHIKIMORI_ID = 1
 
-    private const val PROBE_ANIME_TITLE = "Naruto"
+    const val PROBE_ANIME_TITLE = "Ковбой Бибоп"
+    val PROBE_ANIME_TITLE_ALIASES: List<String> = listOf("Cowboy Bebop")
     private const val PROBE_MOVIE_TITLE = "Матрица"
     private const val PROBE_MOVIE_YEAR = 1999
     private const val PROBE_HENTFLIX_QUERY = "Bible Black"
@@ -404,8 +406,8 @@ object SourceHealthChecker {
         val rows = try {
             AnixartVideoResolver.fetchFlatTranslations(
                 PROBE_SHIKIMORI_ID,
-                "Наруто",
-                listOf("Naruto")
+                PROBE_ANIME_TITLE,
+                PROBE_ANIME_TITLE_ALIASES
             )
         } catch (e: CancellationException) {
             throw e
@@ -442,7 +444,7 @@ object SourceHealthChecker {
                         "User-Agent" to ANIXART_APP_USER_AGENT
                     ),
                     method = "POST",
-                    body = """{"query":"наруто","searchBy":0}""",
+                    body = """{"query":"${PROBE_ANIME_TITLE.lowercase()}","searchBy":0}""",
                     maxBytes = 64 * 1024L
                 )
                 when (diag) {
@@ -510,6 +512,7 @@ object SourceHealthChecker {
 
     private suspend fun probeAniLibertyPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
         val bases = AnimeStreamResolver.ANILIBERTY_API
+        val probeQuery = java.net.URLEncoder.encode(PROBE_ANIME_TITLE, "UTF-8")
         val startedAt = tracker.start(SourceStage.ENDPOINT)
         var anyHttpOk = false
         var validShape = false
@@ -523,7 +526,7 @@ object SourceHealthChecker {
                     // and SourceStageResult requires failure.stage to match. SEARCH caused
                     // an IllegalArgumentException on network errors (reported as UNKNOWN).
                     stage = SourceStage.ENDPOINT,
-                    url = "$base/api/v1/app/search/releases?query=naruto",
+                    url = "$base/api/v1/app/search/releases?query=$probeQuery",
                     referer = AnimeStreamResolver.ANILIBERTY_REFERER,
                     maxBytes = 512 * 1024L
                 )
@@ -577,7 +580,8 @@ object SourceHealthChecker {
             AnimeStreamResolver.fetchSourceMedia(
                 PROBE_SHIKIMORI_ID,
                 PROBE_ANIME_TITLE,
-                AnimeSourceType.ANILIBERTY
+                AnimeSourceType.ANILIBERTY,
+                PROBE_ANIME_TITLE_ALIASES
             )
         } catch (e: CancellationException) {
             throw e
@@ -636,10 +640,26 @@ object SourceHealthChecker {
 
     // ---- L0/L1/L2: AniStar ----
 
+    /** Запросы к AniStar зеркалят production-построение `AnimeStreamResolver.aniStarQueries`. */
+    private fun probeAniStarQueries(): List<String> =
+        buildList {
+            val aliases = PROBE_ANIME_TITLE_ALIASES.map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .sortedBy { alias -> if (alias.any { it in 'A'..'Z' || it in 'a'..'z' }) 0 else 1 }
+            aliases.forEach { alias ->
+                add(alias)
+                addAll(AnimeStreamResolver.buildAnimeSearchQueries(alias))
+            }
+            addAll(AnimeStreamResolver.buildAnimeSearchQueries(PROBE_ANIME_TITLE))
+        }.distinct().filter { it.length >= 3 }.take(6)
+
     private suspend fun probeAniStarPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
         val searchStart = tracker.start(SourceStage.SEARCH)
         val catalog = try {
-            AniStarResolver.findCatalog(listOf("наруто", "naruto", "ван пис", "one piece"))
+            AniStarResolver.findCatalog(
+                probeAniStarQueries(),
+                guardTitle = PROBE_ANIME_TITLE
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -854,7 +874,8 @@ object SourceHealthChecker {
                         AnimeStreamResolver.fetchSourceMedia(
                             PROBE_SHIKIMORI_ID,
                             PROBE_ANIME_TITLE,
-                            AnimeSourceType.KODIK
+                            AnimeSourceType.KODIK,
+                            PROBE_ANIME_TITLE_ALIASES
                         )
                     )
                 } catch (e: CancellationException) {
@@ -1447,10 +1468,11 @@ object SourceHealthChecker {
             return ProbeOutcome()
         }
         if (!cdnOk) {
+            val probeQuery = java.net.URLEncoder.encode(PROBE_ANIME_TITLE, "UTF-8")
             val failure = probeAnyHostFailure(
                 tracker = tracker,
                 stage = SourceStage.ENDPOINT,
-                urls = listOf("https://api.cdnlibs.org/api/anime?q=naruto"),
+                urls = listOf("https://api.cdnlibs.org/api/anime?q=$probeQuery"),
                 headers = mapOf("Site-Id" to "5", "Accept" to "application/json"),
                 refererFor = { "https://v5.animelib.org/" }
             )
@@ -1470,7 +1492,8 @@ object SourceHealthChecker {
             AnimeStreamResolver.fetchSourceMedia(
                 PROBE_SHIKIMORI_ID,
                 PROBE_ANIME_TITLE,
-                AnimeSourceType.ANILIB
+                AnimeSourceType.ANILIB,
+                PROBE_ANIME_TITLE_ALIASES
             )
         } catch (e: CancellationException) {
             throw e

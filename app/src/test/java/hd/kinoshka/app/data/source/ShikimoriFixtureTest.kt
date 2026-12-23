@@ -194,4 +194,58 @@ class ShikimoriFixtureTest {
         ShikimoriVideoApi.evictResolveCache("vk-fixture-101")
         ShikimoriVideoApi.evictResolveCache(null)
     }
+
+    @Test
+    fun `origin derives scheme host and optional port from web base`() {
+        assertEquals("https://shiki-mori.com", ShikimoriVideoApi.originOf("https://shiki-mori.com/"))
+        assertEquals("https://web-mirror.invalid", ShikimoriVideoApi.originOf("https://web-mirror.invalid/"))
+        assertEquals("https://web-mirror.invalid", ShikimoriVideoApi.originOf("https://web-mirror.invalid"))
+        assertEquals("https://mirror.invalid:8443", ShikimoriVideoApi.originOf("https://mirror.invalid:8443/shiki/?x=1#f"))
+        assertEquals("http://localhost:8080", ShikimoriVideoApi.originOf("http://localhost:8080/"))
+        assertEquals("https://mirror.invalid", ShikimoriVideoApi.originOf("https://mirror.invalid/shiki/"))
+        assertEquals("not a url", ShikimoriVideoApi.originOf("not a url/"))
+        assertEquals("", ShikimoriVideoApi.originOf(""))
+    }
+
+    @Test
+    fun `get request headers include matching origin for referer overrides`() {
+        val defaultHeaders = ShikimoriVideoApi.requestHeaders("https://shiki-mori.com/")
+        assertEquals("https://shiki-mori.com/", defaultHeaders["Referer"])
+        assertEquals("https://shiki-mori.com", defaultHeaders["Origin"])
+        assertEquals("application/json", defaultHeaders["Accept"])
+        assertTrue(defaultHeaders.getValue("User-Agent").contains("Chrome"))
+
+        val overrideHeaders = ShikimoriVideoApi.requestHeaders("https://web-mirror.invalid/")
+        assertEquals("https://web-mirror.invalid/", overrideHeaders["Referer"])
+        assertEquals("https://web-mirror.invalid", overrideHeaders["Origin"])
+
+        val portHeaders = ShikimoriVideoApi.requestHeaders("https://mirror.invalid:8443/shiki/")
+        assertEquals("https://mirror.invalid:8443", portHeaders["Origin"])
+
+        assertFalse(ShikimoriVideoApi.requestHeaders("").containsKey("Origin"))
+    }
+
+    @Test
+    fun `rate limited video responses are retried and never negative cached`() {
+        assertTrue(ShikimoriVideoApi.shouldRetryShikimoriVideoRequest(429, 0))
+        assertTrue(ShikimoriVideoApi.shouldRetryShikimoriVideoRequest(429, 1))
+        assertFalse(ShikimoriVideoApi.shouldRetryShikimoriVideoRequest(429, 2))
+        assertFalse(ShikimoriVideoApi.shouldRetryShikimoriVideoRequest(403, 0))
+        assertFalse(ShikimoriVideoApi.shouldRetryShikimoriVideoRequest(200, 0))
+        assertFalse(ShikimoriVideoApi.shouldRetryShikimoriVideoRequest(null, 0))
+
+        assertFalse(ShikimoriVideoApi.isDefinitiveShikimoriVideoFailure(429))
+        assertFalse(ShikimoriVideoApi.isDefinitiveShikimoriVideoFailure(500))
+        assertFalse(ShikimoriVideoApi.isDefinitiveShikimoriVideoFailure(null))
+        assertTrue(ShikimoriVideoApi.isDefinitiveShikimoriVideoFailure(403))
+        assertTrue(ShikimoriVideoApi.isDefinitiveShikimoriVideoFailure(404))
+    }
+
+    @Test
+    fun `shikimori quality probe is capped to first rows to avoid burst rate limit`() {
+        assertEquals(0, AnimeStreamResolver.shikimoriQualityProbeLimit(0))
+        assertEquals(1, AnimeStreamResolver.shikimoriQualityProbeLimit(1))
+        assertEquals(2, AnimeStreamResolver.shikimoriQualityProbeLimit(2))
+        assertEquals(2, AnimeStreamResolver.shikimoriQualityProbeLimit(7))
+    }
 }

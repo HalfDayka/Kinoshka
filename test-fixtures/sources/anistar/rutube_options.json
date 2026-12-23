@@ -1,0 +1,9 @@
+{
+  "video_balancer": {
+    "m3u8": "https://cdn.fixture.invalid/rutube/fixture-master.m3u8"
+  },
+  "default": "https://cdn.fixture.invalid/rutube/fixture-default.m3u8",
+  "acl_access": {
+    "allowed": true
+  }
+}

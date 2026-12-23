@@ -249,8 +249,46 @@ Jellyfin — отдельный пользовательский медиасе�
 - `SourceHealthChecker.orderSmarthardProbeCandidates(records, limit = 3)`: приоритет direct → sibnet → embed, уникальные URL и разные хосты. Deep-проба перебирает до 3 кандидатов в общем бюджете 10 с (`SMARTHARD_PROBE_STREAM_BUDGET_MS`); успех любого → `HEALTHY`, все сетевые/неиграбельные → `DEGRADED` с сетевым кодом (`CONNECTION_TIMEOUT`/`READ_TIMEOUT`/`NETWORK_UNAVAILABLE`) и сообщением «Частично: каталог OK, поток недоступен (нужен VPN)».
 - `SmarthardFixtureTest` дополнен тестом порядка/лимита/разных хостов кандидатов.
 
-### Итог live-аудита 23.12.2026 (после фиксов)
+### Итог live-аудита 23.12.2026 (после фиксов β37)
 
 - 22 источника: 12 `HEALTHY`, 3 `DEGRADED`, 4 `UNAVAILABLE`, 1 `REGION_RESTRICTED`, 1 `AUTH_REQUIRED`, 1 `INCOMPATIBLE`, 0 `UNKNOWN`.
 - Пикер-пробы: 10 `OK` / 1 ожидаемый `UNAVAILABLE` (`NO_MATCHING_RESULTS` у Kodik kp = 301, 673 мс).
-- Исправлены ANILIBERTY и KODIK (`HEALTHY`). Оставшиеся не-зелёные — сеть/гео/VPN: SHIKIMORI `DEGRADED` (`/sv/video` 403), SMARTHARD `DEGRADED` (CDN), TURBO `DEGRADED` (403), VOIDBOOST `UNAVAILABLE` (403), VIDEOCDN `AUTH_REQUIRED` (401, исторический), HDREZKA `REGION_RESTRICTED` (CDN 404), ALLHENTAI/OPPAI/BESTHENTAI таймауты, HENTAIZ `INCOMPATIBLE` (старый плеер не поддерживается).
+- Исправлены ANILIBERTY и KODIK (`HEALTHY`). Оставшиеся не-зелёные — сеть/гео/VPN: SHIKIMORI `DEGRADED` (`/sv/video` 403; **исправлено в β38 — см. §12**), SMARTHARD `DEGRADED` (CDN), TURBO `DEGRADED` (403), VOIDBOOST `UNAVAILABLE` (403), VIDEOCDN `AUTH_REQUIRED` (401, исторический), HDREZKA `REGION_RESTRICTED` (CDN 404), ALLHENTAI/OPPAI/BESTHENTAI таймауты, HENTAIZ `INCOMPATIBLE` (старый плеер не поддерживается).
+
+## 12. β38: Shikimori, AniStar, AniLiberty — live-проверка нескольких тайтлов
+
+### SHIKIMORI
+
+- Домен в коде уже актуальный — `https://shiki-mori.com/` (`shikimori.io`/`.one`/`.me` с сети таймаутят; менять не нужно).
+- Причина 403 на `/sv/video`: cdnvideohub требует `Origin: https://shiki-mori.com` вместе с `Referer: https://shiki-mori.com/` (без `Origin` — 403 на любом `Referer`; с ними — 200, `sources.hlsUrl` на okcdn, мастер 200).
+- В `ShikimoriVideoApi`: `originOf()`, `requestHeaders()`, `Origin` согласован с `Referer` (работает и при remote-config override `shikimori.web`); сериализация сетевых промахов `/sv/video` мьютексом; ретрай HTTP 429 (до 2, backoff 900/1800 мс); 429/5xx/сетевые ошибки не пишутся в 3-минутный негативный кэш.
+- В `AnimeStreamResolver`: бейдж качества в пикере пробует только первые 2 ряда (`SHIKIMORI_QUALITY_PROBE_LIMIT = 2`), остальные резолвятся лениво при воспроизведении — иначе burst ловил 429 и FMAB получал `NO_STREAM`.
+- Live: `resolveVideo` — 6 качеств `1080p..144p`, master 200, 2211 B, `#EXTM3U`; в multi-title 3/3 доступных тайтла PLAYABLE (HLS media 200 + сегмент 206): Ковбой Бибоп, SAO, FMAB; Наруто / Атака титанов / Тетрадь смерти — легитимно EMPTY (лицензия / нет в каталоге, playlist 200 `items:[]`).
+- Тесты: `ShikimoriFixtureTest` +2 (origin/headers, ретрай/негативный кэш/лимит).
+
+### ANILIBERTY
+
+- `firstReleaseMatchingAlias(..., expectedShikimoriId)` приоритетно матчит точный `shikimori.id`, отклоняет релизы с другим явным id, релизы без id матчит по названию.
+- `isAniLibertyResponseUsable`: валидный JSON-ответ (даже пустой список) считается авторитетным, fallback-зеркала (`anilibria.top`/`api.anilibria.tv`) не опрашиваются (было ~22 с таймаута на отсутствующих тайтлах).
+- Live: Наруто (id 20) больше не подменяется Shippuden (id 1735) → быстрое EMPTY ~0.45 с; Атака титанов EMPTY; multi-title 4/6 PLAYABLE (Ковбой Бибоп, Тетрадь смерти, SAO, FMAB), 2 отсутствуют.
+- Примечание: у AniLiberty «Тетрадь смерти» — это live-action Netflix 2017 (`death-note-netflix`), которому сам API AniLiberty приписал `shikimori.id=1535`; это данные провайдера, не парсер.
+- Тесты: `AniLibertyFixtureTest` +2.
+
+### ANISTAR
+
+- Поддержан новый плеер `/playlist_anistar2.php?link=...` (разбор `onclick="play<SITE>('url', this)"`, группировка серий, кандидаты direct → Rutube API → Sibnet scrape; VK/myvi/kiwi/hdgo/YouTube пропускаются).
+- Скрытый Kodik-плеер (`//kodikplayer.com/(serial|video|seria)/...`) используется как fallback через `AnimeStreamResolver.resolveKodikHls` (serial — до 80 серий).
+- Выбор статей — только максимальный score (до 6), исправлены spin-off маркеры (`shippuuden`/`шиппуден`, фильмы, сезоны 2+), бонус `[ТВ-N]`, проверка совместимости вида каталога (фильм/ТВ), кэш по `article|path`; нет отката на заведомо менее подходящую статью.
+- Live: Ковбой Бибоп (26 эп.), Атака титанов (25), SAO ТВ-1 (25), FMAB (68) — PLAYABLE HLS media 200 + сегмент 206; Наруто и Тетрадь смерти — честно EMPTY (статьи только с внешними площадками; Rutube id мертвы, Sibnet 403, VK без логина не извлекается, myvi/kiwi мертвы). Больше нет подмены Наруто → Shippuden 391–500 / Тетрадь смерти → фильм.
+- Тесты: `AniStarNewPlayerTest` (14), `AniStarFixtureTest` (8), `AniStarLiveCheckTest` (opt-in `KINO_ANISTAR_LIVE=1`); новые фикстуры `test-fixtures/sources/anistar/{article_new_player.html,playlist_new.html,rutube_options.json,sibnet_shell.html,kodik_serial.html}`.
+
+### Health-пробы
+
+- Согласованная аниме-пара `PROBE_SHIKIMORI_ID = 1`, `PROBE_ANIME_TITLE = "Ковбой Бибоп"`, `PROBE_ANIME_TITLE_ALIASES = listOf("Cowboy Bebop")` для KODIK / ANILIBERTY / ANILIB / ANISTAR / ANIXART (ранее id=1 искали с title «Naruto», после точного матчинга AniLiberty/AniStar давали UNKNOWN; Anixart хардкодил «Наруто»). `LiveSourceAuditTest` picker-проба тоже переведена на «Ковбой Бибоп» + алиас; `SourceHealthProbeAccuracyTest` +1 offline-тест.
+- Live health: ANILIBERTY, ANISTAR, SHIKIMORI, KODIK, ANILIB, ANIXART — HEALTHY; все 6 аниме picker-проб OK.
+
+### Multi-title live-аудиты (opt-in, в обычных тестах skipped)
+
+- `LiveAnimeMultiTitleAuditTest` (`KINO_LIVE_MULTI_AUDIT=1`): 6 аниме-источников × 6 тайтлов (Ковбой Бибоп, Наруто, Атака титанов, Тетрадь смерти, SAO, FMAB); каждый запуск — `fetchSourceMedia` → `resolveStream(ep=1)` → реальная проверка HLS media-playlist + первого сегмента Range 0-1023 (или MP4 Range 0-2047). Итог: KODIK 6/6, ANIXART 6/6, ANILIB 5/6, ANILIBERTY 4/6, ANISTAR 4/6, SHIKIMORI 3/6; пустые — легитимное отсутствие/лицензия/неподдерживаемые внешние площадки, не таймауты. Отчёт: `app/build/reports/live-anime-multi-title-audit.json`.
+- `LiveMovieMultiTitleAuditTest` (`KINO_LIVE_MULTI_AUDIT=1`): 9 кино-источников + VEOVEO на 9 тайтлах (Матрица 301, Начало 447301, Интерстеллар 258687, Побег из Шоушенка 326, Семь самураев 332, Тёмный рыцарь 111543, Бойцовский клуб 361, Иван Васильевич меняет профессию 42664, Джентльмены удачи 44386; HDREZKA — 3 тайтла). Итог: RUTUBE 9/9 PLAYABLE; COLLAPS 7/9 (один внешний HTTP 422 rate-limit `api.ortified.ws`, один kp=332 — JVM-ограничение PSL/asset, в Android доступно; в production-логике багов нет); VIDEOHUB 6/9 PLAYABLE, 3 отсутствуют в каталоге (`items=0`); KODIK 3/9 PLAYABLE (`332`, `42664`, `44386`), остальные 6 отсутствуют в Kodik API (`total=0`), без таймаутов; ALLOHA 9/9 каталог/озвучки OK, поток только Android WebView (в JVM `CATALOG_ONLY`); TURBO 9/9 `REGION_RESTRICTED` (embed 403); VOIDBOOST 9/9 `REGION_RESTRICTED` (403/TLS); HDREZKA 3/3 `REGION_RESTRICTED` (парсер корректен, CDN `stream.voidboost.one` 404 с текущего egress-IP); VIDEOCDN 9/9 ERROR (DNS/403, API мёртв); VEOVEO `DISABLED`. Реальных багов movie-логики не найдено. Отчёт: `app/build/reports/live-movie-multi-title-audit.json`.
+- Итоговая live-сводка health 22 источников (23.12.2026): `HEALTHY=12, DEGRADED=2 (SMARTHARD, TURBO), UNAVAILABLE=5 (COLLAPS — временный внешний 422 api.ortified.ws, VOIDBOOST, 3 18+ таймаута), REGION_RESTRICTED=1 (HDREZKA), AUTH_REQUIRED=1 (VIDEOCDN), INCOMPATIBLE=1 (HENTAI_HENTAIZ), UNKNOWN=0`; picker-пробы: 9 OK / 1 ожидаемый UNAVAILABLE (Kodik kp=301 `NO_MATCHING_RESULTS`) / 1 SKIPPED (Collaps из-за внешнего 422). Collaps внешний 422 — транзиентный WAF/rate-limit после объёмного аудита, не баг парсера.

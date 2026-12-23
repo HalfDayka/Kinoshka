@@ -2,8 +2,10 @@ package hd.kinoshka.app.data.source
 
 import hd.kinoshka.app.data.model.EpisodeSkips
 import hd.kinoshka.app.data.model.SkipRange
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -218,5 +220,77 @@ class AniLibertyFixtureTest {
         val broken = fixture("release_broken.json")
         assertNull(AnimeStreamResolver.parseAniLibertyRelease(broken, "broken-fixture", "Broken"))
         assertNull(AnimeStreamResolver.parseAniLibertyRelease(broken, null, null))
+    }
+
+    @Test
+    fun `release matching rejects another shikimori id even on title containment`() {
+        val list = JSONArray()
+            .put(
+                JSONObject()
+                    .put("id", 413)
+                    .put("alias", "naruto-shippuuden")
+                    .put("type", JSONObject().put("value", "TV"))
+                    .put(
+                        "name",
+                        JSONObject()
+                            .put("main", "Наруто Ураганные хроники")
+                            .put("english", "Naruto: Shippuuden")
+                    )
+                    .put("shikimori", JSONObject().put("id", 1735))
+                    .put("episodes", JSONArray())
+            )
+            .put(
+                JSONObject()
+                    .put("id", 8443)
+                    .put("alias", "cowboy-bebop")
+                    .put("type", JSONObject().put("value", "TV"))
+                    .put(
+                        "name",
+                        JSONObject()
+                            .put("main", "Ковбой Бибоп")
+                            .put("english", "Cowboy Bebop")
+                    )
+                    .put("shikimori", JSONObject().put("id", 1))
+                    .put("episodes", JSONArray())
+            )
+        val text = list.toString()
+
+        // "Наруто" (20) must not fall back to the sequel release (1735) by title substring.
+        assertNull(AnimeStreamResolver.parseAniLibertyRelease(text, "наруто", "Наруто", 20))
+        // Exact shikimori id wins regardless of query/title.
+        assertEquals(
+            "naruto-shippuuden",
+            AnimeStreamResolver.parseAniLibertyRelease(text, null, "Наруто", 1735)?.optString("alias")
+        )
+        assertEquals(
+            "cowboy-bebop",
+            AnimeStreamResolver.parseAniLibertyRelease(text, "cowboy-bebop", "Ковбой Бибоп", 1)?.optString("alias")
+        )
+
+        // Releases without a shikimori block still match by title (older payload tolerance).
+        val legacy = JSONArray().put(
+            JSONObject()
+                .put("id", 7)
+                .put("alias", "legacy-release")
+                .put("name", JSONObject().put("main", "Старый релиз"))
+                .put("episodes", JSONArray())
+        )
+        assertEquals(
+            "legacy-release",
+            AnimeStreamResolver.parseAniLibertyRelease(legacy.toString(), null, "Старый релиз", 99)
+                ?.optString("alias")
+        )
+    }
+
+    @Test
+    fun `host response usability accepts empty catalog and rejects non api bodies`() {
+        assertTrue(AnimeStreamResolver.isAniLibertyResponseUsable("[]"))
+        assertTrue(AnimeStreamResolver.isAniLibertyResponseUsable("""{"data":[],"meta":{}}"""))
+        assertTrue(AnimeStreamResolver.isAniLibertyResponseUsable("""{"data":{"id":1,"episodes":[]}}"""))
+        assertFalse(AnimeStreamResolver.isAniLibertyResponseUsable(null))
+        assertFalse(AnimeStreamResolver.isAniLibertyResponseUsable(""))
+        assertFalse(AnimeStreamResolver.isAniLibertyResponseUsable("null"))
+        assertFalse(AnimeStreamResolver.isAniLibertyResponseUsable("{}"))
+        assertFalse(AnimeStreamResolver.isAniLibertyResponseUsable("<html>blocked</html>"))
     }
 }
