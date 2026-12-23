@@ -36,6 +36,9 @@ class KinoPendingMovieController(
       return
     }
     PendingMovieRequestStore.remove(kpId)
+    // UI-only snapshot of the tapped picker row: paint the correct voiceover/quality pills
+    // before the background resolve starts. No playback/network/usage side effects here.
+    launch.preview?.let { activity.applyPendingMoviePreview(it) }
     activity.pendingMovieViewModel.onPendingRetry = {
       activity.resetStreamLoadRetries()
       retry(launch, isRetry = true)

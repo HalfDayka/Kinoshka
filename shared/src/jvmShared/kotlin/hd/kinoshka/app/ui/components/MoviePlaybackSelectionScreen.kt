@@ -98,9 +98,12 @@ import hd.kinoshka.app.data.model.MoviePlaybackRequest
 import hd.kinoshka.app.data.model.MoviePickerResult
 import hd.kinoshka.app.data.model.MovieSeriesPlaybackContext
 import hd.kinoshka.app.data.model.MovieStreamResult
+import hd.kinoshka.app.data.model.PendingMoviePreview
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.model.SeasonItem
+import hd.kinoshka.app.data.model.buildPendingMoviePreview
 import hd.kinoshka.app.data.model.canonicalSeriesEpisodes
+import hd.kinoshka.app.data.model.pendingMoviePreviewTranslationId
 import hd.kinoshka.app.data.model.qualityBadgeLabel
 import hd.kinoshka.app.data.diagnostics.PlaybackAttemptOutcome
 import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
@@ -357,9 +360,10 @@ fun MoviePlaybackSelectionScreen(
      * PENDING_MOVIE host: hand the player a resolver for the exact source/dub/episode the user
      * tapped instead of extracting the stream inline. The picker closes immediately and the
      * player's own loading overlay covers the resolve; null keeps the inline resolve (desktop
-     * and cast need the finished stream before they can start).
+     * and cast need the finished stream before they can start). The second argument is the
+     * UI-only preview of the tapped row so the player renders the right pills before resolve.
      */
-    onDeferredPlay: ((suspend () -> MoviePickerResult?) -> Unit)? = null,
+    onDeferredPlay: (((suspend () -> MoviePickerResult?), PendingMoviePreview?) -> Unit)? = null,
     onMovieSelected: (MoviePickerResult) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -1234,18 +1238,22 @@ fun MoviePlaybackSelectionScreen(
             val parsesSnapshot = latestDirectParses.value
             val optionsSnapshot = latestAllOptions.value
             val settledSnapshot = latestAllSettled.value
-            deferredHost {
-                resolvePickWithRetries(
-                    request = requestSnapshot,
-                    kodikCandidates = candidatesSnapshot,
-                    directParses = parsesSnapshot,
-                    allOptions = optionsSnapshot,
-                    settled = settledSnapshot,
-                    option = option,
-                    season = season,
-                    number = number,
-                )
-            }
+            val preview = pendingPreviewForOption(option, season, number, showEpisodes)
+            deferredHost(
+                {
+                    resolvePickWithRetries(
+                        request = requestSnapshot,
+                        kodikCandidates = candidatesSnapshot,
+                        directParses = parsesSnapshot,
+                        allOptions = optionsSnapshot,
+                        settled = settledSnapshot,
+                        option = option,
+                        season = season,
+                        number = number,
+                    )
+                },
+                preview
+            )
             resolveError = null
             onDismissRequest()
             return
@@ -2019,8 +2027,65 @@ private fun buildQomLists(
  * а общий DDBB-тип прятал провайдера.
  */
 private fun qomTranslationId(opt: MoviePickerOption): String =
-    if (opt.sourceId == PlaybackSources.KODIK) opt.translationId
-    else "${opt.sourceId}|${opt.dubTitle}"
+    pendingMoviePreviewTranslationId(opt.sourceId, opt.translationId, opt.dubTitle, isSeries = false)
+
+/**
+ * UI-only preview of a tapped picker row for the PENDING_MOVIE player. Mirrors the data
+ * resolveMoviePick would serve (ladders only when known before resolve) so the player pills
+ * stop flickering; Kodik ladders appear only after HLS extraction, so they stay empty.
+ */
+private fun pendingPreviewForOption(
+    option: MoviePickerOption,
+    season: Int,
+    number: Int,
+    isSeries: Boolean
+): PendingMoviePreview {
+    val qualities: Map<String, String> = when {
+        option.sourceId == PlaybackSources.KODIK -> emptyMap()
+        isSeries -> {
+            val selected = option.episodes.firstOrNull { it.season == season && it.number == number }
+                ?: option.episodes.firstOrNull()
+            selected?.ladder?.takeIf { it.isNotEmpty() }
+                ?: selected?.url?.takeIf { it.isNotBlank() }?.let { mapOf("Auto" to it) }.orEmpty()
+        }
+        else -> {
+            val targetUrl = option.movieUrls.firstOrNull() ?: option.episodes.firstOrNull()?.url
+            val pe = option.episodes.firstOrNull { it.url == targetUrl } ?: option.episodes.firstOrNull()
+            pe?.ladder?.takeIf { it.isNotEmpty() }
+                ?: targetUrl?.let { mapOf("Auto" to it) }.orEmpty()
+        }
+    }
+    if (isSeries) {
+        val selected = option.episodes.firstOrNull { it.season == season && it.number == number }
+            ?: option.episodes.firstOrNull()
+        return buildPendingMoviePreview(
+            sourceId = option.sourceId,
+            rawTranslationId = option.translationId,
+            rawDubTitle = option.dubTitle,
+            isSeries = true,
+            season = selected?.season ?: season,
+            episode = selected?.number ?: number,
+            episodeTitle = selected?.title,
+            episodes = option.episodes.map {
+                AnimeEpisode(
+                    number = it.season * 100_000 + it.number,
+                    title = it.title,
+                    link = it.url,
+                    season = it.season
+                )
+            },
+            seasons = option.episodes.map { it.season }.distinct().sorted(),
+            qualities = qualities
+        )
+    }
+    return buildPendingMoviePreview(
+        sourceId = option.sourceId,
+        rawTranslationId = option.translationId,
+        rawDubTitle = option.dubTitle,
+        isSeries = false,
+        qualities = qualities
+    )
+}
 
 private fun sourceRankForPicker(sourceId: String): Int = when (sourceId) {
     PlaybackSources.TURBO -> 0

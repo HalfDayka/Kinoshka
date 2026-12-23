@@ -59,6 +59,7 @@ import hd.kinoshka.app.data.model.MovieEpisodeRef
 import hd.kinoshka.app.data.model.MoviePlaybackFailure
 import hd.kinoshka.app.data.model.MovieStreamResult
 import hd.kinoshka.app.data.model.NativePlaybackMode
+import hd.kinoshka.app.data.model.PendingMoviePreview
 import hd.kinoshka.app.data.model.PendingMovieRequestStore
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.playback.MovieNativeLauncher
@@ -72,6 +73,7 @@ import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.DdbbStreamResolver
 import hd.kinoshka.app.data.source.WebmasterStreamSources
 import hd.kinoshka.app.data.source.MovieStreamResolver
+import hd.kinoshka.app.data.source.PlaybackSources
 import hd.kinoshka.app.data.source.ShikimoriVideoApi
 import hd.kinoshka.app.data.source.SourceErrorCode
 import hd.kinoshka.app.data.source.SourceFailure
@@ -1184,6 +1186,45 @@ class PlayerActivity : CorePlayerActivity(), PlayerObserverHost {
     // тут же стартует на запомненном дубе. Без этого возврат к фильму каждый раз игнорировал
     // память воспроизведения, и её затирала launch-запись дефолтной строки выше.
     startQomOnRememberedDub(translations)
+  }
+
+  /**
+   * UI-only preview of the movie-picker row the user tapped, applied before the background
+   * PENDING_MOVIE resolve starts so the voiceover pill and quality/rank pill render the chosen
+   * dub immediately instead of the generic controls. Must run on the main thread. Touches only
+   * UI state: no playback, network, usage memory, watchdog or callbacks.
+   */
+  internal fun applyPendingMoviePreview(preview: PendingMoviePreview) {
+    check(Looper.myLooper() == Looper.getMainLooper()) {
+      "applyPendingMoviePreview must be called on the main thread"
+    }
+    pendingPickerTranslationId = preview.translationId
+    val translation = FlatTranslation(
+      source = PlaybackSources.animeSourceTypeFor(preview.sourceId),
+      translationId = preview.translationId,
+      title = preview.dubTitle,
+      type = preview.dubType,
+      episodes = emptyList(),
+    )
+    val currentEpisodeKey = if (preview.isSeries) {
+      preview.season?.let { s -> preview.episode?.let { e -> s * 100_000 + e } }
+    } else {
+      null
+    }
+    featureViewModel.setAnimeData(
+      episodes = if (preview.isSeries) preview.episodes else emptyList(),
+      translations = listOf(translation),
+      currentEpisode = currentEpisodeKey,
+      currentTranslationId = preview.translationId,
+      qualities = preview.qualities,
+      currentQuality = "Auto",
+    )
+    featureViewModel.setAnimeSeasons(
+      seasons = if (preview.isSeries) preview.seasons else emptyList(),
+      current = if (preview.isSeries) preview.season else null,
+    )
+    featureViewModel.setAutoQualityRungHint(preview.autoRungHint)
+    featureViewModel.setPendingResolveError(null)
   }
 
   /**

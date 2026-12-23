@@ -1584,14 +1584,15 @@ fun DetailsScreen(
                         // готовым URL (как у аниме). PENDING-хэндофф на телевизоре
                         // оставлял плеер на пустом потоке, если резолв задерживался.
                         onDeferredPlay = if (!tvLayout && item.kinopoiskId > 0 && onOpenNativePlayer != null) {
-                            { resolveSelection ->
+                            { resolveSelection, preview ->
                                 val filmTitle = item.nameRu ?: item.nameOriginal ?: "Фильм"
                                 hd.kinoshka.app.data.model.PendingMovieRequestStore.put(
                                     item.kinopoiskId,
                                     hd.kinoshka.app.data.model.PendingMovieRequestStore.PendingMovieLaunch(
                                         request = movieRequest,
                                         displayTitle = filmTitle,
-                                        resolveSelection = resolveSelection
+                                        resolveSelection = resolveSelection,
+                                        preview = preview
                                     )
                                 )
                                 onOpenNativePlayer.invoke(

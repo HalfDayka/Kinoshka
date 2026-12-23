@@ -2,6 +2,8 @@ package hd.kinoshka.app.data.model
 
 import hd.kinoshka.app.data.local.UserFilmProfile
 import hd.kinoshka.app.data.local.UserFilmStatus
+import hd.kinoshka.app.data.playback.MovieNativeLauncher
+import hd.kinoshka.app.data.source.PlaybackSources
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -182,6 +184,31 @@ data class MoviePickerResult(
 )
 
 /**
+ * UI-only snapshot of the picker row the user tapped, built before the deferred resolve starts.
+ * The player renders the correct voiceover/quality pills immediately while the background
+ * resolver still works; it carries no playback/network state and is overwritten by the final
+ * resolve setup.
+ */
+data class PendingMoviePreview(
+    val sourceId: String,
+    /** Final player row id: Kodik movie = raw option.translationId; direct movie = "SOURCE|rawDubTitle"; series (Kodik or direct) = raw option.translationId/dubId. */
+    val translationId: String,
+    /** Display dub name already passed through MovieNativeLauncher.splitDubTrack. */
+    val dubTitle: String,
+    val dubType: String = "voice",
+    /** Quality ladder of the selected episode/movie if known before resolve. */
+    val qualities: Map<String, String> = emptyMap(),
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null,
+    /** Series preview episodes: AnimeEpisode(number = season*100_000 + number, title, link, season). Empty for movies. */
+    val episodes: List<AnimeEpisode> = emptyList(),
+    val seasons: List<Int> = emptyList(),
+    val autoRungHint: String? = null,
+    val isSeries: Boolean = false
+)
+
+/**
  * Process-local handoff for PENDING_MOVIE launches: the player activity opens before any
  * stream exists, so the resolve request (titles/ids/kind) travels through this map instead
  * of the intent; the intent carries only the kinopoisk lookup id. Removed on consume.
@@ -196,6 +223,11 @@ object PendingMovieRequestStore {
          * resolve through MovieNativeLauncher.
          */
         val resolveSelection: (suspend () -> MoviePickerResult?)? = null,
+        /**
+         * UI-only picker snapshot shown immediately while [resolveSelection] runs. Null keeps
+         * classic PENDING/desktop launches unchanged.
+         */
+        val preview: PendingMoviePreview? = null
     )
 
     private val launches = java.util.concurrent.ConcurrentHashMap<Int, PendingMovieLaunch>()
@@ -210,6 +242,67 @@ object PendingMovieRequestStore {
     fun remove(kinopoiskId: Int) {
         if (kinopoiskId > 0) launches.remove(kinopoiskId)
     }
+}
+
+/** Final player row id for a movie/series pick; mirrors buildQomLists/resolveMoviePick. */
+fun pendingMoviePreviewTranslationId(
+    sourceId: String,
+    rawTranslationId: String,
+    rawDubTitle: String,
+    isSeries: Boolean
+): String = when {
+    isSeries -> rawTranslationId
+    sourceId == PlaybackSources.KODIK -> rawTranslationId
+    else -> "$sourceId|$rawDubTitle"
+}
+
+private fun isPlayablePendingMovieUrl(url: String): Boolean =
+    url.startsWith("http") || url.startsWith("edl://")
+
+/**
+ * Mirrors KinoQualityController.autoQualityRungUrl + updateAutoRungHint so the previewed
+ * "Auto · <rung>" pill matches the rung the resolver will serve. Never fabricates a rung
+ * for an empty or Auto-only ladder.
+ */
+fun pendingMoviePreviewAutoRungHint(qualities: Map<String, String>): String? {
+    val preferredUrl = QUALITY_PREFERENCE_DESC.firstNotNullOfOrNull { q ->
+        qualities[q]?.takeIf(::isPlayablePendingMovieUrl)
+    } ?: qualities.entries
+        .filter { it.key != "Auto" }
+        .sortedByDescending { it.key.removeSuffix("p").toIntOrNull() ?: 0 }
+        .firstOrNull { isPlayablePendingMovieUrl(it.value) }
+        ?.value
+        ?: return null
+    return qualities.entries.firstOrNull { it.value == preferredUrl }?.key
+}
+
+fun buildPendingMoviePreview(
+    sourceId: String,
+    rawTranslationId: String,
+    rawDubTitle: String,
+    isSeries: Boolean,
+    season: Int? = null,
+    episode: Int? = null,
+    episodeTitle: String? = null,
+    episodes: List<AnimeEpisode> = emptyList(),
+    seasons: List<Int> = emptyList(),
+    qualities: Map<String, String> = emptyMap()
+): PendingMoviePreview {
+    val (displayTitle, dubType) = MovieNativeLauncher.splitDubTrack(rawDubTitle)
+    return PendingMoviePreview(
+        sourceId = sourceId,
+        translationId = pendingMoviePreviewTranslationId(sourceId, rawTranslationId, rawDubTitle, isSeries),
+        dubTitle = displayTitle,
+        dubType = dubType,
+        qualities = qualities,
+        season = if (isSeries) season else null,
+        episode = if (isSeries) episode else null,
+        episodeTitle = if (isSeries) episodeTitle else null,
+        episodes = if (isSeries) episodes else emptyList(),
+        seasons = if (isSeries) seasons else emptyList(),
+        autoRungHint = pendingMoviePreviewAutoRungHint(qualities),
+        isSeries = isSeries
+    )
 }
 
 /**
