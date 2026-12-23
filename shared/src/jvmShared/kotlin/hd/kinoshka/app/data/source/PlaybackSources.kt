@@ -98,7 +98,7 @@ object PlaybackSources {
         ),
         PlaybackSourceInfo(
             VIDEOCDN, "VideoCDN",
-            "Публичный API VideoCDN больше не работает; источник оставлен для истории",
+            "Источник закрыт: публичный API VideoCDN больше не работает; оставлен для истории",
             setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.VIDEOCDN
         ),
         PlaybackSourceInfo(

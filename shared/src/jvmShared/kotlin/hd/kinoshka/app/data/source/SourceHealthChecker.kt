@@ -261,17 +261,43 @@ object SourceHealthChecker {
         val now = System.currentTimeMillis()
         val latency = (now - startMs).coerceAtLeast(0L)
         val prevSuccess = lastSuccessAt[id]
-        val health = SourceHealthEvaluator.fromStages(
+        val evaluatedStages = normalizeStagesForSource(id, stages.orEmpty())
+        var health = SourceHealthEvaluator.fromStages(
             id = id,
-            stages = stages.orEmpty(),
+            stages = evaluatedStages,
             latencyMs = latency,
             deep = deep,
             nowMs = now,
             lastSuccessAtMs = prevSuccess,
             messageOverride = messageOverride
         )
+        if (id == PlaybackSources.VIDEOCDN &&
+            health.status == SourceHealthStatus.UNAVAILABLE &&
+            messageOverride == null
+        ) {
+            health = health.copy(
+                message = SourceHealthEvaluator.sanitizeMessage(VIDEOCDN_UNAVAILABLE_MESSAGE)
+            )
+        }
         if (health.ok) lastSuccessAt[id] = now
         return health
+    }
+
+    /**
+     * Для закрытого VideoCDN любой сбой пробы нормализуется в нейтральный код:
+     * 401 закрытых зеркал — не приглашение авторизоваться, а недоступность;
+     * структурные/«не найдено» коды не должны давать INCOMPATIBLE/UNKNOWN.
+     */
+    private fun normalizeStagesForSource(
+        id: String,
+        stages: List<SourceStageResult>
+    ): List<SourceStageResult> {
+        if (id != PlaybackSources.VIDEOCDN) return stages
+        return stages.map { result ->
+            val failure = result.failure ?: return@map result
+            val code = videoCdnClosedFailureCode(failure.code)
+            if (code == failure.code) result else result.copy(failure = failure.copy(code = code))
+        }
     }
 
     private suspend fun checkLegacy(id: String, timeoutMs: Long, startMs: Long): SourceHealth {
@@ -1852,12 +1878,37 @@ object SourceHealthChecker {
 
     // ---- L0/L1/L2: VideoCDN / Voidboost ----
 
+    /** Публичный API VideoCDN закрыт: любой сбой пробы — UNAVAILABLE, не AUTH_REQUIRED. */
+    const val VIDEOCDN_UNAVAILABLE_MESSAGE =
+        "Недоступен: публичный API VideoCDN больше не работает"
+
+    /**
+     * Нормализует код сбоя пробы VideoCDN: 401 закрытого API — не приглашение
+     * авторизоваться, а недоступность; структурные/«не найдено» коды не должны
+     * превращать закрытый источник в INCOMPATIBLE/UNKNOWN.
+     */
+    fun videoCdnClosedFailureCode(code: SourceErrorCode): SourceErrorCode = when (code) {
+        SourceErrorCode.AUTH_REQUIRED,
+        SourceErrorCode.REGION_RESTRICTED -> SourceErrorCode.ACCESS_DENIED
+        SourceErrorCode.RESPONSE_FORMAT_CHANGED,
+        SourceErrorCode.PARSE_FAILED,
+        SourceErrorCode.UNSUPPORTED_FORMAT,
+        SourceErrorCode.INVALID_MANIFEST,
+        SourceErrorCode.TITLE_NOT_FOUND,
+        SourceErrorCode.TRANSLATION_NOT_FOUND,
+        SourceErrorCode.EPISODE_NOT_FOUND -> SourceErrorCode.STREAM_UNAVAILABLE
+        else -> code
+    }
+
     private suspend fun probeVideoCdnPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome =
         probeSourceParse(
             tracker = tracker,
             deep = deep,
             fallbackHosts = listOf("https://cdn.svetacdn.in/", "https://cdnmovies.net/"),
-            resolve = { WebmasterStreamSources.resolveVideoCdn(PROBE_KINOPOISK_ID) }
+            resolve = { WebmasterStreamSources.resolveVideoCdn(PROBE_KINOPOISK_ID) },
+            unavailableMessage = VIDEOCDN_UNAVAILABLE_MESSAGE,
+            unavailableOnEmptyParse = true,
+            failureCodeTransform = ::videoCdnClosedFailureCode
         )
 
     private suspend fun probeVoidboostPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome =
@@ -2553,8 +2604,15 @@ object SourceHealthChecker {
         tracker: StageTracker,
         deep: Boolean,
         fallbackHosts: List<String>,
-        resolve: suspend () -> DdbbStreamResolver.SourceParse?
+        resolve: suspend () -> DdbbStreamResolver.SourceParse?,
+        unavailableMessage: String? = null,
+        unavailableOnEmptyParse: Boolean = false,
+        failureCodeTransform: (SourceErrorCode) -> SourceErrorCode = { it }
     ): ProbeOutcome {
+        fun normalize(failure: SourceFailure): SourceFailure {
+            val code = failureCodeTransform(failure.code)
+            return if (code == failure.code) failure else failure.copy(code = code)
+        }
         val started = tracker.start(SourceStage.ENDPOINT)
         val parse = try {
             resolve()
@@ -2564,22 +2622,38 @@ object SourceHealthChecker {
             tracker.failed(
                 SourceStage.ENDPOINT,
                 started,
-                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
+                normalize(
+                    SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
+                )
             )
-            return ProbeOutcome()
+            return ProbeOutcome(messageOverride = unavailableMessage)
         }
         if (parse == null) {
             val failure = probeAnyHostFailure(tracker, SourceStage.ENDPOINT, fallbackHosts)
             if (failure != null) {
-                tracker.failed(SourceStage.ENDPOINT, started, failure)
-            } else {
-                tracker.passed(SourceStage.ENDPOINT, started)
-                val searchStart = tracker.start(SourceStage.SEARCH)
-                tracker.inconclusive(SourceStage.SEARCH, searchStart)
-                tracker.skipped(SourceStage.TRANSLATIONS)
-                tracker.skipped(SourceStage.EPISODES)
-                if (deep) skipDeep(tracker)
+                tracker.failed(SourceStage.ENDPOINT, started, normalize(failure))
+                return ProbeOutcome(messageOverride = unavailableMessage)
             }
+            if (unavailableOnEmptyParse) {
+                tracker.failed(
+                    SourceStage.ENDPOINT,
+                    started,
+                    normalize(
+                        SourceFailure(
+                            tracker.sourceId,
+                            SourceStage.ENDPOINT,
+                            SourceErrorCode.STREAM_UNAVAILABLE
+                        )
+                    )
+                )
+                return ProbeOutcome(messageOverride = unavailableMessage)
+            }
+            tracker.passed(SourceStage.ENDPOINT, started)
+            val searchStart = tracker.start(SourceStage.SEARCH)
+            tracker.inconclusive(SourceStage.SEARCH, searchStart)
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
             return ProbeOutcome()
         }
         tracker.passed(SourceStage.ENDPOINT, started)

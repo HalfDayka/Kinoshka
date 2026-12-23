@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.net.UnknownHostException
 
 /**
  * Offline-проверка точности классификации health-проб:
@@ -110,6 +112,110 @@ class SourceHealthProbeAccuracyTest {
             failed(SourceStage.MEDIA_DATA, failure404)
         )
         assertEquals(SourceHealthStatus.DEGRADED, SourceHealthEvaluator.evaluate(stages404))
+    }
+
+    @Test
+    fun `videocdn closed probe failures map to unavailable and never auth required`() {
+        val rawFailures = listOf(
+            SourceErrorClassifier.fromHttp(
+                PlaybackSources.VIDEOCDN,
+                SourceStage.ENDPOINT,
+                401
+            ),
+            SourceErrorClassifier.fromHttp(
+                PlaybackSources.VIDEOCDN,
+                SourceStage.ENDPOINT,
+                403
+            ),
+            SourceErrorClassifier.fromThrowable(
+                PlaybackSources.VIDEOCDN,
+                SourceStage.ENDPOINT,
+                UnknownHostException("cdn.svetacdn.in")
+            ),
+            SourceErrorClassifier.fromThrowable(
+                PlaybackSources.VIDEOCDN,
+                SourceStage.ENDPOINT,
+                IOException("network")
+            ),
+            SourceFailure(
+                PlaybackSources.VIDEOCDN,
+                SourceStage.ENDPOINT,
+                SourceErrorCode.STREAM_UNAVAILABLE
+            )
+        )
+        assertEquals(SourceErrorCode.AUTH_REQUIRED, rawFailures.first().code)
+
+        for (raw in rawFailures) {
+            val mapped = raw.copy(code = SourceHealthChecker.videoCdnClosedFailureCode(raw.code))
+            assertTrue(
+                "VIDEOCDN failure ${raw.code} must not stay AUTH_REQUIRED",
+                mapped.code != SourceErrorCode.AUTH_REQUIRED
+            )
+            val stages = listOf(failed(SourceStage.ENDPOINT, mapped))
+            assertEquals(
+                "VIDEOCDN failure ${raw.code} must be UNAVAILABLE",
+                SourceHealthStatus.UNAVAILABLE,
+                SourceHealthEvaluator.evaluate(stages)
+            )
+            val health = SourceHealthEvaluator.fromStages(
+                id = PlaybackSources.VIDEOCDN,
+                stages = stages,
+                latencyMs = 500L,
+                deep = true,
+                nowMs = 1_000L,
+                messageOverride = SourceHealthChecker.VIDEOCDN_UNAVAILABLE_MESSAGE
+            )
+            assertFalse(health.ok)
+            assertTrue(health.isProblem)
+            assertEquals(SourceHealthStatus.UNAVAILABLE, health.status)
+            assertEquals(
+                "Недоступен: публичный API VideoCDN больше не работает",
+                health.message
+            )
+            assertFalse(health.message.contains("http://", ignoreCase = true))
+            assertFalse(health.message.contains("https://", ignoreCase = true))
+            assertFalse(health.message.contains("token", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun `videocdn closed failure code keeps every error code unavailable`() {
+        for (code in SourceErrorCode.values()) {
+            val mapped = SourceHealthChecker.videoCdnClosedFailureCode(code)
+            assertTrue(
+                "VIDEOCDN $code must not map to AUTH_REQUIRED",
+                mapped != SourceErrorCode.AUTH_REQUIRED
+            )
+            assertTrue(
+                "VIDEOCDN $code must not map to REGION_RESTRICTED",
+                mapped != SourceErrorCode.REGION_RESTRICTED
+            )
+            val stages = listOf(
+                failed(
+                    SourceStage.ENDPOINT,
+                    SourceFailure(PlaybackSources.VIDEOCDN, SourceStage.ENDPOINT, mapped)
+                )
+            )
+            assertEquals(
+                "VIDEOCDN $code -> $mapped must be UNAVAILABLE",
+                SourceHealthStatus.UNAVAILABLE,
+                SourceHealthEvaluator.evaluate(stages)
+            )
+        }
+    }
+
+    @Test
+    fun `other sources keep auth required classification for 401`() {
+        for (id in listOf(
+            PlaybackSources.COLLAPS,
+            PlaybackSources.VOIDBOOST,
+            PlaybackSources.KODIK
+        )) {
+            val failure = SourceErrorClassifier.fromHttp(id, SourceStage.ENDPOINT, 401)
+            assertEquals(SourceErrorCode.AUTH_REQUIRED, failure.code)
+            val stages = listOf(failed(SourceStage.ENDPOINT, failure))
+            assertEquals(SourceHealthStatus.AUTH_REQUIRED, SourceHealthEvaluator.evaluate(stages))
+        }
     }
 
     @Test
