@@ -9,13 +9,32 @@ import hd.kinoshka.app.data.model.MoviePlaybackFailure
 import hd.kinoshka.app.data.model.MoviePlaybackRequest
 import hd.kinoshka.app.data.model.MovieStreamResult
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 object MovieStreamResolver {
     private const val TAG = "MovieStreamResolver"
+
+    /**
+     * Жёсткий общий бюджет одного холодного `loadCatalog`/`search` (10 с): id-запросы,
+     * title-эвристики и find-player делят один дедлайн, а сетевые вызовы Kodik отменяются
+     * по таймауту (OkHttp call.cancel), поэтому зависший хост не может держать кино-пикер.
+     */
+    const val CATALOG_BUDGET_MS = 10_000L
+
+    // Per-stage caps inside the shared budget. ID lookups are authoritative and run in
+    // parallel; title/find-player are heuristics that only start while enough budget remains.
+    private const val ID_LOOKUP_TIMEOUT_MS = 5_000L
+    private const val TITLE_LOOKUP_TIMEOUT_MS = 3_000L
+    private const val TITLE_MIN_REMAINING_MS = 1_500L
+    private const val FIND_PLAYER_TIMEOUT_MS = 4_000L
+    private const val FIND_PLAYER_MIN_REMAINING_MS = 3_000L
 
     private data class CatalogCacheEntry(
         val candidates: List<KodikMovieCandidate>,
@@ -34,9 +53,11 @@ object MovieStreamResolver {
     ).joinToString("|")
 
     suspend fun loadCatalog(request: MoviePlaybackRequest): MovieCatalogResult = withContext(Dispatchers.IO) {
+        val catalogStarted = System.currentTimeMillis()
         val cacheKey = catalogCacheKey(request)
         catalogCache[cacheKey]?.let { entry ->
             if (System.currentTimeMillis() - entry.timestamp < CATALOG_TTL_MS) {
+                KLog.d(TAG, "Catalog cache hit in ${System.currentTimeMillis() - catalogStarted}ms")
                 return@withContext MovieCatalogResult.Available(entry.candidates)
             }
             catalogCache.remove(cacheKey)
@@ -46,11 +67,24 @@ object MovieStreamResolver {
         if (result is MovieCatalogResult.Available) {
             catalogCache[cacheKey] = CatalogCacheEntry(result.candidates, System.currentTimeMillis())
         }
+        KLog.d(
+            TAG,
+            "Catalog loaded in ${System.currentTimeMillis() - catalogStarted}ms available=${result is MovieCatalogResult.Available}"
+        )
         result
     }
 
     private suspend fun loadCatalogInternal(request: MoviePlaybackRequest): MovieCatalogResult = withContext(Dispatchers.IO) {
-        val searchResults = search(request)
+        val budget = MovieSearchBudget(CATALOG_BUDGET_MS)
+        // Safety net for anything that manages to ignore the per-stage timeouts: the OkHttp
+        // calls are cancellable, so withTimeoutOrNull really stops the cascade at the deadline.
+        val searchResults = withTimeoutOrNull(budget.remainingMs().coerceAtLeast(1L)) {
+            search(request, budget)
+        } ?: SearchResults(
+            raw = emptyList(),
+            accepted = emptyList(),
+            failure = AnimeStreamResolver.KodikSearchFailure.NETWORK
+        )
         if (searchResults.raw.isEmpty()) {
             val failure = when (searchResults.failure) {
                 AnimeStreamResolver.KodikSearchFailure.PROVIDER -> MoviePlaybackFailure.PROVIDER_ERROR
@@ -150,7 +184,7 @@ object MovieStreamResolver {
         val failure: AnimeStreamResolver.KodikSearchFailure = AnimeStreamResolver.KodikSearchFailure.NONE
     )
 
-    private suspend fun search(request: MoviePlaybackRequest): SearchResults {
+    private suspend fun search(request: MoviePlaybackRequest, budget: MovieSearchBudget): SearchResults {
         val allRaw = mutableListOf<JSONObject>()
         val allAccepted = mutableListOf<KodikMovieCandidate>()
         var failure = AnimeStreamResolver.KodikSearchFailure.NONE
@@ -167,28 +201,59 @@ object MovieStreamResolver {
         // Both ID lookups are authoritative, so run both — but CONCURRENTLY: they are independent,
         // and serially paying two full token×base cascades doubled the catalog latency for every
         // title the first lookup could not serve (live-action series like The Boys among them).
-        val idBatches: List<Pair<AnimeStreamResolver.KodikMovieSearchResult, KodikMovieParser.MatchOrigin>> =
-            kotlinx.coroutines.coroutineScope {
-                val byKp = async {
+        // Each lookup is bounded by the per-lookup cap AND the shared deadline; the first batch
+        // that yields accepted candidates cancels the other lookup so a hanging call cannot
+        // delay an already usable movie.
+        val idTimeoutMs = budget.capRemaining(ID_LOOKUP_TIMEOUT_MS)
+        if (idTimeoutMs > 0) {
+            val outcomes = Channel<Pair<AnimeStreamResolver.KodikMovieSearchResult, KodikMovieParser.MatchOrigin>>(Channel.UNLIMITED)
+            coroutineScope {
+                val jobs = buildList {
                     request.kinopoiskId?.takeIf { it > 0 }?.let { id ->
-                        AnimeStreamResolver.kodikSearchMovieByKinopoiskId(id) to KodikMovieParser.MatchOrigin.KINOPOISK_ID
+                        add(async {
+                            val result = timedMovieLookup(idTimeoutMs) {
+                                AnimeStreamResolver.kodikSearchMovieByKinopoiskId(id)
+                            }
+                            outcomes.trySend(result to KodikMovieParser.MatchOrigin.KINOPOISK_ID)
+                        })
                     }
-                }
-                val byImdb = async {
                     KodikMovieParser.normalizeImdb(request.imdbId)?.let { imdb ->
-                        AnimeStreamResolver.kodikSearchMovieByImdbId(imdb) to KodikMovieParser.MatchOrigin.IMDB_ID
+                        add(async {
+                            val result = timedMovieLookup(idTimeoutMs) {
+                                AnimeStreamResolver.kodikSearchMovieByImdbId(imdb)
+                            }
+                            outcomes.trySend(result to KodikMovieParser.MatchOrigin.IMDB_ID)
+                        })
                     }
                 }
-                listOfNotNull(byKp.await(), byImdb.await())
+                try {
+                    for (i in jobs.indices) {
+                        val outcome = withTimeoutOrNull(budget.remainingMs().coerceAtLeast(1L)) {
+                            outcomes.receive()
+                        } ?: break
+                        evaluate(outcome.first, outcome.second)
+                        if (allAccepted.isNotEmpty()) break
+                    }
+                } finally {
+                    jobs.forEach { it.cancel() }
+                    outcomes.close()
+                }
             }
-        idBatches.forEach { (result, origin) -> evaluate(result, origin) }
+        }
         // Title queries are heuristic and cost one request each: only spend them when the
-        // authoritative lookups produced nothing, and cap the variants — the ddbb race covers
-        // titles Kodik's fuzzy search would only find deep into the list anyway.
+        // authoritative lookups produced nothing, cap the variants and stop as soon as one
+        // returns an accepted row. The ddbb race covers titles Kodik's fuzzy search would
+        // only find deep into the list anyway.
         if (allAccepted.isEmpty()) {
-            request.titles.distinctBy(KodikMovieParser::normalizeTitle).take(3).forEach { title ->
+            for (title in request.titles.distinctBy(KodikMovieParser::normalizeTitle).take(3)) {
+                if (allAccepted.isNotEmpty()) break
+                if (!budget.canStartFallback(TITLE_MIN_REMAINING_MS)) break
+                val timeoutMs = budget.capRemaining(TITLE_LOOKUP_TIMEOUT_MS)
+                if (timeoutMs <= 0) break
                 evaluate(
-                    AnimeStreamResolver.kodikSearchMovieByTitle(title),
+                    timedMovieLookup(timeoutMs) {
+                        AnimeStreamResolver.kodikSearchMovieByTitle(title)
+                    },
                     KodikMovieParser.MatchOrigin.TITLE
                 )
             }
@@ -196,21 +261,54 @@ object MovieStreamResolver {
         // Last resort: kodik.info/find-player consults Kodik's site DB directly and serves rows
         // the public API hides (some live-action series index under ids the API search never
         // returns). The scraped player link is trusted — the provider itself joined it to our id.
-        if (allAccepted.isEmpty()) {
+        // Skip it when the remaining deadline cannot cover at least one short site round-trip.
+        if (allAccepted.isEmpty() && budget.canStartFallback(FIND_PLAYER_MIN_REMAINING_MS)) {
             request.kinopoiskId?.takeIf { it > 0 }?.let { kpId ->
-                val found = AnimeStreamResolver.kodikFindPlayerByExternalId("kinopoisk_id", kpId)
-                KLog.d(TAG, "find-player fallback for kp=$kpId: ${found?.optString("link")?.take(80) ?: "null"}")
-                evaluate(
-                    AnimeStreamResolver.KodikMovieSearchResult(
-                        items = listOfNotNull(found),
-                        failure = AnimeStreamResolver.KodikSearchFailure.NONE
-                    ),
-                    KodikMovieParser.MatchOrigin.KINOPOISK_ID
-                )
+                val timeoutMs = budget.capRemaining(FIND_PLAYER_TIMEOUT_MS)
+                if (timeoutMs > 0) {
+                    val found = try {
+                        withTimeoutOrNull(timeoutMs) {
+                            AnimeStreamResolver.kodikFindPlayerByExternalId("kinopoisk_id", kpId)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        null
+                    }
+                    if (found != null) {
+                        evaluate(
+                            AnimeStreamResolver.KodikMovieSearchResult(
+                                items = listOf(found),
+                                failure = AnimeStreamResolver.KodikSearchFailure.NONE
+                            ),
+                            KodikMovieParser.MatchOrigin.KINOPOISK_ID
+                        )
+                    }
+                }
             }
         }
+        KLog.d(
+            TAG,
+            "search done in ${budget.elapsedMs()}ms raw=${allRaw.size} accepted=${allAccepted.size} failure=$failure"
+        )
         // rank() applies distinctBy(candidateKey), so merging batches cannot duplicate references.
         return SearchResults(allRaw, KodikMovieParser.rank(request, allAccepted), failure)
+    }
+
+    private suspend fun timedMovieLookup(
+        timeoutMs: Long,
+        block: suspend () -> AnimeStreamResolver.KodikMovieSearchResult
+    ): AnimeStreamResolver.KodikMovieSearchResult = try {
+        withTimeoutOrNull(timeoutMs) { block() }
+            ?: AnimeStreamResolver.KodikMovieSearchResult(
+                failure = AnimeStreamResolver.KodikSearchFailure.NETWORK
+            )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        AnimeStreamResolver.KodikMovieSearchResult(
+            failure = AnimeStreamResolver.KodikSearchFailure.NETWORK
+        )
     }
 
     private fun accept(
@@ -291,4 +389,29 @@ object MovieStreamResolver {
         }
         return MovieStreamResult.Unavailable(MoviePlaybackFailure.STREAM_EXTRACTION_FAILED)
     }
+}
+
+/**
+ * Общий дедлайн для этапов кино-поиска. Чистый helper (инжектируемые часы), чтобы
+ * тесты могли проверять остаток бюджета и гейты fallback-эвристик без сети.
+ */
+class MovieSearchBudget(
+    totalMs: Long,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L }
+) {
+    private val startedAtMs = nowMs()
+    private val deadlineAtMs = startedAtMs + totalMs.coerceAtLeast(0L)
+
+    fun elapsedMs(): Long = (nowMs() - startedAtMs).coerceAtLeast(0L)
+
+    fun remainingMs(): Long = (deadlineAtMs - nowMs()).coerceAtLeast(0L)
+
+    /** Хватает ли оставшегося времени, чтобы начинать ещё один запрос/эвристику. */
+    fun canStartFallback(minRemainingMs: Long): Boolean {
+        val remaining = remainingMs()
+        return remaining > 0L && remaining >= minRemainingMs.coerceAtLeast(0L)
+    }
+
+    /** Остаток, ограниченный сверху per-stage таймаутом. */
+    fun capRemaining(maxMs: Long): Long = minOf(remainingMs(), maxMs.coerceAtLeast(0L))
 }

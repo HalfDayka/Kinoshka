@@ -11,19 +11,27 @@ import hd.kinoshka.app.data.model.FlatTranslation
 import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.model.SkipRange
 import hd.kinoshka.app.data.model.qualityRank
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Base64
@@ -53,13 +61,22 @@ object AnimeStreamResolver {
         "https://kodik-api.com"
     )
 
-    private val ANILIBERTY_API = listOf(
+    // AniLiberty API (2026-12): основной живой хост — api.anilibria.app (ответ ~0.5 c из РФ).
+    // Прежние anilibria.top и api.anilibria.tv за Cloudflare и из РФ таймаутят, api.anilibria.pro —
+    // NXDOMAIN; старые хосты оставлены последними как фолбэк для других регионов.
+    internal val ANILIBERTY_API = listOf(
+        "https://api.anilibria.app",
         "https://anilibria.top",
-        "https://api.anilibria.pro",
         "https://api.anilibria.tv"
     )
 
-    // AnimeLib (animelib.org) — отдельный источник, НЕ путать с AniLiberty (anilibria.top, v1 API выше).
+    /** Актуальный публичный веб-хост AniLiberty (Referer/Origin, относительные URL). */
+    internal const val ANILIBERTY_WEB_BASE = "https://anilibria.app"
+
+    /** Referer/Origin для API, плеера и торрентов AniLiberty. */
+    internal const val ANILIBERTY_REFERER = "https://anilibria.app/"
+
+    // AnimeLib (animelib.org) — отдельный источник, НЕ путать с AniLiberty (anilibria.app, v1 API выше).
     // Старый домен anilib.me закрыт в РФ на TLS-уровне, зеркала anilib.top/anilib.club мертвы,
     // а сам сайт переехал на animelib.org. Его Cloudflare WAF гео-блокирует РФ, но API-домен
     // api.animelib.org живёт на DDoS-Guard и отвечает (проверено 2026-08).
@@ -98,14 +115,14 @@ object AnimeStreamResolver {
             .build()
     }
 
-    /** Short-timeout client for the black-holed Kodik API; 25s read timeouts made one probe
-     *  take longer than the whole picker budget. */
+    /** Short-timeout cancellable client for the black-holed Kodik API and site mirror probes;
+     * 25s read timeouts made one lookup outlive the whole movie-picker budget. */
     private val kodikClient by lazy {
         client.newBuilder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .writeTimeout(6, TimeUnit.SECONDS)
-            .callTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
             .build()
     }
 
@@ -494,6 +511,7 @@ object AnimeStreamResolver {
             .writeTimeout(3, TimeUnit.SECONDS)
             .callTimeout(4, TimeUnit.SECONDS)
             .build()
+        val started = System.currentTimeMillis()
         val ok = runCatching {
             val request = Request.Builder()
                 .url("https://kodik-api.com/")
@@ -502,6 +520,7 @@ object AnimeStreamResolver {
                 .build()
             probeClient.newCall(request).execute().use { true }
         }.getOrDefault(false)
+        KLog.d(TAG, "[Kodik] API probe ok=$ok in ${System.currentTimeMillis() - started}ms")
         kodikHttpOk = ok
         if (ok) {
             kodikHttpOkAt = now
@@ -1731,14 +1750,14 @@ object AnimeStreamResolver {
             quality = qualities.entries.firstOrNull { it.value == url }?.key ?: "Auto",
             headers = mapOf(
                 "User-Agent" to USER_AGENT,
-                "Referer" to "https://anilibria.top/",
-                "Origin" to "https://anilibria.top"
+                "Referer" to ANILIBERTY_REFERER,
+                "Origin" to ANILIBERTY_WEB_BASE
             )
         )
     }
 
     private suspend fun resolveAniLibertyExternalPlayer(fallbackUrl: String): AnimeMediaStream? = withContext(Dispatchers.IO) {
-        val resolvedUrl = if (fallbackUrl.startsWith("//")) "https:$fallbackUrl" else absoluteUrl("https://anilibria.top/", fallbackUrl)
+        val resolvedUrl = if (fallbackUrl.startsWith("//")) "https:$fallbackUrl" else absoluteUrl("$ANILIBERTY_WEB_BASE/", fallbackUrl)
         
         // Handle Kodik mirrors directly if possible
         if (resolvedUrl.contains("kodik") || resolvedUrl.contains("aniqit") || resolvedUrl.contains("adsterratechnology") || resolvedUrl.contains("vsh.my")) {
@@ -1757,7 +1776,7 @@ object AnimeStreamResolver {
             }
         }
 
-        val html = get(resolvedUrl, referer = "https://anilibria.top/") ?: return@withContext null
+        val html = get(resolvedUrl, referer = ANILIBERTY_REFERER) ?: return@withContext null
         val direct = extractM3u8Links(html)
         val qualities = if (direct.isNotEmpty()) {
             direct
@@ -1879,14 +1898,25 @@ object AnimeStreamResolver {
             return@withContext cached
         }
 
-        val remote = runCatching {
-            val body = get("https://raw.githubusercontent.com/YaNesyTortiK/AnimeParsers/main/kdk_tokns/tokens.json")
+        val started = System.currentTimeMillis()
+        val remote = try {
+            val body = get(
+                "https://raw.githubusercontent.com/YaNesyTortiK/AnimeParsers/main/kdk_tokns/tokens.json",
+                httpClient = kodikClient
+            )
             if (body.isNullOrBlank()) emptyList() else parseKodikTokens(body)
-        }.getOrDefault(emptyList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            emptyList()
+        }
 
-        val tokens = (remote + KODIK_TOKEN_FALLBACKS).distinct()
+        // Fallback tokens go first: the fetched store is stale/invalid far too often, and a
+        // working token at the head avoids wasting a request on every dead entry.
+        val tokens = (KODIK_TOKEN_FALLBACKS + remote).distinct()
         kodikTokensCache = tokens
         kodikTokensLoadedAt = System.currentTimeMillis()
+        KLog.d(TAG, "[Kodik] tokens loaded: fallback=${KODIK_TOKEN_FALLBACKS.size} remote=${remote.size} in ${System.currentTimeMillis() - started}ms")
         tokens
     }
 
@@ -2186,7 +2216,7 @@ object AnimeStreamResolver {
                 candidateAliases.map { alias ->
                     async {
                         KLog.d(TAG, "[Aniliberty] findRelease: trying alias=\"$alias\" on $base")
-                        val summary = get("$base/api/v1/anime/releases/list?aliases=${enc(alias)}", referer = "https://anilibria.top/")
+                        val summary = get("$base/api/v1/anime/releases/list?aliases=${enc(alias)}", referer = ANILIBERTY_REFERER)
                             ?.let { parseAniLibertyRelease(it, alias, animeTitle) } ?: return@async null
                         fetchAniLibertyReleaseDetail(base, summary.optString("alias").ifBlank { summary.optInt("id").toString() })
                             ?.also {
@@ -2200,7 +2230,7 @@ object AnimeStreamResolver {
 
             if (animeTitle.isNotBlank()) {
                 KLog.d(TAG, "[Aniliberty] findRelease: free-text search \"$animeTitle\" on $base")
-                val summary = get("$base/api/v1/app/search/releases?query=${enc(animeTitle)}", referer = "https://anilibria.top/")
+                val summary = get("$base/api/v1/app/search/releases?query=${enc(animeTitle)}", referer = ANILIBERTY_REFERER)
                     ?.let { parseAniLibertyRelease(it, slugifyAnimeTitle(animeTitle), animeTitle) } ?: run {
                     KLog.d(TAG, "[Aniliberty] findRelease: free-text search returned nothing on $base")
                     continue
@@ -2218,7 +2248,7 @@ object AnimeStreamResolver {
     }
 
     private suspend fun fetchAniLibertyReleaseDetail(base: String, idOrAlias: String): JSONObject? {
-        val body = get("$base/api/v1/anime/releases/$idOrAlias", referer = "https://anilibria.top/") ?: return null
+        val body = get("$base/api/v1/anime/releases/$idOrAlias", referer = ANILIBERTY_REFERER) ?: return null
         return runCatching {
             val root = JSONObject(body)
             root.optJSONObject("data") ?: root
@@ -2416,34 +2446,70 @@ object AnimeStreamResolver {
         .trim()
         .replace(Regex("""\s+"""), " ")
 
+    /**
+     * Cancellable OkHttp execution: OkHttp's blocking `execute()` ignores coroutine
+     * cancellation, keeping a timed-out health/picker probe alive for the whole socket
+     * timeout. Enqueue + [invokeOnCancellation] cancels the call on coroutine timeout, and
+     * reading the body inside the callback keeps the cancellation hook active until done.
+     */
+    private suspend fun awaitOkHttpBody(
+        http: OkHttpClient,
+        request: Request
+    ): Pair<Int, String> = suspendCancellableCoroutine { cont ->
+        val call = http.newCall(request)
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val code = response.code
+                    val body = response.body?.string().orEmpty()
+                    if (cont.isActive) cont.resumeWith(Result.success(code to body))
+                } catch (e: Throwable) {
+                    if (cont.isActive) cont.resumeWith(Result.failure(e))
+                } finally {
+                    runCatching { response.close() }
+                }
+            }
+        })
+    }
+
     private suspend fun get(
         url: String,
         referer: String? = null,
         logTag: String? = null,
         headers: Map<String, String> = emptyMap(),
-    ): String? = runCatching {
-        val builder = Request.Builder()
-            .url(url)
-            .addHeader("User-Agent", USER_AGENT)
-            .addHeader("Accept", "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-        if (referer != null) builder.addHeader("Referer", referer)
-        if (referer != null) builder.addHeader("Origin", originFrom(referer))
-        headers.forEach { (name, value) -> builder.addHeader(name, value) }
-        val http = if (url.contains("kodik-api.com")) kodikClient else client
-        http.newCall(builder.build()).execute().use { response ->
-            if (!response.isSuccessful) {
-                if (logTag != null) KLog.w(TAG, "$logTag HTTP ${response.code} for $url")
+        httpClient: OkHttpClient? = null,
+    ): String? {
+        return try {
+            val builder = Request.Builder()
+                .url(url)
+                .addHeader("User-Agent", USER_AGENT)
+                .addHeader("Accept", "application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            if (referer != null) builder.addHeader("Referer", referer)
+            if (referer != null) builder.addHeader("Origin", originFrom(referer))
+            headers.forEach { (name, value) -> builder.addHeader(name, value) }
+            val http = httpClient ?: if (url.contains("kodik-api.com")) kodikClient else client
+            val (code, body) = awaitOkHttpBody(http, builder.build())
+            if (code !in 200..299) {
+                if (logTag != null) KLog.w(TAG, "$logTag HTTP $code for $url")
                 // Do NOT circuit-break on HTTP status: 401/403/429 usually mean a stale/limited
                 // token, and the next token in the pool may still work (VPN regression).
                 null
-            } else response.body.string()
+            } else body
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (logTag != null) KLog.w(TAG, "$logTag ${e.javaClass.simpleName}: ${e.message} for $url")
+            if (url.contains("kodik-api.com")) {
+                kodikApiDeadUntil = System.currentTimeMillis() + KODIK_HOST_COOLDOWN_MS
+            }
+            null
         }
-    }.onFailure { e ->
-        if (logTag != null) KLog.w(TAG, "$logTag ${e.javaClass.simpleName}: ${e.message} for $url")
-        if (url.contains("kodik-api.com")) {
-            kodikApiDeadUntil = System.currentTimeMillis() + KODIK_HOST_COOLDOWN_MS
-        }
-    }.getOrNull()
+    }
 
     /**
      * Scrapes kodik.info/find-player by an external id. The public API refuses to return some
@@ -2460,17 +2526,47 @@ object AnimeStreamResolver {
             "https://kodikplayer.com/find-player?$idType=$id",
             "https://w.kdkonl.com/find-player?$idType=$id"
         )
-        for (url in mirrors) {
-            val html = get(url, referer = "https://shiki-mori.com/") ?: continue
-            extractKodikPlayerLink(html)?.let { link ->
-                return@withContext JSONObject().apply {
-                    put("link", link)
-                    put("player_url", link)
-                    put("episodes", JSONArray())
+        val started = System.currentTimeMillis()
+        val htmlResults = Channel<String?>(Channel.UNLIMITED)
+        val link = coroutineScope {
+            val jobs = mirrors.map { url ->
+                async {
+                    val html = try {
+                        get(url, referer = "https://shiki-mori.com/", httpClient = kodikClient)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        null
+                    }
+                    htmlResults.trySend(html)
                 }
             }
+            try {
+                var found: String? = null
+                for (i in mirrors.indices) {
+                    val html = htmlResults.receive()
+                    if (html != null) {
+                        found = extractKodikPlayerLink(html)
+                        if (found != null) break
+                    }
+                }
+                found
+            } finally {
+                jobs.forEach { it.cancel() }
+                htmlResults.close()
+            }
         }
-        null
+        if (link != null) {
+            KLog.d(TAG, "[Kodik] find-player hit in ${System.currentTimeMillis() - started}ms")
+            JSONObject().apply {
+                put("link", link)
+                put("player_url", link)
+                put("episodes", JSONArray())
+            }
+        } else {
+            KLog.d(TAG, "[Kodik] find-player miss in ${System.currentTimeMillis() - started}ms")
+            null
+        }
     }
 
     fun extractKodikPlayerLink(html: String): String? {
@@ -3411,28 +3507,36 @@ object AnimeStreamResolver {
         kodikSearchMovieField("kinopoisk_id", id.toString(), 10)
 
     private suspend fun kodikSearchMovieField(key: String, value: String, limit: Int): KodikMovieSearchResult {
-        if (!kodikApiReachable()) {
+        val started = System.currentTimeMillis()
+        if (kodikHostCoolingDown()) {
             return KodikMovieSearchResult(failure = KodikSearchFailure.NETWORK)
         }
-        val tokens = loadKodikTokens()
         var sawProviderFailure = false
         var sawNetworkFailure = false
-        for (token in tokens) {
-            if (kodikHostCoolingDown()) break
-            for (base in KODIK_API_BASES) {
-                val url = kodikSearchUrl(base, token, key, value, null, limit)
-                val request = Request.Builder().url(url).addHeader("User-Agent", USER_AGENT).build()
-                val response = runCatching { kodikClient.newCall(request).execute() }.getOrElse {
-                    sawNetworkFailure = true
-                    kodikApiDeadUntil = System.currentTimeMillis() + KODIK_HOST_COOLDOWN_MS
-                    continue
-                }
-                response.use {
-                    val body = it.body.string()
-                    if (!it.isSuccessful) {
+        val triedTokens = HashSet<String>()
+
+        suspend fun tryTokens(candidates: List<String>): KodikMovieSearchResult? {
+            for (token in candidates) {
+                if (!triedTokens.add(token)) continue
+                if (kodikHostCoolingDown()) return null
+                for (base in KODIK_API_BASES) {
+                    if (kodikHostCoolingDown()) return null
+                    val url = kodikSearchUrl(base, token, key, value, null, limit)
+                    val request = Request.Builder().url(url).addHeader("User-Agent", USER_AGENT).build()
+                    val (code, body) = try {
+                        awaitOkHttpBody(kodikClient, request)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        sawNetworkFailure = true
+                        kodikApiDeadUntil = System.currentTimeMillis() + KODIK_HOST_COOLDOWN_MS
+                        KLog.w(TAG, "[Kodik] movieSearch $key network failure (${e.javaClass.simpleName})")
+                        return null
+                    }
+                    if (code !in 200..299) {
                         val error = runCatching { JSONObject(body).optString("error") }.getOrDefault("")
-                        if (error.contains("токен", ignoreCase = true) || it.code >= 500 ||
-                            it.code == 401 || it.code == 403 || it.code == 429
+                        if (error.contains("токен", ignoreCase = true) || code >= 500 ||
+                            code == 401 || code == 403 || code == 429
                         ) {
                             sawProviderFailure = true
                         }
@@ -3440,12 +3544,43 @@ object AnimeStreamResolver {
                     }
                     val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull()
                     if (results != null) {
+                        // A 200 with a results array (even empty) is a valid token answer, so
+                        // remember the token and don't walk the whole pool on a legitimate miss.
+                        lastWorkingKodikToken = token
                         val items = (0 until results.length()).mapNotNull(results::optJSONObject)
+                        KLog.d(TAG, "[Kodik] movieSearch $key ok items=${items.size} in ${System.currentTimeMillis() - started}ms")
                         return KodikMovieSearchResult(items)
                     }
                 }
             }
+            return null
         }
+
+        // Known working token first, then the built-in fallbacks without touching the token
+        // store: the fetched store is usually stale, and paying a 3s GitHub round-trip plus
+        // dead-token attempts before every cold lookup blew the picker budget.
+        val preferred = buildList {
+            lastWorkingKodikToken?.let(::add)
+            addAll(KODIK_TOKEN_FALLBACKS)
+        }
+        var result = tryTokens(preferred)
+        if (result == null && !kodikHostCoolingDown()) {
+            val cached = kodikTokensCache
+            val loaded = if (cached != null && System.currentTimeMillis() - kodikTokensLoadedAt < KODIK_TOKENS_TTL_MS) {
+                cached
+            } else {
+                try {
+                    loadKodikTokens()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    emptyList()
+                }
+            }
+            result = tryTokens(loaded)
+        }
+        if (result != null) return result
+        KLog.w(TAG, "[Kodik] movieSearch $key failed in ${System.currentTimeMillis() - started}ms")
         return KodikMovieSearchResult(
             failure = when {
                 sawProviderFailure -> KodikSearchFailure.PROVIDER
@@ -3512,7 +3647,7 @@ object AnimeStreamResolver {
                     ?: hash?.takeIf { it.length == 40 || it.length == 32 }
                         ?.let { "magnet:?xt=urn:btih:${it.lowercase()}" }
                 var torrentUrl = t.optString("torrent_url").ifBlank { t.optString("url") }.takeIf { it.isNotBlank() }
-                if (torrentUrl?.startsWith("/") == true) torrentUrl = "https://anilibria.top$torrentUrl"
+                if (torrentUrl?.startsWith("/") == true) torrentUrl = "$ANILIBERTY_WEB_BASE$torrentUrl"
 
                 if (magnet == null && torrentUrl == null) return@mapNotNull null
 
@@ -3614,4 +3749,3 @@ object AnimeStreamResolver {
         }.getOrDefault(emptyList())
     }
 }
-

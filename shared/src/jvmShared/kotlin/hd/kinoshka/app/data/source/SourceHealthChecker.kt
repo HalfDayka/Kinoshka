@@ -1,7 +1,9 @@
 package hd.kinoshka.app.data.source
 
 import hd.kinoshka.app.data.model.AnimeSourceType
+import hd.kinoshka.app.data.model.MovieCatalogResult
 import hd.kinoshka.app.data.model.MovieContentKind
+import hd.kinoshka.app.data.model.MoviePlaybackFailure
 import hd.kinoshka.app.data.model.MoviePlaybackRequest
 import hd.kinoshka.app.data.model.MovieStreamResult
 import hd.kinoshka.app.util.log.KLog
@@ -9,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -506,11 +509,7 @@ object SourceHealthChecker {
     // ---- L0/L1/L2: AniLiberty ----
 
     private suspend fun probeAniLibertyPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
-        val bases = listOf(
-            "https://anilibria.top",
-            "https://api.anilibria.pro",
-            "https://api.anilibria.tv"
-        )
+        val bases = AnimeStreamResolver.ANILIBERTY_API
         val startedAt = tracker.start(SourceStage.ENDPOINT)
         var anyHttpOk = false
         var validShape = false
@@ -520,9 +519,12 @@ object SourceHealthChecker {
             when (
                 val r = httpFetch(
                     sourceId = tracker.sourceId,
-                    stage = SourceStage.SEARCH,
+                    // ENDPOINT, not SEARCH: the failure below is attached to ENDPOINT,
+                    // and SourceStageResult requires failure.stage to match. SEARCH caused
+                    // an IllegalArgumentException on network errors (reported as UNKNOWN).
+                    stage = SourceStage.ENDPOINT,
                     url = "$base/api/v1/app/search/releases?query=naruto",
-                    referer = "https://anilibria.top/",
+                    referer = AnimeStreamResolver.ANILIBERTY_REFERER,
                     maxBytes = 512 * 1024L
                 )
             ) {
@@ -723,10 +725,107 @@ object SourceHealthChecker {
 
     // ---- L0/L1/L2: Kodik ----
 
-    private suspend fun probeKodikPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+    private data class KodikMovieProbeOutcome(
+        val available: Boolean = false,
+        val timedOut: Boolean = false,
+        val failure: MoviePlaybackFailure? = null,
+        val durationMs: Long = 0L
+    )
+
+    private suspend fun probeKodikMovieCatalog(): KodikMovieProbeOutcome {
+        val started = System.currentTimeMillis()
+        val result = try {
+            // Собственный hard deadline MovieStreamResolver (10 с) плюс внешняя страховка
+            // отменяет корутинy и OkHttp-вызов, так что проба не может висеть дольше бюджета.
+            withTimeoutOrNull(MovieStreamResolver.CATALOG_BUDGET_MS) {
+                MovieStreamResolver.loadCatalog(probeMovieRequest())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            null
+        }
+        val duration = (System.currentTimeMillis() - started).coerceAtLeast(0L)
+        return when (result) {
+            is MovieCatalogResult.Available -> KodikMovieProbeOutcome(
+                available = true,
+                durationMs = duration
+            )
+            is MovieCatalogResult.Unavailable -> KodikMovieProbeOutcome(
+                failure = result.reason,
+                durationMs = duration
+            )
+            null -> KodikMovieProbeOutcome(
+                timedOut = true,
+                failure = MoviePlaybackFailure.NETWORK_ERROR,
+                durationMs = duration
+            )
+        }
+    }
+
+    private fun isKodikMovieSoftMiss(probe: KodikMovieProbeOutcome): Boolean =
+        !probe.available && !probe.timedOut &&
+            (probe.failure == MoviePlaybackFailure.NO_MATCHING_RESULTS ||
+                probe.failure == MoviePlaybackFailure.NO_PLAYABLE_REFERENCES)
+
+    private fun recordKodikMovieProbe(
+        tracker: StageTracker,
+        probe: KodikMovieProbeOutcome,
+        startedAtMs: Long
+    ) {
+        if (probe.available || isKodikMovieSoftMiss(probe)) {
+            // Available — проверочный фильм найден; NO_MATCHING_RESULTS/NO_PLAYABLE_REFERENCES —
+            // API и кино-каталог ответили, просто проверочного фильма в нём нет/нет плееров.
+            // Оба случая не деградация: этап пройден, messageOverride уточняет детали.
+            tracker.passed(SourceStage.EPISODES, startedAtMs)
+            return
+        }
+        val code = when {
+            probe.timedOut -> SourceErrorCode.CONNECTION_TIMEOUT
+            probe.failure == MoviePlaybackFailure.NETWORK_ERROR -> SourceErrorCode.NETWORK_UNAVAILABLE
+            probe.failure == MoviePlaybackFailure.PROVIDER_ERROR -> SourceErrorCode.HTTP_SERVER_ERROR
+            else -> SourceErrorCode.STREAM_UNAVAILABLE
+        }
+        tracker.failed(SourceStage.EPISODES, startedAtMs, code)
+    }
+
+    /**
+     * Понятное сообщение для deep-health KODIK, когда аниме-каталог (cdnlibs) прошёл, а
+     * кино-каталог Kodik не нашёл проверочный фильм, не ответил или вернул ошибку.
+     * `null` — оставить стандартное сообщение evaluator (успех или аниме-часть сломана).
+     * Без URL/токенов, безопасно для UI.
+     */
+    fun kodikMovieHealthMessage(
+        movieAvailable: Boolean,
+        movieTimedOut: Boolean,
+        movieFailure: MoviePlaybackFailure?,
+        animeOk: Boolean
+    ): String? {
+        if (movieAvailable || !animeOk) return null
+        val reason = when {
+            movieTimedOut -> "не ответил за ${MovieStreamResolver.CATALOG_BUDGET_MS / 1000} с"
+            movieFailure == MoviePlaybackFailure.NETWORK_ERROR -> "не ответил"
+            movieFailure == MoviePlaybackFailure.PROVIDER_ERROR -> "вернул ошибку провайдера"
+            movieFailure == MoviePlaybackFailure.NO_MATCHING_RESULTS ->
+                "отвечает (проверочный фильм не найден)"
+            movieFailure == MoviePlaybackFailure.NO_PLAYABLE_REFERENCES ->
+                "отвечает (проверочный фильм без доступных плееров)"
+            else -> "не вернул фильм"
+        }
+        return "OK: аниме-каталог; кино-каталог $reason"
+    }
+
+    private suspend fun probeKodikPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome = coroutineScope {
         // Сначала лёгкий резервный каталог cdnlibs (как в legacy-пробе): заблокированный
-        // kodik-api.com не должен съедать весь таймаут проверки.
+        // kodik-api.com не должен съедать весь таймаут проверки. В deep-режиме параллельно
+        // проверяем кино-каталог Kodik, чтобы не раздувать общее время health.
         val cdnStart = tracker.start(SourceStage.SEARCH)
+        val movieProbeStartedAt = System.currentTimeMillis()
+        val movieProbeDeferred = if (deep) {
+            async { probeKodikMovieCatalog() }
+        } else {
+            null
+        }
         val cdnOk = try {
             AnimeStreamResolver.probeCdnlibsCatalog()
         } catch (e: CancellationException) {
@@ -734,24 +833,73 @@ object SourceHealthChecker {
         } catch (e: Throwable) {
             false
         }
+        if (!cdnOk) {
+            movieProbeDeferred?.cancel()
+        }
         if (cdnOk) {
             tracker.passed(SourceStage.ENDPOINT, cdnStart)
             tracker.passed(SourceStage.SEARCH, cdnStart)
             tracker.skipped(SourceStage.TITLE_MATCH)
             tracker.skipped(SourceStage.TRANSLATIONS)
-            tracker.skipped(SourceStage.EPISODES)
             if (!deep) {
-                return ProbeOutcome(messageOverride = "OK: каталог отвечает")
+                tracker.skipped(SourceStage.EPISODES)
+                return@coroutineScope ProbeOutcome(messageOverride = "OK: каталог отвечает")
             }
-            val rows = try {
-                AnimeStreamResolver.fetchSourceMedia(
-                    PROBE_SHIKIMORI_ID,
-                    PROBE_ANIME_TITLE,
-                    AnimeSourceType.KODIK
+            // Кино-каталог и аниме-ветка проверяются параллельно: кино-проба стартовала
+            // вместе с cdnlibs, а fetchSourceMedia не трогает tracker, поэтому холодный
+            // movie-запрос (~5 c) прячется за аниме-загрузкой и не раздувает health.
+            val rowsDeferred = async {
+                try {
+                    Result.success(
+                        AnimeStreamResolver.fetchSourceMedia(
+                            PROBE_SHIKIMORI_ID,
+                            PROBE_ANIME_TITLE,
+                            AnimeSourceType.KODIK
+                        )
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
+            }
+            // Ставим текущим этапом EPISODES: таймаут всей проверки на этом ожидании
+            // должен дать DEGRADED (ранние ENDPOINT/SEARCH уже пройдены), а не UNAVAILABLE.
+            tracker.start(SourceStage.EPISODES)
+            val movieProbe = movieProbeDeferred?.await()
+                ?: KodikMovieProbeOutcome(
+                    timedOut = true,
+                    failure = MoviePlaybackFailure.NETWORK_ERROR
                 )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
+            val movieStageStart = if (movieProbe.durationMs > 0) {
+                System.currentTimeMillis() - movieProbe.durationMs
+            } else {
+                movieProbeStartedAt
+            }
+            recordKodikMovieProbe(tracker, movieProbe, movieStageStart)
+
+            fun finish(): ProbeOutcome {
+                val animeOk = tracker.stages.none { result ->
+                    (result.stage == SourceStage.STREAM_RESOLVE ||
+                        result.stage == SourceStage.MANIFEST ||
+                        result.stage == SourceStage.MEDIA_DATA) &&
+                        (result.status == SourceStageStatus.FAILED ||
+                            result.status == SourceStageStatus.INCONCLUSIVE)
+                }
+                return ProbeOutcome(
+                    messageOverride = kodikMovieHealthMessage(
+                        movieAvailable = movieProbe.available,
+                        movieTimedOut = movieProbe.timedOut,
+                        movieFailure = movieProbe.failure,
+                        animeOk = animeOk
+                    )
+                )
+            }
+
+            val rowsResult = rowsDeferred.await()
+            if (rowsResult.isFailure) {
+                val e = rowsResult.exceptionOrNull()
+                    ?: IllegalStateException("fetchSourceMedia failed")
                 val failedAt = tracker.start(SourceStage.STREAM_RESOLVE)
                 tracker.failed(
                     SourceStage.STREAM_RESOLVE,
@@ -760,8 +908,9 @@ object SourceHealthChecker {
                 )
                 tracker.skipped(SourceStage.MANIFEST)
                 tracker.skipped(SourceStage.MEDIA_DATA)
-                return ProbeOutcome()
+                return@coroutineScope finish()
             }
+            val rows = rowsResult.getOrThrow()
             val row = rows.firstOrNull { it.episodes.isNotEmpty() }
             if (row == null) {
                 val stageStart = tracker.start(SourceStage.STREAM_RESOLVE)
@@ -776,7 +925,7 @@ object SourceHealthChecker {
                 )
                 tracker.skipped(SourceStage.MANIFEST)
                 tracker.skipped(SourceStage.MEDIA_DATA)
-                return ProbeOutcome()
+                return@coroutineScope finish()
             }
             val episodeNumber = row.episodes.first().number
             val stream = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) {
@@ -794,73 +943,73 @@ object SourceHealthChecker {
                 tracker.skipped(SourceStage.MANIFEST)
                 tracker.skipped(SourceStage.MEDIA_DATA)
             }
-            return ProbeOutcome()
-        }
-
-        // Резервный каталог недоступен — проверяем Kodik API (тот же вызов, что у MovieStreamResolver).
-        val apiStart = tracker.start(SourceStage.SEARCH)
-        val result = try {
-            AnimeStreamResolver.kodikSearchMovieByKinopoiskId(PROBE_KINOPOISK_ID)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            tracker.failed(
-                SourceStage.ENDPOINT,
-                apiStart,
-                SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
-            )
-            return ProbeOutcome()
-        }
-        when (result.failure) {
-            AnimeStreamResolver.KodikSearchFailure.NETWORK -> {
-                tracker.failed(SourceStage.ENDPOINT, apiStart, SourceErrorCode.NETWORK_UNAVAILABLE)
-                return ProbeOutcome()
-            }
-            AnimeStreamResolver.KodikSearchFailure.PROVIDER -> {
-                tracker.passed(SourceStage.ENDPOINT, apiStart)
-                tracker.failed(SourceStage.SEARCH, apiStart, SourceErrorCode.HTTP_SERVER_ERROR)
-                return ProbeOutcome()
-            }
-            AnimeStreamResolver.KodikSearchFailure.NONE -> Unit
-        }
-        tracker.passed(SourceStage.ENDPOINT, apiStart)
-        if (result.items.isEmpty()) {
-            tracker.inconclusive(SourceStage.SEARCH, apiStart)
-            tracker.skipped(SourceStage.TITLE_MATCH)
-            tracker.skipped(SourceStage.TRANSLATIONS)
-            tracker.skipped(SourceStage.EPISODES)
-            if (deep) skipDeep(tracker)
-            return ProbeOutcome()
-        }
-        tracker.passed(SourceStage.SEARCH, apiStart)
-        tracker.passed(SourceStage.TITLE_MATCH, apiStart)
-        val hasTranslation = result.items.any { item ->
-            item.optJSONObject("translation") != null ||
-                item.optString("link").isNotBlank() ||
-                item.optString("player_url").isNotBlank()
-        }
-        if (hasTranslation) {
-            tracker.passed(SourceStage.TRANSLATIONS, apiStart)
+            finish()
         } else {
-            tracker.failed(SourceStage.TRANSLATIONS, apiStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
-            return ProbeOutcome()
-        }
-        tracker.skipped(SourceStage.EPISODES)
-        if (deep) {
-            val resolved = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) {
-                when (val movie = MovieStreamResolver.resolveMovie(probeMovieRequest())) {
-                    is MovieStreamResult.Success -> movie.stream
-                    is MovieStreamResult.Unavailable -> null
+            // Резервный каталог недоступен — проверяем Kodik API (тот же вызов, что у MovieStreamResolver).
+            val apiStart = tracker.start(SourceStage.SEARCH)
+            val result = try {
+                AnimeStreamResolver.kodikSearchMovieByKinopoiskId(PROBE_KINOPOISK_ID)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                tracker.failed(
+                    SourceStage.ENDPOINT,
+                    apiStart,
+                    SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, e)
+                )
+                return@coroutineScope ProbeOutcome()
+            }
+            when (result.failure) {
+                AnimeStreamResolver.KodikSearchFailure.NETWORK -> {
+                    tracker.failed(SourceStage.ENDPOINT, apiStart, SourceErrorCode.NETWORK_UNAVAILABLE)
+                    return@coroutineScope ProbeOutcome()
+                }
+                AnimeStreamResolver.KodikSearchFailure.PROVIDER -> {
+                    tracker.passed(SourceStage.ENDPOINT, apiStart)
+                    tracker.failed(SourceStage.SEARCH, apiStart, SourceErrorCode.HTTP_SERVER_ERROR)
+                    return@coroutineScope ProbeOutcome()
+                }
+                AnimeStreamResolver.KodikSearchFailure.NONE -> Unit
+            }
+            tracker.passed(SourceStage.ENDPOINT, apiStart)
+            if (result.items.isEmpty()) {
+                tracker.inconclusive(SourceStage.SEARCH, apiStart)
+                tracker.skipped(SourceStage.TITLE_MATCH)
+                tracker.skipped(SourceStage.TRANSLATIONS)
+                tracker.skipped(SourceStage.EPISODES)
+                if (deep) skipDeep(tracker)
+                return@coroutineScope ProbeOutcome()
+            }
+            tracker.passed(SourceStage.SEARCH, apiStart)
+            tracker.passed(SourceStage.TITLE_MATCH, apiStart)
+            val hasTranslation = result.items.any { item ->
+                item.optJSONObject("translation") != null ||
+                    item.optString("link").isNotBlank() ||
+                    item.optString("player_url").isNotBlank()
+            }
+            if (hasTranslation) {
+                tracker.passed(SourceStage.TRANSLATIONS, apiStart)
+            } else {
+                tracker.failed(SourceStage.TRANSLATIONS, apiStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+                return@coroutineScope ProbeOutcome()
+            }
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) {
+                val resolved = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) {
+                    when (val movie = MovieStreamResolver.resolveMovie(probeMovieRequest())) {
+                        is MovieStreamResult.Success -> movie.stream
+                        is MovieStreamResult.Unavailable -> null
+                    }
+                }
+                if (resolved != null) {
+                    recordStreamCheck(tracker, resolved.url, resolved.headers)
+                } else {
+                    tracker.skipped(SourceStage.MANIFEST)
+                    tracker.skipped(SourceStage.MEDIA_DATA)
                 }
             }
-            if (resolved != null) {
-                recordStreamCheck(tracker, resolved.url, resolved.headers)
-            } else {
-                tracker.skipped(SourceStage.MANIFEST)
-                tracker.skipped(SourceStage.MEDIA_DATA)
-            }
+            ProbeOutcome()
         }
-        return ProbeOutcome()
     }
 
     // ---- L0/L1/L2: Rutube ----
@@ -1379,6 +1528,56 @@ object SourceHealthChecker {
 
     // ---- L0/L1/L2: Smarthard ----
 
+    private const val SMARTHARD_PROBE_MAX_CANDIDATES = 3
+    private const val SMARTHARD_PROBE_STREAM_BUDGET_MS = 10_000L
+
+    /**
+     * Кандидаты для deep-пробы Smarthard: непустые URL, сначала прямые файлы, затем
+     * sibnet shell, затем прочие embed; в пределах лимита — с разных хостов, чтобы один
+     * мёртвый CDN (например, smotret-anime.org) не решал судьбу источника.
+     */
+    fun orderSmarthardProbeCandidates(
+        records: List<SmarthardApi.SmarthardRecord>,
+        limit: Int = SMARTHARD_PROBE_MAX_CANDIDATES
+    ): List<SmarthardApi.SmarthardRecord> {
+        if (limit <= 0) return emptyList()
+        val ordered = records
+            .filter { it.url.isNotBlank() }
+            .sortedWith(
+                compareBy<SmarthardApi.SmarthardRecord> { smarthardUrlRank(it.url) }
+                    .thenBy { it.id }
+            )
+        val picked = ArrayList<SmarthardApi.SmarthardRecord>(limit)
+        val seenUrls = HashSet<String>()
+        val seenHosts = HashSet<String>()
+        for (record in ordered) {
+            if (picked.size >= limit) break
+            val url = record.url.trim()
+            if (!seenUrls.add(url)) continue
+            val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
+            if (!host.isNullOrEmpty() && !seenHosts.add(host)) continue
+            picked += record
+        }
+        return picked
+    }
+
+    private fun smarthardUrlRank(url: String): Int = when {
+        SmarthardApi.isDirectFile(url) -> 0
+        SmarthardApi.isSibnetShell(url) -> 1
+        else -> 2
+    }
+
+    private fun smarthardProbeFailureCode(stages: List<SourceStageResult>): SourceErrorCode {
+        val code = stages.firstOrNull { it.status == SourceStageStatus.FAILED }?.failure?.code
+        return when (code) {
+            SourceErrorCode.CONNECTION_TIMEOUT -> SourceErrorCode.CONNECTION_TIMEOUT
+            SourceErrorCode.READ_TIMEOUT -> SourceErrorCode.READ_TIMEOUT
+            SourceErrorCode.NETWORK_UNAVAILABLE -> SourceErrorCode.NETWORK_UNAVAILABLE
+            SourceErrorCode.DNS_FAILURE -> SourceErrorCode.NETWORK_UNAVAILABLE
+            else -> SourceErrorCode.STREAM_UNAVAILABLE
+        }
+    }
+
     private suspend fun probeSmarthardPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
         val endpointStart = tracker.start(SourceStage.ENDPOINT)
         val records = try {
@@ -1460,18 +1659,61 @@ object SourceHealthChecker {
             )
         }
         if (deep) {
-            val record = effectiveRecords.firstOrNull { it.url.isNotBlank() }
-            if (record == null) {
+            val candidates = orderSmarthardProbeCandidates(effectiveRecords)
+            if (candidates.isEmpty()) {
                 skipDeep(tracker)
             } else {
-                val link = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) {
-                    SmarthardApi.resolveLink(record.url)
+                val streamStartedAt = tracker.start(SourceStage.STREAM_RESOLVE)
+                val deadlineMs = System.currentTimeMillis() + SMARTHARD_PROBE_STREAM_BUDGET_MS
+                var playable = false
+                var failureCode: SourceErrorCode? = null
+                for (candidate in candidates) {
+                    if (System.currentTimeMillis() >= deadlineMs) break
+                    val link = try {
+                        SmarthardApi.resolveLink(candidate.url)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        null
+                    }
+                    if (link == null) {
+                        if (failureCode == null) failureCode = SourceErrorCode.STREAM_UNAVAILABLE
+                        continue
+                    }
+                    val candidateTracker = StageTracker(tracker.sourceId)
+                    recordStreamCheck(candidateTracker, link.url, link.headers)
+                    val candidatePassed = candidateTracker.stages.any {
+                        it.status == SourceStageStatus.PASSED
+                    } && candidateTracker.stages.none { it.status == SourceStageStatus.FAILED }
+                    if (candidatePassed) {
+                        tracker.passed(SourceStage.STREAM_RESOLVE, streamStartedAt)
+                        tracker.stages.addAll(candidateTracker.stages)
+                        playable = true
+                        break
+                    }
+                    val code = smarthardProbeFailureCode(candidateTracker.stages)
+                    if (code != SourceErrorCode.STREAM_UNAVAILABLE || failureCode == null) {
+                        failureCode = code
+                    }
                 }
-                if (link != null) {
-                    recordStreamCheck(tracker, link.url, link.headers)
-                } else {
+                if (!playable) {
+                    tracker.failed(
+                        SourceStage.STREAM_RESOLVE,
+                        streamStartedAt,
+                        failureCode ?: SourceErrorCode.STREAM_UNAVAILABLE
+                    )
                     tracker.skipped(SourceStage.MANIFEST)
                     tracker.skipped(SourceStage.MEDIA_DATA)
+                    val catalogOk = tracker.stages.any {
+                        it.stage == SourceStage.EPISODES && it.status == SourceStageStatus.PASSED
+                    }
+                    return ProbeOutcome(
+                        messageOverride = if (catalogOk) {
+                            "Частично: каталог OK, поток недоступен (нужен VPN)"
+                        } else {
+                            null
+                        }
+                    )
                 }
             }
         }
@@ -1679,6 +1921,14 @@ object SourceHealthChecker {
 
     // ---- L0/L1/L2: HDRezka ----
 
+    /**
+     * Классификация HTTP-ошибки потокового CDN HDRezka: 403/404 на медиа-запросе —
+     * это гео/VPN-фильтр CDN (`stream.voidboost.one`), а не поломка парсинга.
+     * Остальные коды классифицируются как раньше (401 → AUTH_REQUIRED, 429 → лимит и т.п.).
+     */
+    fun hdrezkaStreamErrorCode(httpStatus: Int): SourceErrorCode? =
+        if (httpStatus == 403 || httpStatus == 404) SourceErrorCode.REGION_RESTRICTED else null
+
     private suspend fun probeHdrezkaPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
         val endpointStart = tracker.start(SourceStage.ENDPOINT)
         val hits = try {
@@ -1739,7 +1989,12 @@ object SourceHealthChecker {
                 HdrezkaApi.resolve(probeMovieRequest())
             }
             if (parse != null) {
-                recordStreamCheck(tracker, parse.url, parse.headers)
+                recordStreamCheck(
+                    tracker,
+                    parse.url,
+                    parse.headers,
+                    httpErrorCode = { code -> hdrezkaStreamErrorCode(code) }
+                )
             } else {
                 tracker.skipped(SourceStage.MANIFEST)
                 tracker.skipped(SourceStage.MEDIA_DATA)
@@ -2453,7 +2708,12 @@ object SourceHealthChecker {
      * начинаться с `#EXTM3U` и содержать варианты или сегменты; для остальных
      * ссылок (MP4 и т.п.) делаем range-запрос и проверяем разумный ответ/тип.
      */
-    private fun recordStreamCheck(tracker: StageTracker, url: String, headers: Map<String, String>) {
+    private fun recordStreamCheck(
+        tracker: StageTracker,
+        url: String,
+        headers: Map<String, String>,
+        httpErrorCode: (Int) -> SourceErrorCode? = { null }
+    ) {
         if (url.isBlank()) {
             val started = tracker.start(SourceStage.MANIFEST)
             tracker.failed(SourceStage.MANIFEST, started, SourceErrorCode.INVALID_MANIFEST)
@@ -2484,10 +2744,11 @@ object SourceHealthChecker {
                     SourceStage.MANIFEST,
                     started,
                     SourceErrorClassifier.fromHttp(
-                        tracker.sourceId,
-                        SourceStage.MANIFEST,
-                        r.code,
-                        r.retryAfter
+                        sourceId = tracker.sourceId,
+                        stage = SourceStage.MANIFEST,
+                        httpStatus = r.code,
+                        retryAfterHeader = r.retryAfter,
+                        explicitCode = httpErrorCode(r.code)
                     )
                 )
                 is HttpProbeResult.NetworkError -> tracker.failed(SourceStage.MANIFEST, started, r.failure)
@@ -2540,10 +2801,11 @@ object SourceHealthChecker {
                     SourceStage.MEDIA_DATA,
                     started,
                     SourceErrorClassifier.fromHttp(
-                        tracker.sourceId,
-                        SourceStage.MEDIA_DATA,
-                        r.code,
-                        r.retryAfter
+                        sourceId = tracker.sourceId,
+                        stage = SourceStage.MEDIA_DATA,
+                        httpStatus = r.code,
+                        retryAfterHeader = r.retryAfter,
+                        explicitCode = httpErrorCode(r.code)
                     )
                 )
                 is HttpProbeResult.NetworkError -> tracker.failed(SourceStage.MEDIA_DATA, started, r.failure)

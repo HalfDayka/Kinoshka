@@ -159,6 +159,24 @@ class SmarthardFixtureTest {
     }
 
     @Test
+    fun `probe candidate order prefers direct then sibnet then embed and distinct hosts`() {
+        val records = SmarthardApi.parseRecords(fixture("records_multi_dubs.json"))
+
+        val picked = SourceHealthChecker.orderSmarthardProbeCandidates(records)
+        assertEquals(listOf(12, 11, 13), picked.map { it.id })
+        assertEquals(listOf(12, 11), SourceHealthChecker.orderSmarthardProbeCandidates(records, limit = 2).map { it.id })
+        assertTrue(SourceHealthChecker.orderSmarthardProbeCandidates(records, limit = 0).isEmpty())
+
+        val synthetic = listOf(
+            SmarthardApi.SmarthardRecord(1, 1, 1, "озвучка", "russian", "A", "https://smotret-anime.org/embed/1"),
+            SmarthardApi.SmarthardRecord(2, 1, 1, "озвучка", "russian", "A", "https://cdn.example.invalid/video.mp4"),
+            SmarthardApi.SmarthardRecord(3, 1, 1, "озвучка", "russian", "A", "https://video.sibnet.ru/shell.php?videoid=1"),
+            SmarthardApi.SmarthardRecord(4, 1, 1, "озвучка", "russian", "A", "https://other.example.invalid/embed/4")
+        )
+        assertEquals(listOf(2, 3, 1), SourceHealthChecker.orderSmarthardProbeCandidates(synthetic).map { it.id })
+    }
+
+    @Test
     fun `link classification kind ranks and group lookup follow fixture values`() {
         val records = SmarthardApi.parseRecords(fixture("records_multi_dubs.json"))
         val direct = records.first { it.id == 12 }.url

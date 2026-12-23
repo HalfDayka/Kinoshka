@@ -126,10 +126,10 @@ foreach ($token in $kodikTokens) {
 
 if ($AnimeTitle) {
     $encodedTitle = [uri]::EscapeDataString($AnimeTitle)
-    Invoke-CheckedRequest -Source "AniLiberty search" -Url "https://anilibria.top/api/v1/app/search/releases?query=$encodedTitle" -Referer "https://anilibria.top/"
+    Invoke-CheckedRequest -Source "AniLiberty search" -Url "https://api.anilibria.app/api/v1/app/search/releases?query=$encodedTitle" -Referer "https://anilibria.app/"
     $slug = ($AnimeTitle.ToLowerInvariant() -replace '[^a-z0-9]+','-').Trim('-')
     if ($slug) {
-        Invoke-CheckedRequest -Source "AniLiberty release by alias" -Url "https://anilibria.top/api/v1/anime/releases/list?aliases=$slug" -Referer "https://anilibria.top/"
+        Invoke-CheckedRequest -Source "AniLiberty release by alias" -Url "https://api.anilibria.app/api/v1/anime/releases/list?aliases=$slug" -Referer "https://anilibria.app/"
     }
 }
 

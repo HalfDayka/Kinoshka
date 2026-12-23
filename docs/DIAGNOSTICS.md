@@ -174,6 +174,7 @@ cargo clippy --all-targets --features jni,mpv -- -D warnings
 - `VEOVEO` (объявлен в `PlaybackSources`, но не входит в `ALL`) проверяется без сети и возвращает `SourceHealth.disabled(...)`: статус `DISABLED`, сообщение «Источник отключён», `ok = false`, `isProblem = false`, этап `ENDPOINT` — `SKIPPED` (или пустой список), `latencyMs >= 0`. То же для `veoveo` в нижнем регистре и с `deep = true`.
 - `deep = true` включает L2 (как в §4): `STREAM_RESOLVE` + проверка потока/HLS-манифеста или MP4 range; без `deep` проверяются только L0/L1. У части 18+ L2 честно `SKIPPED`: `HENTAI_HANIME1` и `HENTAI_OPPAI` в deep пропускают `STREAM_RESOLVE`/`MANIFEST`/`MEDIA_DATA` с сообщением «OK: поиск/каталог отвечает; поток не проверялся» (аналогично `ALLOHA`, где поток требует WebView-харвеста), а `HENTAI_HENTAIZ` при отсутствии `allData` не доходит до L2.
 - Ключевые статусы: `HENTAI_BESTHENTAI` при живом каталоге/поиске и недоступном HLS-хосте `hanime.tv` получает `DEGRADED` (ранние этапы `PASSED`, провал `MANIFEST`/потока — деградация, а не `UNAVAILABLE`); `HENTAI_HENTAIZ` без legacy `allData` (`HentaiStreamResolver.parseHentaizAllData` вернул null/пусто) падает на каталожном этапе `EPISODES` с `UNSUPPORTED_FORMAT` → `INCOMPATIBLE`. Правила вывода статусов — в §4 и `SourceHealthEvaluator`.
+- Калибровка live-проб (23.12.2026): `KODIK` в deep-health считает ответы кино-каталога `NO_MATCHING_RESULTS`/`NO_PLAYABLE_REFERENCES` не провалом, а признаком живого API (этап `EPISODES` `PASSED`, сообщение «OK: аниме-каталог; кино-каталог отвечает (проверочный фильм не найден)»), тогда как сетевые/провайдерские ошибки и таймаут по-прежнему дают `DEGRADED`. `HDREZKA` классифицирует 403/404 потокового CDN (`MANIFEST`/`MEDIA_DATA`) как `REGION_RESTRICTED` (только в своей пробе) → статус `REGION_RESTRICTED` и сообщение «Регион ограничен: нужен VPN или прокси». `SMARTHARD` в deep пробует до 3 кандидатов (сначала direct, затем sibnet, затем embed с разных хостов); если ни один не играбелен — `DEGRADED` с сетевым кодом и сообщением «поток недоступен (нужен VPN)».
 - Пассивный health по реальным попыткам (`SourcePassiveHealth`, `/passive-health`, `kino_debug.py passive-health`, `mergeIntoHealth`, строка «реальная попытка: …») описан в §8 и с β34 не менялся; стадийная проверка и пассивный health дополняют друг друга и не дублируют хранение.
 - Удалённая конфигурация (β34/β35, §9): `isSourceDisabled` в `SourceHealthChecker.check` → `DISABLED` без сети/сброса предохранителя (VEOVEO отдельно); `healthTimeoutMs` → `SourceHealthChecker.effectiveTimeoutMs()` (5–60 с, default 20 с) как дефолтный `timeoutMs` у `check`/`checkAll` и для UI, `/health` в debug-мосте (с fallback 8 с); endpoint override продолжает работать для Shikimori API/web (`SourceEndpointConfig`); диагностика — `RemoteConfigStore.statusJson()` (`active`, `generation`, `issuedAtMs`, `expiresAtMs`, `minAppVersionCode`, `disabledSources` с маскировкой 18+ как `18+`, `endpointOverrideKeys`, `healthTimeoutMs`, `expiresInMs`, `hasCachedFile`), `GET /remote-config`, `python tools/kino_debug.py remote-config`. С β36 публичный ключ берётся из `BuildConfig.REMOTE_CONFIG_PUBLIC_KEY` (по умолчанию пуст — доставка выключена, §9).
 
@@ -205,3 +206,51 @@ Jellyfin — отдельный пользовательский медиасе�
 
 - `scripts/verify.ps1` проверяет `check-player-core.ps1` через `$?` (раньше пустой `$LASTEXITCODE` давал ложное падение); debug APK ищется в `.tmp-build` и `app/build`, выбирается самый свежий файл.
 - `scripts/release.ps1` сам находит release APK/MSI в `.tmp-build` и стандартных `build`-путях через `Resolve-NewestArtifact` (самый свежий файл); внешний Gradle init-скрипт не нужен (`docs/RELEASE.md`); dry-run работает без ручного копирования артефактов в `.tmp-build`.
+
+## 11. β37: Live-аудит источников и исправления
+
+### LiveSourceAuditTest (opt-in)
+
+- `app/src/test/.../data/source/LiveSourceAuditTest.kt` — живой аудит всех встроенных источников: `SourceHealthChecker.checkAll(PlaybackSources.ALL, timeoutMs = 45_000, deep = true)` (L0–L2) + пикер-пробы (`AnimeStreamResolver.fetchSourceMedia` для `ANIME_IDS`, `MovieStreamResolver.loadCatalog`/`RutubeApi`/`DdbbStreamResolver`/`AllohaApi`/`VideoHubApi` для `MOVIE_IDS`; 30 с на пробу; пробуются только источники, у которых health `ok`).
+- Запуск только по явному согласию: без `KINO_LIVE_AUDIT=1` тест `skipped` через `assumeTrue` и не блокирует обычные unit-тесты/CI. Команда — в `docs/SMOKE_BETA37.md` (`$env:KINO_LIVE_AUDIT="1"; .\gradlew.bat :app:testDebugUnitTest --tests "hd.kinoshka.app.data.source.LiveSourceAuditTest" ...`).
+- Вывод: таблица в stdout + JSON `app/build/reports/live-source-audit.json` (`generatedAt`, `deep`, `timeoutMs`, `durationMs`, `summary` по статусам, `sources[]` со стадиями и `pickerProbes[]` с `outcome`/`detail`/`durationMs`); сообщения уже очищены `SourceHealthEvaluator` (без URL/токенов).
+- `HdrezkaLiveProbeTest` — opt-in диагностика HDREZKA (`KINO_HDREZKA_LIVE=1`, иначе skipped): печатает только санитизированные хосты/пути/статусы (`X-Routing`, `Content-Type`, `#EXTM3U`), без токенов, query и cookie.
+
+### AniLiberty
+
+- `AnimeStreamResolver.ANILIBERTY_API` переведён на живой API `https://api.anilibria.app` (ответ ~0.5 с из РФ); старые `anilibria.top`, `api.anilibria.tv` оставлены fallback для других регионов, `api.anilibria.pro` (NXDOMAIN) убран.
+- Referer/Origin и база относительных URL — `https://anilibria.app` (`ANILIBERTY_WEB_BASE`, `ANILIBERTY_REFERER`), включая API, внешний плеер и торренты.
+- `SourceHealthChecker` использует общий список `AnimeStreamResolver.ANILIBERTY_API`; исправлено несовпадение стадии в `httpFetch` (запрос помечался `SEARCH`, а сбой привязывался к `ENDPOINT` → `IllegalArgumentException` и `UNKNOWN`): теперь сетевые ошибки дают `READ_TIMEOUT`/`CONNECTION_TIMEOUT`/сетевой код.
+- `tools/check_anime_sources.ps1` обновлён на `api.anilibria.app` (поиск и release по alias, Referer `https://anilibria.app/`).
+
+### KODIK: кино-каталог и таймауты
+
+- `MovieStreamResolver`: жёсткий общий бюджет `CATALOG_BUDGET_MS = 10_000L` на холодный `loadCatalog`/`search`, поверх — `withTimeoutOrNull` как страховка; логика остатка вынесена в чистый `MovieSearchBudget` (`remainingMs`, `capRemaining`, `canStartFallback`, `elapsedMs`) с инжектируемыми часами.
+- kp/imdb-поиски идут параллельно, per-call cap 5 с, при первом принятом результате проигравший отменяется; title-эвристики — до 3 вариантов, cap 3 с, только при остатке ≥ 1.5 с и остановка на первом принятом; find-player — только при остатке ≥ 3 с, cap 4 с, отменяемый.
+- Сетевые вызовы Kodik отменяемы: `AnimeStreamResolver.awaitOkHttpBody` (`suspendCancellableCoroutine` + `enqueue` + `call.cancel()` при отмене корутины); `kodikClient`: connect 4 с / read 5 с / write 4 с / callTimeout 5 с.
+- Токены: `lastWorkingKodikToken` и `KODIK_TOKEN_FALLBACKS` пробуются первыми без похода на GitHub; GitHub-токены подтягиваются только после неудачи; успешный 200 с `results[]` (даже пустым) запоминается как рабочий токен.
+- `fetchKodikFromFindPlayer` опрашивает 2 зеркала параллельно через короткий `kodikClient` (ранняя отмена после первого найденного `link`).
+- Live-замеры: `MovieStreamResolver.loadCatalog(kp = 301)` — 0.65 с (было ~38 с); kp = 332 «Семь самураев» — 233 мс, `MovieCatalogResult.Available(candidates = 4)`.
+
+### Health KODIK
+
+- В `deep = true` `SourceHealthChecker` параллельно с cdnlibs проверяет `MovieStreamResolver.loadCatalog(probeMovieRequest())` (внешний `withTimeoutOrNull(CATALOG_BUDGET_MS)`).
+- `NO_MATCHING_RESULTS`/`NO_PLAYABLE_REFERENCES` — soft-miss: этап `EPISODES` `PASSED`, статус `HEALTHY`, сообщение «OK: аниме-каталог; кино-каталог отвечает (проверочный фильм не найден)» (или «…без доступных плееров»). Сетевые/провайдерские ошибки и таймаут → `EPISODES` `FAILED` с сетевым/HTTP-кодом → `DEGRADED` и понятное сообщение (`kodikMovieHealthMessage`: «не ответил за 10 с» / «не ответил» / «вернул ошибку провайдера»).
+- Тесты: `MovieSearchBudgetTest` (7 тестов: бюджет, гейты fallback, вывод статуса/сообщений KODIK).
+
+### HDREZKA
+
+- Live-разбор `HdrezkaLiveProbeTest` показал: парсер, URL и заголовки корректны; CDN `stream.voidboost.one` при VPN/датацентр-egress отдаёт пустой 404 (`X-Routing: sh`) на все качества и альтернативы.
+- В `recordStreamCheck` добавлен параметр `httpErrorCode: (Int) -> SourceErrorCode?`; для HDREZKA `SourceHealthChecker.hdrezkaStreamErrorCode` мапит 403/404 потока (`MANIFEST`/`MEDIA_DATA`) в `REGION_RESTRICTED` → статус `REGION_RESTRICTED`, сообщение «Регион ограничен: нужен VPN или прокси». Остальные источники используют прежний `SourceErrorClassifier` (403 → `ACCESS_DENIED`, 404 → `UNKNOWN`).
+- Тест: `SourceHealthProbeAccuracyTest` (классификация, итоговый статус/сообщение, отсутствие изменений без явного классификатора).
+
+### SMARTHARD
+
+- `SourceHealthChecker.orderSmarthardProbeCandidates(records, limit = 3)`: приоритет direct → sibnet → embed, уникальные URL и разные хосты. Deep-проба перебирает до 3 кандидатов в общем бюджете 10 с (`SMARTHARD_PROBE_STREAM_BUDGET_MS`); успех любого → `HEALTHY`, все сетевые/неиграбельные → `DEGRADED` с сетевым кодом (`CONNECTION_TIMEOUT`/`READ_TIMEOUT`/`NETWORK_UNAVAILABLE`) и сообщением «Частично: каталог OK, поток недоступен (нужен VPN)».
+- `SmarthardFixtureTest` дополнен тестом порядка/лимита/разных хостов кандидатов.
+
+### Итог live-аудита 23.12.2026 (после фиксов)
+
+- 22 источника: 12 `HEALTHY`, 3 `DEGRADED`, 4 `UNAVAILABLE`, 1 `REGION_RESTRICTED`, 1 `AUTH_REQUIRED`, 1 `INCOMPATIBLE`, 0 `UNKNOWN`.
+- Пикер-пробы: 10 `OK` / 1 ожидаемый `UNAVAILABLE` (`NO_MATCHING_RESULTS` у Kodik kp = 301, 673 мс).
+- Исправлены ANILIBERTY и KODIK (`HEALTHY`). Оставшиеся не-зелёные — сеть/гео/VPN: SHIKIMORI `DEGRADED` (`/sv/video` 403), SMARTHARD `DEGRADED` (CDN), TURBO `DEGRADED` (403), VOIDBOOST `UNAVAILABLE` (403), VIDEOCDN `AUTH_REQUIRED` (401, исторический), HDREZKA `REGION_RESTRICTED` (CDN 404), ALLHENTAI/OPPAI/BESTHENTAI таймауты, HENTAIZ `INCOMPATIBLE` (старый плеер не поддерживается).
