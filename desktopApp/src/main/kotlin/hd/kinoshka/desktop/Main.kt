@@ -158,6 +158,9 @@ fun main(args: Array<String>) = application {
     remember {
         hd.kinoshka.app.data.source.RutrackerResolver.attachPrefs(desktopPrefs)
         hd.kinoshka.app.data.source.HdrezkaApi.attachPrefs(desktopPrefs)
+        hd.kinoshka.app.data.local.FilmixAuthRuntime.install(
+            DesktopFilmixAuthStore(desktopPrefs)
+        )
         hd.kinoshka.app.data.source.StreamProxyConfig.proxyUrl =
             desktopPrefs.getString("desktop_proxy_url", null)?.takeIf { it.isNotBlank() }
         // Анонимный daily ping для админки.

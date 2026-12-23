@@ -1,0 +1,26 @@
+{
+  "id": 1113,
+  "title": "Матрица",
+  "original_title": "The Matrix",
+  "year": 1999,
+  "serial_stats": null,
+  "player_links": {
+    "movie": [
+      {
+        "translation": "Дубляж",
+        "link": "http://cdn.filmix.invalid/movie/matrix_1999_[360,480,720,1080].mp4",
+        "qualities": [360, 480, 720, 1080]
+      },
+      {
+        "translation": "LostFilm",
+        "link": "http://cdn.filmix.invalid/movie/matrix_1999_lf_[360,480,720].mp4"
+      },
+      {
+        "translation": "BadLink",
+        "link": "ftp://cdn.filmix.invalid/movie/bad.mp4"
+      }
+    ],
+    "playlist": [],
+    "trailer": []
+  }
+}

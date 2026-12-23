@@ -1,0 +1,33 @@
+{
+  "id": 9003,
+  "title": "Сериал без маркеров",
+  "original_title": "Markerless Series",
+  "year": 2020,
+  "serial_stats": {"post_id": "9003"},
+  "player_links": {
+    "movie": [],
+    "playlist": {
+      "season-a": {
+        "Озвучка А": {
+          "ep-a": {
+            "link": "http://cdn.filmix.invalid/series/markerless/episode_%s.mp4",
+            "qualities": [480, 720]
+          },
+          "ep-b": {
+            "link": "http://cdn.filmix.invalid/series/markerless/episode2_%s.mp4",
+            "qualities": [480, 720]
+          }
+        }
+      },
+      "season-b": {
+        "Озвучка Б": {
+          "ep-c": {
+            "link": "http://cdn.filmix.invalid/series/markerless/lf/episode_%s.mp4",
+            "qualities": [720]
+          }
+        }
+      }
+    },
+    "trailer": []
+  }
+}

@@ -4,7 +4,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
-import java.net.URI
 
 class SourceFixtureSmokeTest {
 
@@ -58,13 +57,17 @@ class SourceFixtureSmokeTest {
         }
         assertTrue("В test-fixtures/manifests должен быть хотя бы один файл", files.isNotEmpty())
 
-        val urlRegex = Regex("""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+""")
+        // Шаблоны ссылок содержат плейсхолдеры качеств ([...], %s), которые не парсит
+        // java.net.URI; хост берём из префикса, а разделители списков (запятая/скобки)
+        // не даём склеивать соседние URL в один.
+        val urlRegex = Regex("""[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>,\[\]{}]+""")
+        val hostRegex = Regex("""^[A-Za-z][A-Za-z0-9+.-]*://([^/?#:\s]+)""")
         val violations = mutableListOf<String>()
         for (relativePath in files) {
             val content = SourceFixtureLoader.text(relativePath)
             for (match in urlRegex.findAll(content)) {
-                val raw = match.value.trimEnd(',', ';', ')', ']', '}')
-                val host = runCatching { URI(raw).host }.getOrNull()
+                val raw = match.value.trimEnd(';', ')', ']', '}')
+                val host = hostRegex.find(raw)?.groupValues?.get(1)?.lowercase()
                 if (host == null || !host.endsWith(".invalid")) {
                     violations += "$relativePath: ${match.value} (host=$host)"
                 }

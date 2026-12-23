@@ -107,8 +107,10 @@ import hd.kinoshka.app.data.diagnostics.PlaybackAttemptRuntime
 import hd.kinoshka.app.data.model.qualityRank
 import hd.kinoshka.app.data.playback.MovieNativeLauncher
 import hd.kinoshka.app.data.playback.SeriesProgressBridge
+import hd.kinoshka.app.data.local.FilmixAuthRuntime
 import hd.kinoshka.app.data.source.AnimeStreamResolver
 import hd.kinoshka.app.data.source.AllohaApi
+import hd.kinoshka.app.data.source.FilmixApi
 import hd.kinoshka.app.data.source.HostCooldown
 import hd.kinoshka.app.data.source.CustomSource
 import hd.kinoshka.app.data.source.DdbbStreamResolver
@@ -243,6 +245,7 @@ private data class MovieEpisodeSource(
 private const val MOVIE_SOURCE_TIMEOUT_MS = 30_000L
 private const val HDREZKA_SOURCE_TIMEOUT_MS = 45_000L
 private const val RUTUBE_SOURCE_TIMEOUT_MS = 25_000L
+private const val FILMIX_SOURCE_TIMEOUT_MS = 25_000L
 /** Попытки финального резолва: первичная + [SourceExecutionPolicy.MAX_AUTO_RETRIES] повторов. */
 private val RESOLVE_MAX_ATTEMPTS = 1 + SourceExecutionPolicy.MAX_AUTO_RETRIES
 private const val RESOLVE_RETRY_DELAY_MS = 700L
@@ -434,6 +437,16 @@ fun MoviePlaybackSelectionScreen(
     val visibleSources = remember(disabled, filmCustoms) {
         (PlaybackSources.MOVIE_IDS + filmCustoms.map { it.id }).filter { it !in disabled }
     }
+    // Эти источники грузятся собственными стартерами и не должны помечаться Empty/Failed
+    // по завершении bulk-запроса или его таймауту.
+    val individuallyLoadedSources = remember {
+        setOf(
+            PlaybackSources.KODIK,
+            PlaybackSources.HDREZKA,
+            PlaybackSources.RUTUBE,
+            PlaybackSources.FILMIX
+        )
+    }
 
     fun applyDirectParses(parses: List<DdbbStreamResolver.SourceParse>) {
         // Merge by provider instead of replacing: bulk, HDRezka and Rutube finish
@@ -455,7 +468,7 @@ fun MoviePlaybackSelectionScreen(
                 next = next + (sourceId to if (options.isEmpty()) MovieSourceLoadState.Empty else MovieSourceLoadState.Ready(options))
             }
             for (sourceId in visibleSources) {
-                if (sourceId == PlaybackSources.KODIK || sourceId == PlaybackSources.HDREZKA) continue
+                if (sourceId in individuallyLoadedSources) continue
                 // bulk дождался ВСЕХ разборов: источника без парса в выдаче нет —
                 // висящий Loading обязан стать Empty, иначе счётчик «n/8» стоит вечно.
                 val state = next[sourceId]
@@ -505,7 +518,9 @@ fun MoviePlaybackSelectionScreen(
                 sourceStatesFlow.update { current ->
                     var next = current
                     for (sourceId in visibleSources) {
-                        if (sourceId != PlaybackSources.KODIK && next[sourceId] is MovieSourceLoadState.Loading) {
+                        if (sourceId !in individuallyLoadedSources &&
+                            next[sourceId] is MovieSourceLoadState.Loading
+                        ) {
                             next = next + (sourceId to MovieSourceLoadState.Failed("Превышено время ожидания"))
                         }
                     }
@@ -571,6 +586,38 @@ fun MoviePlaybackSelectionScreen(
         }
     }
 
+    /**
+     * Filmix требует привязанный аккаунт: без токена источник сразу Empty, без сети.
+     * С токеном — отдельный поиск/резолв по названию, как у Rutube/HDRezka.
+     */
+    fun startFilmix() {
+        if (PlaybackSources.FILMIX !in visibleSources) return
+        if (sourceStatesFlow.value[PlaybackSources.FILMIX] is MovieSourceLoadState.Loading) return
+        val auth = FilmixAuthRuntime.state()
+        val token = auth.token?.trim().orEmpty()
+        if (!auth.isLoggedIn || token.isEmpty()) {
+            sourceStatesFlow.update { current ->
+                if (current[PlaybackSources.FILMIX] is MovieSourceLoadState.Ready) current
+                else current + (PlaybackSources.FILMIX to MovieSourceLoadState.Empty)
+            }
+            return
+        }
+        sourceStatesFlow.update { it + (PlaybackSources.FILMIX to MovieSourceLoadState.Loading) }
+        scope.launch {
+            val parse = withTimeoutOrNull(FILMIX_SOURCE_TIMEOUT_MS) {
+                scope.async(Dispatchers.IO) { FilmixApi.resolve(request, token) }.await()
+            }
+            if (parse != null) {
+                applyDirectParses(listOf(parse))
+            } else {
+                sourceStatesFlow.update { current ->
+                    if (current[PlaybackSources.FILMIX] is MovieSourceLoadState.Ready) current
+                    else current + (PlaybackSources.FILMIX to MovieSourceLoadState.Empty)
+                }
+            }
+        }
+    }
+
     fun startKodik() {
         if (PlaybackSources.KODIK !in visibleSources) return
         if (sourceStatesFlow.value[PlaybackSources.KODIK] is MovieSourceLoadState.Loading) return
@@ -600,6 +647,7 @@ fun MoviePlaybackSelectionScreen(
             if (id == PlaybackSources.KODIK) startKodik()
             else if (id == PlaybackSources.HDREZKA) startHdrezka()
             else if (id == PlaybackSources.RUTUBE) startRutube()
+            else if (id == PlaybackSources.FILMIX) startFilmix()
             else {
                 sourceStatesFlow.update { it + (id to MovieSourceLoadState.Loading) }
                 startBulk()
@@ -623,6 +671,9 @@ fun MoviePlaybackSelectionScreen(
         } else if (sourceId == PlaybackSources.RUTUBE) {
             sourceStatesFlow.update { it - sourceId }
             startRutube()
+        } else if (sourceId == PlaybackSources.FILMIX) {
+            sourceStatesFlow.update { it - sourceId }
+            startFilmix()
         } else if (sourceId == PlaybackSources.ALLOHA) {
             // The catalog caches protected iframes for 10 min; an explicit retry must
             // re-harvest a fresh signed URL instead of replaying the dead one.
@@ -649,9 +700,7 @@ fun MoviePlaybackSelectionScreen(
         sourceStatesFlow.update { current ->
             var next = current
             for (id in visibleSources) {
-                if (id == PlaybackSources.KODIK || id == PlaybackSources.HDREZKA ||
-                    id == PlaybackSources.RUTUBE
-                ) {
+                if (id in individuallyLoadedSources) {
                     continue
                 }
                 if (next[id] == null) next = next + (id to MovieSourceLoadState.Loading)
@@ -661,6 +710,7 @@ fun MoviePlaybackSelectionScreen(
         startKodik()
         startHdrezka()
         startRutube()
+        startFilmix()
         val customIds = filmCustoms.map { it.id }
         if (!bulkStarted || bulkCustomsKey != customIds.joinToString()) {
             bulkStarted = false

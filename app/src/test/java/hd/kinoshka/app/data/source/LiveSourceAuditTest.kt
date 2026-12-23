@@ -243,6 +243,18 @@ class LiveSourceAuditTest {
         ) {
             parseOutcome(RutubeApi.resolve(movieProbeRequest()))
         }
+        PlaybackSources.FILMIX -> PickerProbeDef(
+            sourceId = id,
+            kind = "MOVIE_PICKER",
+            call = "FilmixApi.resolve(kp=$PROBE_KINOPOISK_ID)"
+        ) {
+            val token = hd.kinoshka.app.data.local.FilmixAuthRuntime.token()
+            if (token.isNullOrBlank()) {
+                PickerOutcome("SKIPPED", "Filmix account is not linked")
+            } else {
+                parseOutcome(FilmixApi.resolve(movieProbeRequest(), token))
+            }
+        }
         PlaybackSources.COLLAPS -> PickerProbeDef(
             sourceId = id,
             kind = "MOVIE_PICKER",

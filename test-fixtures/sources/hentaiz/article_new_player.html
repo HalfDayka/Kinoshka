@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head><meta charset="utf-8"><title>Fixture New Player</title></head>
+<body>
+<article><h1>Fixture New Player</h1></article>
+<div id="tabs_10087">
+  <button class="player-tab-btn" data-tab="translator">Озвучка</button>
+  <button class="player-tab-btn" data-tab="original">Оригинал</button>
+</div>
+<script>
+window.pl = null;
+(function() {
+	const allData = {"translator":[{"title":"Серия 1","file":"[480p]https://cdn.fixture.invalid/hentaiz/new/fixture-01-480p.mp4,[720p]https://cdn.fixture.invalid/hentaiz/new/fixture-01-720p.mp4","audio":"rus","subtitle":""},{"title":"Серия 2","file":"[1080p]https://cdn.fixture.invalid/hentaiz/new/fixture-02-1080p.mp4","audio":"rus","subtitle":"fixture.srt"}],"original":[{"title":"Серия 1","file":"[720p]https://cdn.fixture.invalid/hentaiz/new/fixture-orig-01-720p.mp4","audio":"jpn","subtitle":""},{"title":"Серия 2","file":"[720p]https://cdn.fixture.invalid/hentaiz/new/fixture-orig-02-720p.mp4","audio":"jpn","subtitle":""},{"title":"Серия 3","file":"[720p]https://cdn.fixture.invalid/hentaiz/new/fixture-orig-03-720p.mp4","audio":"jpn","subtitle":""}]};
+	const playerSelector = "pl_v_10087";
+	const labels = {
+		translator: "Озвучка",
+		subtitles: "Субтитры",
+		original: "Оригинал",
+		player: "Плеер"
+	};
+
+	function initPlayer(data) {
+		if (typeof Playerjs !== "undefined") {
+			if (window.pl) {
+				window.pl.api("file", data);
+			} else {
+				window.pl = new Playerjs({
+					id: playerSelector,
+					file: data,
+					audioSync: true,
+					audioVolume: 1
+				});
+			}
+		} else {
+			setTimeout(() => initPlayer(data), 200);
+		}
+	}
+
+	function createTabs() {
+		const keys = Object.keys(allData);
+		keys.forEach((key, index) => {
+			const btn = document.createElement("button");
+			btn.className = "player-tab-btn";
+			btn.textContent = labels[key];
+			btn.onclick = () => initPlayer(JSON.stringify(allData[key]));
+			document.getElementById("tabs_10087").appendChild(btn);
+		});
+		if (keys.length > 0) initPlayer(JSON.stringify(allData[keys[0]]));
+	}
+	createTabs();
+})();
+</script>
+</body>
+</html>

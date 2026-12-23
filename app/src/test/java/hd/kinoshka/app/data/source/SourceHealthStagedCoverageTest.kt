@@ -50,6 +50,7 @@ class SourceHealthStagedCoverageTest {
             PlaybackSources.VIDEOCDN,
             PlaybackSources.VOIDBOOST,
             PlaybackSources.HDREZKA,
+            PlaybackSources.FILMIX,
             PlaybackSources.VIDEOHUB,
             PlaybackSources.HENTAI_ALLHENTAI,
             PlaybackSources.HENTAI_HENTAIDREAM,

@@ -45,6 +45,7 @@ object PlaybackSources {
     const val VEOVEO = "VEOVEO"
     const val HDREZKA = "HDREZKA"
     const val RUTUBE = "RUTUBE"
+    const val FILMIX = "FILMIX"
 
     const val HENTAI_ALLHENTAI = "HENTAI_ALLHENTAI"
     const val HENTAI_HENTAIDREAM = "HENTAI_HENTAIDREAM"
@@ -132,6 +133,11 @@ object PlaybackSources {
             setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.RUTUBE
         ),
         PlaybackSourceInfo(
+            FILMIX, "Filmix",
+            "Фильмы и сериалы Filmix; требуется привязка аккаунта (код на filmix.ac/consoles)",
+            setOf(SourceCategory.FILMS), animeSourceType = AnimeSourceType.FILMIX
+        ),
+        PlaybackSourceInfo(
             HENTAI_ALLHENTAI, "AllHentai",
             "Хентай-источник: русские озвучки",
             setOf(SourceCategory.ADULT), needsVpn = true, animeSourceType = AnimeSourceType.HENTAI_ALLHENTAI
@@ -143,7 +149,7 @@ object PlaybackSources {
         ),
         PlaybackSourceInfo(
             HENTAI_HENTAIZ, "HentaiZ",
-            "Хентай-источник: сайт жив, но новый плеер пока не поддерживается",
+            "Хентай-источник: русские озвучки/сабы; новые видео на основном домене (может требовать VPN)",
             setOf(SourceCategory.ADULT), animeSourceType = AnimeSourceType.HENTAI_HENTAIZ
         ),
         PlaybackSourceInfo(
@@ -177,7 +183,7 @@ object PlaybackSources {
      * иначе каждый пикер тратил 15–30 секунд на их таймауты.
      */
     val MOVIE_IDS: List<String> =
-        listOf(KODIK, RUTUBE, COLLAPS, ALLOHA, VIDEOHUB)
+        listOf(KODIK, RUTUBE, COLLAPS, ALLOHA, VIDEOHUB, FILMIX)
 
     val ADULT_IDS: List<String> = listOf(
         HENTAI_ALLHENTAI, HENTAI_HENTAIDREAM, HENTAI_HENTAIZ, HENTAI_HANIME1, HENTAI_OPPAI,
@@ -254,6 +260,7 @@ object PlaybackSources {
         "veoveo" -> VEOVEO
         "hdrezka" -> HDREZKA
         "rutube" -> RUTUBE
+        "filmix" -> FILMIX
         "kodik" -> KODIK
         else -> null
     }
@@ -288,6 +295,7 @@ object PlaybackSources {
             // Collaps series tracks are keyed "collaps:0", "collaps:3", … (audio rendition).
             lower.startsWith("collaps:") -> AnimeSourceType.COLLAPS
             lower.startsWith("turbo|") -> AnimeSourceType.TURBO
+            lower.startsWith("filmix|") -> AnimeSourceType.FILMIX
             lower.startsWith("alloha|") -> AnimeSourceType.ALLOHA
             lower.startsWith("videohub|") -> AnimeSourceType.VIDEOHUB
             lower.startsWith("videocdn|") -> AnimeSourceType.VIDEOCDN

@@ -462,6 +462,171 @@ class HentaiProvidersFixtureTest {
         )
     }
 
+    @Test
+    fun `hentaiz new player iife allData parses tracks and picks best streams`() {
+        val track = HentaiStreamResolver.parseHentaizAllData(
+            fixture("hentaiz", "article_new_player.html")
+        )!!
+        assertEquals("translator", track.key)
+        assertEquals(listOf("Серия 1", "Серия 2"), track.episodes.map { it.first })
+        assertEquals(
+            listOf(
+                "480p" to "https://cdn.fixture.invalid/hentaiz/new/fixture-01-480p.mp4",
+                "720p" to "https://cdn.fixture.invalid/hentaiz/new/fixture-01-720p.mp4"
+            ),
+            track.episodes[0].second
+        )
+        assertEquals(
+            listOf("1080p" to "https://cdn.fixture.invalid/hentaiz/new/fixture-02-1080p.mp4"),
+            track.episodes[1].second
+        )
+
+        val path = "/10087-fixture-new-player.html"
+        val stream = HentaiStreamResolver.hentaizEntryToStream(path to track)!!
+        assertEquals("https://cdn.fixture.invalid/hentaiz/new/fixture-01-720p.mp4", stream.url)
+        assertEquals(
+            linkedMapOf(
+                "480p" to "https://cdn.fixture.invalid/hentaiz/new/fixture-01-480p.mp4",
+                "720p" to "https://cdn.fixture.invalid/hentaiz/new/fixture-01-720p.mp4"
+            ),
+            stream.qualities
+        )
+        assertEquals("720p", stream.quality)
+        assertEquals(path, stream.title)
+        assertEquals(
+            mapOf(
+                "User-Agent" to HentaiStreamResolver.HENTAI_USER_AGENT,
+                "Referer" to "https://ru.hentaiiz.org/"
+            ),
+            stream.headers
+        )
+        assertEquals(listOf("Серия 1", "Серия 2"), stream.episodes.map { it.label })
+        assertEquals(
+            listOf(
+                "https://cdn.fixture.invalid/hentaiz/new/fixture-01-720p.mp4",
+                "https://cdn.fixture.invalid/hentaiz/new/fixture-02-1080p.mp4"
+            ),
+            stream.episodes.map { it.url }
+        )
+        assertEquals(listOf("720p", "1080p"), stream.episodes.map { it.maxQuality })
+        assertEquals(stream.url, HentaiStreamResolver.playableHentaiStream(stream)!!.url)
+    }
+
+    @Test
+    fun `hentaiz allData accepts script variants and quality maps`() {
+        val letTrack = HentaiStreamResolver.parseHentaizAllData(
+            """
+            <script>
+            window.pl = null;
+            (function() {
+              let allData = {
+                "subtitles": [
+                  {"title": "Суб 1", "file": "[720p]https://cdn.fixture.invalid/hentaiz/let-720p.mp4"}
+                ],
+                "original": [
+                  {"title": "Ориг 1", "file": "https://cdn.fixture.invalid/hentaiz/let-auto.mp4"}
+                ]
+              };
+            })();
+            </script>
+            """.trimIndent()
+        )!!
+        assertEquals("subtitles", letTrack.key)
+        assertEquals(
+            listOf("720p" to "https://cdn.fixture.invalid/hentaiz/let-720p.mp4"),
+            letTrack.episodes.single().second
+        )
+
+        val varTrack = HentaiStreamResolver.parseHentaizAllData(
+            """<script>var allData = {"player":[{"title":"P1","file":"[1080p]https://cdn.fixture.invalid/hentaiz/var-1080p.mp4"}]};</script>"""
+        )!!
+        assertEquals("player", varTrack.key)
+        assertEquals(
+            listOf("1080p" to "https://cdn.fixture.invalid/hentaiz/var-1080p.mp4"),
+            varTrack.episodes.single().second
+        )
+
+        val qualityMapTrack = HentaiStreamResolver.parseHentaizAllData(
+            """<script>const allData = {"original":[{"title":"Map","qualities":{"480":"https://cdn.fixture.invalid/hentaiz/map-480p.mp4","1080p":"https://cdn.fixture.invalid/hentaiz/map-1080p.mp4"}}]};</script>"""
+        )!!
+        assertEquals(
+            mapOf(
+                "480p" to "https://cdn.fixture.invalid/hentaiz/map-480p.mp4",
+                "1080p" to "https://cdn.fixture.invalid/hentaiz/map-1080p.mp4"
+            ),
+            qualityMapTrack.episodes.single().second.toMap()
+        )
+        val mapStream = HentaiStreamResolver.hentaizEntryToStream(
+            "/map.html" to qualityMapTrack
+        )!!
+        assertEquals("https://cdn.fixture.invalid/hentaiz/map-1080p.mp4", mapStream.url)
+        assertEquals("1080p", mapStream.quality)
+
+        val fileMapTrack = HentaiStreamResolver.parseHentaizAllData(
+            """<script>const allData = {"player":[{"file":{"720p":"https://cdn.fixture.invalid/hentaiz/filemap-720p.mp4"}}]};</script>"""
+        )!!
+        assertEquals("Серия 1", fileMapTrack.episodes.single().first)
+        assertEquals(
+            listOf("720p" to "https://cdn.fixture.invalid/hentaiz/filemap-720p.mp4"),
+            fileMapTrack.episodes.single().second
+        )
+
+        val fallback = HentaiStreamResolver.parseHentaizAllData(
+            """<script>const allData = {"translator":[], "subtitles":[{"file":"invalid"}], "original":[{"title":" ","file":"https://cdn.fixture.invalid/hentaiz/fallback-auto.mp4"}]};</script>"""
+        )!!
+        assertEquals("original", fallback.key)
+        assertEquals("Серия 1", fallback.episodes.single().first)
+        assertEquals(
+            listOf("Auto" to "https://cdn.fixture.invalid/hentaiz/fallback-auto.mp4"),
+            fallback.episodes.single().second
+        )
+    }
+
+    @Test
+    fun `hentaiz allData extraction handles nested braces and braces in strings`() {
+        val track = HentaiStreamResolver.parseHentaizAllData(
+            """<script>const allData = {"original":[{"title":"Серия }; 1","file":"[720p]https://cdn.fixture.invalid/hentaiz/brace-720p.mp4","meta":{"x":"};"}},{"title":"Серия 2","file":"[480p]https://cdn.fixture.invalid/hentaiz/brace-480p.mp4"}]};</script>"""
+        )!!
+        assertEquals(listOf("Серия }; 1", "Серия 2"), track.episodes.map { it.first })
+        assertEquals(
+            listOf("720p" to "https://cdn.fixture.invalid/hentaiz/brace-720p.mp4"),
+            track.episodes[0].second
+        )
+
+        val recovered = HentaiStreamResolver.parseHentaizAllData(
+            """<script>const allData = {oops}; const allData = {"original":[{"title":"Серия 1","file":"[720p]https://cdn.fixture.invalid/hentaiz/recovered-720p.mp4"}]};</script>"""
+        )!!
+        assertEquals(
+            listOf("720p" to "https://cdn.fixture.invalid/hentaiz/recovered-720p.mp4"),
+            recovered.episodes.single().second
+        )
+
+        assertNull(
+            HentaiStreamResolver.parseHentaizAllData(
+                """<script>const allData = {"original":[{"title":"Серия 1","file":"[720p]https://cdn.fixture.invalid/hentaiz/truncated.mp4""""
+            )
+        )
+    }
+
+    @Test
+    fun `hentaiz search candidates keep relevance order and skip single token queries`() {
+        val body = """
+            <a href="/456-fikstura-seriya.html">First</a>
+            <a href="/457-fikstura-seriya-vtoraya.html">Second</a>
+            <a href="/458-drugaya-fikstura.html">Other</a>
+        """.trimIndent()
+        assertEquals(
+            listOf("/456-fikstura-seriya.html", "/457-fikstura-seriya-vtoraya.html"),
+            HentaiStreamResolver.hentaizArticleCandidates(body, "Фикстура Серия")
+                .map { it.path }
+        )
+        assertEquals(
+            "/456-fikstura-seriya.html",
+            HentaiStreamResolver.pickHentaizArticle(body, "Фикстура Серия")?.path
+        )
+        assertTrue(HentaiStreamResolver.hentaizArticleCandidates(body, "Фикстура").isEmpty())
+    }
+
     // ============================ HANIME1 ============================
 
     @Test

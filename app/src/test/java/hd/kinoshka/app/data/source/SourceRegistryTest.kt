@@ -47,9 +47,9 @@ class SourceRegistryTest {
     @Test
     fun `built in descriptors include legacy veoveo and have unique ids`() {
         val builtIns = SourceRegistry.builtInDescriptors()
-        assertEquals(23, builtIns.size)
+        assertEquals(24, builtIns.size)
         assertEquals(builtIns.size, builtIns.map { it.id }.distinct().size)
-        assertEquals(23, SourceRegistry.all().size)
+        assertEquals(24, SourceRegistry.all().size)
 
         val allIds = PlaybackSources.ALL.map { it.id }.toSet()
         assertEquals(allIds + PlaybackSources.VEOVEO, builtIns.map { it.id }.toSet())
@@ -91,6 +91,7 @@ class SourceRegistryTest {
         }
         assertEquals(SourceImplementation.RUST, SourceRegistry.implementationFor("kodik"))
         assertEquals(SourceImplementation.KOTLIN, SourceRegistry.implementationFor("rutube"))
+        assertEquals(SourceImplementation.KOTLIN, SourceRegistry.implementationFor("filmix"))
         assertEquals(SourceImplementation.KOTLIN, SourceRegistry.implementationFor("hentai_hentflix"))
         assertEquals(SourceImplementation.KOTLIN, SourceRegistry.implementationFor("veoveo"))
         assertNull(SourceRegistry.implementationFor("SOMETHING_UNKNOWN"))
@@ -109,7 +110,8 @@ class SourceRegistryTest {
         )
         val tierC = listOf(
             PlaybackSources.TURBO, PlaybackSources.VOIDBOOST,
-            PlaybackSources.HDREZKA, PlaybackSources.HENTAI_ALLHENTAI, PlaybackSources.HENTAI_HANIME1,
+            PlaybackSources.HDREZKA, PlaybackSources.FILMIX,
+            PlaybackSources.HENTAI_ALLHENTAI, PlaybackSources.HENTAI_HANIME1,
             PlaybackSources.HENTAI_OPPAI, PlaybackSources.HENTAI_BESTHENTAI
         )
         val tierD = listOf(PlaybackSources.VEOVEO, PlaybackSources.VIDEOCDN, PlaybackSources.HENTAI_HENTAIZ)
@@ -142,6 +144,7 @@ class SourceRegistryTest {
         assertEquals("alloha", SourceRegistry.dependencyGroup(PlaybackSources.ALLOHA))
         assertEquals("videohub", SourceRegistry.dependencyGroup(PlaybackSources.VIDEOHUB))
         assertEquals("hdrezka", SourceRegistry.dependencyGroup(PlaybackSources.HDREZKA))
+        assertEquals("filmix", SourceRegistry.dependencyGroup(PlaybackSources.FILMIX))
         assertEquals("smarthard", SourceRegistry.dependencyGroup(PlaybackSources.SMARTHARD))
         assertEquals("self", SourceRegistry.dependencyGroup(PlaybackSources.TURBO))
         assertEquals("self", SourceRegistry.dependencyGroup(PlaybackSources.RUTUBE))
@@ -179,6 +182,14 @@ class SourceRegistryTest {
         val hdrezka = SourceRegistry.capabilities(PlaybackSources.HDREZKA)
         assertTrue(SourceCapability.REQUIRES_AUTH in hdrezka)
         assertFalse(SourceCapability.LIVE_HEALTH_CHECK in hdrezka)
+
+        val filmix = SourceRegistry.capabilities(PlaybackSources.FILMIX)
+        assertTrue(SourceCapability.REQUIRES_AUTH in filmix)
+        assertTrue(SourceCapability.MOVIES in filmix)
+        assertTrue(SourceCapability.SERIES in filmix)
+        assertTrue(SourceCapability.MULTIPLE_TRANSLATIONS in filmix)
+        assertTrue(SourceCapability.MULTIPLE_QUALITIES in filmix)
+        assertFalse(SourceCapability.LIVE_HEALTH_CHECK in filmix)
 
         val hrentflix = SourceRegistry.capabilities(PlaybackSources.HENTAI_HENTFLIX)
         assertTrue(SourceCapability.SUBTITLES in hrentflix)
@@ -265,7 +276,7 @@ class SourceRegistryTest {
         assertTrue(SourceRegistry.isAdult("CUSTOM_ADULT"))
 
         assertEquals(2, SourceRegistry.customDescriptors().size)
-        assertEquals(25, SourceRegistry.all().size)
+        assertEquals(26, SourceRegistry.all().size)
         assertEquals(listOf("CUSTOM_FILMS", "CUSTOM_ADULT"), SourceRegistry.dependencyGroupIds("custom"))
 
         // Unregistered CUSTOM_* ids and legacy "CUSTOM" still resolve to a generic custom descriptor.

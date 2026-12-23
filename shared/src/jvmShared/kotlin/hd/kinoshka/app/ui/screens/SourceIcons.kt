@@ -111,6 +111,7 @@ fun SourceBrandIcon(sourceId: String, size: Dp = 44.dp, modifier: Modifier = Mod
             PlaybackSources.RUTUBE -> BrandLetter(
                 letter = "R", fg = Color.White, bg = Color(0xFF111111), scale = 0.52f, size = size
             )
+            PlaybackSources.FILMIX -> FilmixBadge(Modifier.fillMaxSize(), size)
             PlaybackSources.VEOVEO -> BrandLetter(
                 letter = "V", fg = Color.White, bg = Color(0xFF00A88E), scale = 0.52f, size = size
             )
@@ -162,6 +163,28 @@ private fun BrandLetter(
             fontWeight = FontWeight.Black,
             fontFamily = if (serif) FontFamily.Serif else FontFamily.Default,
             color = fg
+        )
+    }
+}
+
+/** Filmix: чёрный фон с красной полосой и белой монограммой F. */
+@Composable
+private fun FilmixBadge(modifier: Modifier = Modifier, size: Dp) {
+    Box(modifier = modifier.background(Color(0xFF101012)), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = this.size.width
+            val h = this.size.height
+            drawRect(
+                color = Color(0xFFE53935),
+                topLeft = Offset(0f, h * 0.70f),
+                size = Size(w, h * 0.30f)
+            )
+        }
+        Text(
+            text = "F",
+            fontSize = (size.value * 0.50f).sp,
+            fontWeight = FontWeight.Black,
+            color = Color.White
         )
     }
 }

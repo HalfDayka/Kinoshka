@@ -56,13 +56,13 @@ data class SourceDescriptor(
 )
 
 /**
- * Единый реестр описаний playback-источников: 22 встроенных из [PlaybackSources.ALL],
+ * Единый реестр описаний playback-источников: 23 встроенных из [PlaybackSources.ALL],
  * legacy `VEOVEO` (нет в `ALL`, нет реализации) и динамические custom-источники.
  *
  * Группы зависимостей (`dependencyGroup`):
  * - `webmaster` — VIDEOCDN/COLLAPS/VOIDBOOST (общий [WebmasterStreamSources]);
  * - `kodik`, `shikimori_video`, `anime_core`, `anixart`, `anistar`, `alloha`,
- *   `videohub`, `hdrezka`, `smarthard` — общие модули/пайплайны из ownership-документа;
+ *   `videohub`, `hdrezka`, `filmix`, `smarthard` — общие модули/пайплайны из ownership-документа;
  * - `self` — самостоятельные TURBO/RUTUBE/ANILIB/VEOVEO;
  * - `adult` — Kotlin-only 18+ провайдеры (`HENTAI_*`);
  * - `custom` — пользовательские источники.
@@ -73,7 +73,7 @@ data class SourceDescriptor(
  * MULTIPLE_QUALITIES/DOWNLOAD/CAST; ADULT → SEARCH_BY_TITLE/MULTIPLE_TRANSLATIONS/
  * MULTIPLE_QUALITIES/DOWNLOAD. Точечные надстройки: SUBTITLES у KODIK/SHIKIMORI/
  * SMARTHARD/HENTAI_HENTFLIX, LIVE_HEALTH_CHECK у 8 пилотов β31, REQUIRES_AUTH у
- * HDREZKA. Custom-источники получают capabilities по категориям без CAST; legacy
+ * HDREZKA/FILMIX. Custom-источники получают capabilities по категориям без CAST; legacy
  * VEOVEO не имеет возможностей.
  */
 object SourceRegistry {
@@ -121,6 +121,7 @@ object SourceRegistry {
         PlaybackSources.TURBO,
         PlaybackSources.VOIDBOOST,
         PlaybackSources.HDREZKA,
+        PlaybackSources.FILMIX,
         PlaybackSources.HENTAI_ALLHENTAI,
         PlaybackSources.HENTAI_HANIME1,
         PlaybackSources.HENTAI_OPPAI,
@@ -152,7 +153,8 @@ object SourceRegistry {
     )
 
     private val AUTH_REQUIRED_SOURCES: Set<String> = setOf(
-        PlaybackSources.HDREZKA
+        PlaybackSources.HDREZKA,
+        PlaybackSources.FILMIX
     )
 
     private val LEGACY_VEOVEO: SourceDescriptor = SourceDescriptor(
@@ -178,7 +180,7 @@ object SourceRegistry {
     private val builtInOrder: List<SourceDescriptor> =
         PlaybackSources.ALL.map { builtInById.getValue(it.id) } + LEGACY_VEOVEO
 
-    /** Все встроенные дескрипторы: 22 из [PlaybackSources.ALL] + legacy VEOVEO. */
+    /** Все встроенные дескрипторы: 23 из [PlaybackSources.ALL] + legacy VEOVEO. */
     fun builtInDescriptors(): List<SourceDescriptor> = builtInOrder
 
     /** Дескрипторы динамических пользовательских источников из [PlaybackSources.customSourceInfos]. */
@@ -343,6 +345,7 @@ object SourceRegistry {
         PlaybackSources.ALLOHA -> "alloha"
         PlaybackSources.VIDEOHUB -> "videohub"
         PlaybackSources.HDREZKA -> "hdrezka"
+        PlaybackSources.FILMIX -> "filmix"
         PlaybackSources.SMARTHARD -> "smarthard"
         PlaybackSources.TURBO,
         PlaybackSources.RUTUBE,

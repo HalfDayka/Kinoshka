@@ -55,6 +55,17 @@ object SourceHealthChecker {
      */
     var customSourceProvider: () -> List<CustomSource> = { emptyList() }
 
+    /**
+     * Тестовый шов health-пробы Filmix: по умолчанию реальный [DefaultFilmixProbeApi].
+     * Подменяется только в offline-тестах классификации, чтобы не ходить в сеть.
+     */
+    @Volatile
+    var filmixProbeApi: FilmixProbeApi = DefaultFilmixProbeApi
+
+    private const val FILMIX_AUTH_REQUIRED_MESSAGE = "Требуется привязать аккаунт Filmix"
+    private const val FILMIX_AUTH_INVALID_MESSAGE =
+        "Привязка Filmix недействительна — привяжите аккаунт заново"
+
     /** Известный тайтл для проб: Матрица (kp=301) есть почти в каждом кино-каталоге. */
     const val PROBE_KINOPOISK_ID = 301
 
@@ -363,6 +374,7 @@ object SourceHealthChecker {
         PlaybackSources.ANIXART -> probeAnixartPilot(deep, tracker)
         PlaybackSources.KODIK -> probeKodikPilot(deep, tracker)
         PlaybackSources.RUTUBE -> probeRutubePilot(deep, tracker)
+        PlaybackSources.FILMIX -> probeFilmixPilot(deep, tracker)
         PlaybackSources.ALLOHA -> probeAllohaPilot(deep, tracker)
         PlaybackSources.COLLAPS -> probeCollapsPilot(deep, tracker)
         PlaybackSources.ANILIBERTY -> probeAniLibertyPilot(deep, tracker)
@@ -1116,6 +1128,207 @@ object SourceHealthChecker {
         }
         return ProbeOutcome()
     }
+
+    // ---- L0/L1/L2: Filmix ----
+
+    private suspend fun probeFilmixPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
+        val state = hd.kinoshka.app.data.local.FilmixAuthRuntime.state()
+        val token = state.token?.trim().orEmpty()
+        if (!state.isLoggedIn || token.isEmpty()) {
+            val started = tracker.start(SourceStage.ENDPOINT)
+            tracker.failed(SourceStage.ENDPOINT, started, SourceErrorCode.AUTH_REQUIRED)
+            return ProbeOutcome(messageOverride = FILMIX_AUTH_REQUIRED_MESSAGE)
+        }
+        val deviceId = hd.kinoshka.app.data.local.FilmixAuthRuntime.deviceId()
+        if (deviceId.isNullOrBlank()) {
+            val started = tracker.start(SourceStage.ENDPOINT)
+            tracker.failed(SourceStage.ENDPOINT, started, SourceErrorCode.AUTH_REQUIRED)
+            return ProbeOutcome(messageOverride = FILMIX_AUTH_REQUIRED_MESSAGE)
+        }
+        val api = filmixProbeApi
+
+        val endpointStart = tracker.start(SourceStage.ENDPOINT)
+        when (val profile = api.fetchProfile(deviceId, token)) {
+            is FilmixApi.FilmixFetchResult.Success -> tracker.passed(SourceStage.ENDPOINT, endpointStart)
+            is FilmixApi.FilmixFetchResult.AuthInvalid -> {
+                tracker.failed(
+                    SourceStage.ENDPOINT,
+                    endpointStart,
+                    SourceFailure(
+                        sourceId = tracker.sourceId,
+                        stage = SourceStage.ENDPOINT,
+                        code = SourceErrorCode.AUTH_REQUIRED,
+                        httpStatus = profile.httpStatus
+                    )
+                )
+                return ProbeOutcome(messageOverride = FILMIX_AUTH_INVALID_MESSAGE)
+            }
+            is FilmixApi.FilmixFetchResult.HttpError -> {
+                tracker.failed(
+                    SourceStage.ENDPOINT,
+                    endpointStart,
+                    SourceErrorClassifier.fromHttp(
+                        tracker.sourceId,
+                        SourceStage.ENDPOINT,
+                        profile.code,
+                        profile.retryAfter
+                    )
+                )
+                return ProbeOutcome()
+            }
+            is FilmixApi.FilmixFetchResult.NetworkError -> {
+                tracker.failed(
+                    SourceStage.ENDPOINT,
+                    endpointStart,
+                    SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.ENDPOINT, profile.error)
+                )
+                return ProbeOutcome()
+            }
+            is FilmixApi.FilmixFetchResult.ParseError -> {
+                tracker.failed(SourceStage.ENDPOINT, endpointStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+                return ProbeOutcome()
+            }
+        }
+
+        val searchStart = tracker.start(SourceStage.SEARCH)
+        val items = when (val search = api.search(PROBE_MOVIE_TITLE, token)) {
+            is FilmixApi.FilmixFetchResult.Success -> search.value
+            is FilmixApi.FilmixFetchResult.AuthInvalid -> {
+                tracker.failed(
+                    SourceStage.SEARCH,
+                    searchStart,
+                    filmixAuthFailure(SourceStage.SEARCH, search.httpStatus)
+                )
+                return ProbeOutcome(messageOverride = FILMIX_AUTH_INVALID_MESSAGE)
+            }
+            is FilmixApi.FilmixFetchResult.HttpError -> {
+                tracker.failed(
+                    SourceStage.SEARCH,
+                    searchStart,
+                    SourceErrorClassifier.fromHttp(
+                        tracker.sourceId,
+                        SourceStage.SEARCH,
+                        search.code,
+                        search.retryAfter
+                    )
+                )
+                return ProbeOutcome()
+            }
+            is FilmixApi.FilmixFetchResult.NetworkError -> {
+                tracker.failed(
+                    SourceStage.SEARCH,
+                    searchStart,
+                    SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.SEARCH, search.error)
+                )
+                return ProbeOutcome()
+            }
+            is FilmixApi.FilmixFetchResult.ParseError -> {
+                tracker.failed(SourceStage.SEARCH, searchStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+                return ProbeOutcome()
+            }
+        }
+        if (items.isEmpty()) {
+            tracker.inconclusive(SourceStage.SEARCH, searchStart)
+            tracker.skipped(SourceStage.TITLE_MATCH)
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.SEARCH, searchStart)
+
+        val titleStart = tracker.start(SourceStage.TITLE_MATCH)
+        val matched = FilmixApi.matchRelease(
+            items = items,
+            titles = listOf(PROBE_MOVIE_TITLE),
+            year = PROBE_MOVIE_YEAR,
+            kind = MovieContentKind.MOVIE
+        )
+        if (matched == null) {
+            tracker.inconclusive(
+                SourceStage.TITLE_MATCH,
+                titleStart,
+                SourceFailure(tracker.sourceId, SourceStage.TITLE_MATCH, SourceErrorCode.TITLE_NOT_FOUND)
+            )
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TITLE_MATCH, titleStart)
+
+        val postStart = tracker.start(SourceStage.TRANSLATIONS)
+        val post = when (val result = api.fetchPost(matched.id, token)) {
+            is FilmixApi.FilmixFetchResult.Success -> result.value
+            is FilmixApi.FilmixFetchResult.AuthInvalid -> {
+                tracker.failed(
+                    SourceStage.TRANSLATIONS,
+                    postStart,
+                    filmixAuthFailure(SourceStage.TRANSLATIONS, result.httpStatus)
+                )
+                return ProbeOutcome(messageOverride = FILMIX_AUTH_INVALID_MESSAGE)
+            }
+            is FilmixApi.FilmixFetchResult.HttpError -> {
+                tracker.failed(
+                    SourceStage.TRANSLATIONS,
+                    postStart,
+                    SourceErrorClassifier.fromHttp(
+                        tracker.sourceId,
+                        SourceStage.TRANSLATIONS,
+                        result.code,
+                        result.retryAfter
+                    )
+                )
+                return ProbeOutcome()
+            }
+            is FilmixApi.FilmixFetchResult.NetworkError -> {
+                tracker.failed(
+                    SourceStage.TRANSLATIONS,
+                    postStart,
+                    SourceErrorClassifier.fromThrowable(tracker.sourceId, SourceStage.TRANSLATIONS, result.error)
+                )
+                return ProbeOutcome()
+            }
+            is FilmixApi.FilmixFetchResult.ParseError -> {
+                tracker.failed(SourceStage.TRANSLATIONS, postStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+                return ProbeOutcome()
+            }
+        }
+        val hasMovie = post.movieLinks.isNotEmpty()
+        val hasPlaylist = post.episodes.isNotEmpty()
+        if (!hasMovie && !hasPlaylist) {
+            tracker.inconclusive(
+                SourceStage.TRANSLATIONS,
+                postStart,
+                SourceFailure(tracker.sourceId, SourceStage.TRANSLATIONS, SourceErrorCode.TRANSLATION_NOT_FOUND)
+            )
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TRANSLATIONS, postStart)
+        if (hasPlaylist) tracker.passed(SourceStage.EPISODES, postStart)
+        else tracker.skipped(SourceStage.EPISODES)
+        if (deep) {
+            val parse = FilmixApi.buildSourceParse(post, isSeries = hasPlaylist && !hasMovie)
+            val stream = runResolveStage(tracker, SourceStage.STREAM_RESOLVE) { parse }
+            if (stream != null) {
+                recordStreamCheck(tracker, stream.url, stream.headers)
+            } else {
+                tracker.skipped(SourceStage.MANIFEST)
+                tracker.skipped(SourceStage.MEDIA_DATA)
+            }
+        }
+        return ProbeOutcome()
+    }
+
+    private fun filmixAuthFailure(stage: SourceStage, httpStatus: Int?): SourceFailure =
+        SourceFailure(
+            sourceId = PlaybackSources.FILMIX,
+            stage = stage,
+            code = SourceErrorCode.AUTH_REQUIRED,
+            httpStatus = httpStatus
+        )
 
     // ---- L0/L1/L2: Alloha ----
 
@@ -2231,22 +2444,89 @@ object SourceHealthChecker {
         recordStreamCheck(tracker, stream.url, stream.headers)
     }
 
+    /** Нейтральный многотокенный запрос: первая статья выдачи может быть со сломанным шаблоном. */
+    private const val PROBE_HENTAIZ_QUERY_RU = "Библия завет"
+    private const val PROBE_HENTAIZ_MAX_CANDIDATES = 3
+
     private suspend fun probeHentaizPilot(deep: Boolean, tracker: StageTracker): ProbeOutcome {
         val base = "https://ru.hentaiiz.org"
-        val articlePath = "/1711-chernaya-bibliya.html"
-        val body = fetchStageBody(
+        val encoded = java.net.URLEncoder.encode(PROBE_HENTAIZ_QUERY_RU, "UTF-8")
+        val searchBody = fetchStageBody(
             tracker = tracker,
             stage = SourceStage.ENDPOINT,
-            url = base + articlePath,
+            url = "$base/index.php?do=search&subaction=search&story=$encoded",
             referer = "$base/",
             headers = mapOf("Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
             maxBytes = 512 * 1024L
         ) ?: return ProbeOutcome()
 
+        val searchStart = tracker.start(SourceStage.SEARCH)
+        if (searchBody.isBlank()) {
+            tracker.failed(SourceStage.SEARCH, searchStart, SourceErrorCode.RESPONSE_FORMAT_CHANGED)
+            return ProbeOutcome()
+        }
+        val candidates = HentaiStreamResolver.hentaizArticleCandidates(searchBody, PROBE_HENTAIZ_QUERY_RU)
+        tracker.passed(SourceStage.SEARCH, searchStart)
+        if (candidates.isEmpty()) {
+            tracker.inconclusive(
+                SourceStage.TITLE_MATCH,
+                searchStart,
+                SourceFailure(
+                    tracker.sourceId,
+                    SourceStage.TITLE_MATCH,
+                    SourceErrorCode.TITLE_NOT_FOUND
+                )
+            )
+            tracker.skipped(SourceStage.TRANSLATIONS)
+            tracker.skipped(SourceStage.EPISODES)
+            if (deep) skipDeep(tracker)
+            return ProbeOutcome()
+        }
+        tracker.passed(SourceStage.TITLE_MATCH, searchStart)
+
         val catalogStart = tracker.start(SourceStage.TRANSLATIONS)
-        val track = HentaiStreamResolver.parseHentaizAllData(body)
-        if (track == null || track.episodes.isEmpty()) {
-            tracker.failed(SourceStage.EPISODES, catalogStart, SourceErrorCode.UNSUPPORTED_FORMAT)
+        var matched: Pair<String, HentaiStreamResolver.HentaizTrack>? = null
+        var transportFailure: SourceFailure? = null
+        for (article in candidates.take(PROBE_HENTAIZ_MAX_CANDIDATES)) {
+            when (
+                val r = httpFetch(
+                    sourceId = tracker.sourceId,
+                    stage = SourceStage.TRANSLATIONS,
+                    url = base + article.path,
+                    referer = "$base/",
+                    headers = mapOf("Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"),
+                    maxBytes = 512 * 1024L
+                )
+            ) {
+                is HttpProbeResult.Ok -> {
+                    val track = HentaiStreamResolver.parseHentaizAllData(r.body)
+                    if (track != null && track.episodes.isNotEmpty()) {
+                        matched = article.path to track
+                        break
+                    }
+                }
+                is HttpProbeResult.HttpError -> if (transportFailure == null) {
+                    transportFailure = SourceErrorClassifier.fromHttp(
+                        tracker.sourceId,
+                        SourceStage.TRANSLATIONS,
+                        r.code,
+                        r.retryAfter
+                    )
+                }
+                is HttpProbeResult.NetworkError -> if (transportFailure == null) {
+                    transportFailure = r.failure
+                }
+            }
+        }
+        val found = matched
+        if (found == null) {
+            val failure = transportFailure
+            if (failure != null) {
+                tracker.failed(SourceStage.TRANSLATIONS, catalogStart, failure)
+                tracker.skipped(SourceStage.EPISODES)
+            } else {
+                tracker.failed(SourceStage.EPISODES, catalogStart, SourceErrorCode.UNSUPPORTED_FORMAT)
+            }
             if (deep) skipDeep(tracker)
             return ProbeOutcome()
         }
@@ -2254,7 +2534,7 @@ object SourceHealthChecker {
         tracker.passed(SourceStage.EPISODES, catalogStart)
         if (deep) {
             val streamStart = tracker.start(SourceStage.STREAM_RESOLVE)
-            val stream = HentaiStreamResolver.hentaizEntryToStream(articlePath to track)
+            val stream = HentaiStreamResolver.hentaizEntryToStream(found)
             if (stream == null) {
                 tracker.failed(SourceStage.STREAM_RESOLVE, streamStart, SourceErrorCode.STREAM_UNAVAILABLE)
                 tracker.skipped(SourceStage.MANIFEST)

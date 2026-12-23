@@ -2,6 +2,8 @@ package hd.kinoshka.desktop
 
 import hd.kinoshka.app.data.local.AnixartAuthProvider
 import hd.kinoshka.app.data.local.AnixartAuthState
+import hd.kinoshka.app.data.local.FilmixAuthProvider
+import hd.kinoshka.app.data.local.FilmixAuthState
 import hd.kinoshka.app.data.local.KinoPrefs
 import hd.kinoshka.app.data.local.ShikimoriAuthProvider
 import hd.kinoshka.app.data.local.ShikimoriAuthState
@@ -67,6 +69,53 @@ class DesktopAnixartAuthStore(private val prefs: KinoPrefs) : AnixartAuthProvide
         prefs.remove("auth.anixart.token")
         prefs.remove("auth.anixart.user_id")
         prefs.remove("auth.anixart.nickname")
+        prefs.apply()
+    }
+}
+
+/** Filmix device-code token store on desktop (KinoPrefs, plaintext like other desktop auth). */
+class DesktopFilmixAuthStore(private val prefs: KinoPrefs) : FilmixAuthProvider {
+    override fun getAuthState(): FilmixAuthState {
+        val token = prefs.getString("auth.filmix.token", null)
+        return FilmixAuthState(
+            isLoggedIn = !token.isNullOrBlank(),
+            token = token,
+            login = prefs.getString("auth.filmix.login", null),
+            isPro = prefs.getBoolean("auth.filmix.is_pro", false),
+            isProPlus = prefs.getBoolean("auth.filmix.is_pro_plus", false),
+            proDate = prefs.getString("auth.filmix.pro_date", null),
+        )
+    }
+
+    override fun deviceId(): String {
+        val existing = prefs.getString("auth.filmix.device_id", null)?.trim()
+        if (!existing.isNullOrEmpty() && existing.length == 16) return existing
+        val generated = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        prefs.putString("auth.filmix.device_id", generated).apply()
+        return generated
+    }
+
+    override fun saveSession(
+        token: String,
+        login: String?,
+        isPro: Boolean,
+        isProPlus: Boolean,
+        proDate: String?,
+    ) {
+        prefs.putString("auth.filmix.token", token)
+        prefs.putString("auth.filmix.login", login)
+        prefs.putBoolean("auth.filmix.is_pro", isPro)
+        prefs.putBoolean("auth.filmix.is_pro_plus", isProPlus)
+        prefs.putString("auth.filmix.pro_date", proDate)
+        prefs.apply()
+    }
+
+    override fun clearSession() {
+        prefs.remove("auth.filmix.token")
+        prefs.remove("auth.filmix.login")
+        prefs.remove("auth.filmix.is_pro")
+        prefs.remove("auth.filmix.is_pro_plus")
+        prefs.remove("auth.filmix.pro_date")
         prefs.apply()
     }
 }

@@ -1,0 +1,31 @@
+[
+  {
+    "id": 1113,
+    "section": 0,
+    "alt_name": "matricla-1999",
+    "title": "Матрица",
+    "original_title": "The Matrix",
+    "year": 1999,
+    "date": "14 июл 2018",
+    "serial_stats": null,
+    "quality": "4K UHD 2160"
+  },
+  {
+    "id": 4808,
+    "section": 0,
+    "alt_name": "matruca-perezagryzcka-2003",
+    "title": "Матрица: Перезагрузка",
+    "original_title": "The Matrix Reloaded",
+    "year": 2003,
+    "serial_stats": null
+  },
+  {
+    "id": 22466,
+    "section": 7,
+    "alt_name": "matrica-ugroza-ua-2004",
+    "title": "Матрица: Угроза",
+    "original_title": "Threat Matrix",
+    "year": 2003,
+    "serial_stats": {"post_id": "22466", "status": "2"}
+  }
+]

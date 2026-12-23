@@ -737,20 +737,28 @@ object HentaiStreamResolver {
      */
     data class HentaizTrack(val key: String, val episodes: List<Pair<String, List<Pair<String, String>>>>)
 
+    /** Максимум статей, открываемых при резолве hentaiz: первая может быть битой. */
+    private const val HENTAIZ_MAX_ARTICLE_ATTEMPTS = 3
+
     /**
-     * Статья hentaiz по поисковому запросу: путь + HTML страницы. Общая для видео
-     * (allData-плеер) и кадров (блок «СКРИНШОТЫ»).
+     * Статья hentaiz по поисковому запросу: путь + HTML страницы. Общая для кадров
+     * (блок «СКРИНШОТЫ»).
      */
-    private fun findHentaizPage(query: String): Pair<String, String>? {
-        // Одиночный токен (ромадзи-слово «Imouto», «Overflow») никогда не пройдёт матчинг,
-        // но успевает сходить в сеть за дефолтной лентой — отсекаем до запроса.
-        if (reducedHentaizTokens(query).size < 2) return null
-        val url = "$HZ_BASE/index.php?do=search&subaction=search&story=${java.net.URLEncoder.encode(query, "UTF-8")}"
-        val body = runCatching { httpGet(url, referer = "$HZ_BASE/") }.getOrNull() ?: return null
-        val matched = pickHentaizArticle(body, query) ?: return null
+    private suspend fun findHentaizPage(query: String): Pair<String, String>? {
+        val matched = searchHentaizArticles(query).firstOrNull() ?: return null
         val page = runCatching { httpGet(HZ_BASE + matched.path, referer = "$HZ_BASE/") }.getOrNull()
             ?: return null
         return matched.path to page
+    }
+
+    /** Поиск hentaiz: статьи в порядке релевантности, чьи слаги покрывают токены запроса. */
+    private suspend fun searchHentaizArticles(query: String): List<AhArticle> {
+        // Одиночный токен (ромадзи-слово «Imouto», «Overflow») никогда не пройдёт матчинг,
+        // но успевает сходить в сеть за дефолтной лентой — отсекаем до запроса.
+        if (reducedHentaizTokens(query).size < 2) return emptyList()
+        val url = "$HZ_BASE/index.php?do=search&subaction=search&story=${java.net.URLEncoder.encode(query, "UTF-8")}"
+        val body = runCatching { httpGet(url, referer = "$HZ_BASE/") }.getOrNull() ?: return emptyList()
+        return hentaizArticleCandidates(body, query)
     }
 
     /** Extracts hentaiz search-result article links and derives labels from their slugs. */
@@ -775,11 +783,16 @@ object HentaiStreamResolver {
      * не матчит: «абсолютный» даёт absolyutnyj против слага absolyutnyy. Статьи ранжируются
      * релевантностью самим поиском — берём первую, чьи редуцированные токены покрывают запрос.
      */
-    fun pickHentaizArticle(body: String, query: String): AhArticle? {
-        val articles = parseHentaizSearch(body)
-        if (articles.isEmpty()) return null
-        return articles.firstOrNull { hentaizArticleMatches(query, it) }
-    }
+    fun pickHentaizArticle(body: String, query: String): AhArticle? =
+        hentaizArticleCandidates(body, query).firstOrNull()
+
+    /**
+     * Все статьи поиска hentaiz, покрывающие запрос, в порядке выдачи. Резолвер и health-проба
+     * перебирают их по очереди: первая (самая релевантная) статья бывает со сломанным шаблоном
+     * без allData, а плеер живёт на следующей.
+     */
+    fun hentaizArticleCandidates(body: String, query: String): List<AhArticle> =
+        parseHentaizSearch(body).filter { hentaizArticleMatches(query, it) }
 
     /**
      * Редукция к общему виду для матчинга hentaiz: транслит кириллицы (любая таблица),
@@ -806,24 +819,82 @@ object HentaiStreamResolver {
         return wanted.all { it in candidate }
     }
 
-    private fun findHentaizEntry(query: String): Pair<String, HentaizTrack?>? =
-        findHentaizPage(query)?.let { (path, page) -> path to parseHentaizAllData(page) }
+    private suspend fun findHentaizEntry(query: String): Pair<String, HentaizTrack?>? {
+        for (article in searchHentaizArticles(query).take(HENTAIZ_MAX_ARTICLE_ATTEMPTS)) {
+            val page = runCatching { httpGet(HZ_BASE + article.path, referer = "$HZ_BASE/") }.getOrNull()
+                ?: continue
+            val track = parseHentaizAllData(page)
+            if (track != null) return article.path to track
+            KLog.i(TAG, "hentaiz ${article.path}: no allData player, trying next")
+        }
+        return null
+    }
 
     /**
-     * const allData = {translator|subtitles|original:[{title:"1 серия",file:"[720p]URL"},…], …};
-     * Дорожки без списка серий не считаются дорожкой. URL не переписываются: старые тайтлы
-     * раздаёт videos.hentaiz.org (РФ-доступен), новые лежат на hentaiz.org — зеркало их
-     * не хостит (404), так что под РФ-блокировкой эта дорожка просто недоступна.
+     * const/let/var/window.allData = {translator|subtitles|original|player:[{title,file},…], …};
+     * Новый плеер hentaiz оборачивает всё в IIFE с window.pl = new Playerjs(...), но данные
+     * по-прежнему в JSON-объекте allData; поля audio/subtitle не мешают разбору. URL не
+     * переписываются: старые тайтлы раздаёт videos.hentaiz.org (РФ-зависимо), новые лежат на
+     * hentaiz.org — зеркало их не хостит (404), так что под блокировкой эта дорожка недоступна.
      */
     fun parseHentaizAllData(page: String): HentaizTrack? {
-        val m = Regex("""const\s+allData\s*=\s*(\{.*?\})\s*;""", RegexOption.DOT_MATCHES_ALL).find(page)
-            ?: return null
-        val json = runCatching { org.json.JSONObject(m.groupValues[1]) }.getOrNull() ?: return null
+        for (json in extractHentaizAllDataBlocks(page)) {
+            val obj = runCatching { JSONObject(json) }.getOrNull() ?: continue
+            parseHentaizTrack(obj)?.let { return it }
+        }
+        return null
+    }
+
+    /** Присваивания объекта allData в HTML/JS (const/let/var/window.allData, любые пробелы). */
+    private val HENTAIZ_ALLDATA_ASSIGNMENT =
+        Regex("""(?<![A-Za-z0-9_$])(?:window\.)?allData\s*=\s*\{""")
+
+    private fun extractHentaizAllDataBlocks(page: String): Sequence<String> = sequence {
+        for (match in HENTAIZ_ALLDATA_ASSIGNMENT.findAll(page)) {
+            val open = match.range.last
+            if (page.getOrNull(open) != '{') continue
+            val json = extractBalancedJsonObject(page, open) ?: continue
+            yield(json)
+        }
+    }
+
+    /** Сбалансированный JSON-объект начиная с [open]; строки и экранирование учитываются. */
+    private fun extractBalancedJsonObject(text: String, open: Int): String? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in open until text.length) {
+            val c = text[i]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    c == '\\' -> escaped = true
+                    c == '"' -> inString = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return text.substring(open, i + 1)
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Дорожки allData: translator|subtitles|original|player (приоритет — в этом порядке).
+     * Каждая серия — метка + лестница качеств; записи без прямого URL пропускаются.
+     */
+    private fun parseHentaizTrack(json: JSONObject): HentaizTrack? {
         for (key in listOf("translator", "subtitles", "original", "player")) {
             val arr = json.optJSONArray(key) ?: continue
             val episodes = (0 until arr.length()).mapNotNull { i ->
                 val item = arr.optJSONObject(i) ?: return@mapNotNull null
-                val ladder = parseHentaizFile(item.optString("file").trim())
+                val ladder = parseHentaizFileItem(item)
                 if (ladder.isEmpty()) return@mapNotNull null
                 val label = item.optString("title").trim().ifBlank { "Серия ${i + 1}" }
                 label to ladder
@@ -831,6 +902,48 @@ object HentaiStreamResolver {
             if (episodes.isNotEmpty()) return HentaizTrack(key, episodes)
         }
         return null
+    }
+
+    /** file строкой ([720p]url), массивом качеств или объектом качеств; запасной ключ qualities. */
+    private fun parseHentaizFileItem(item: JSONObject): List<Pair<String, String>> {
+        fun parseValue(value: Any?): List<Pair<String, String>> = when (value) {
+            is String -> parseHentaizFile(value)
+            is JSONObject -> parseHentaizQualityMap(value)
+            else -> emptyList()
+        }
+        fun parseArray(arr: JSONArray): List<Pair<String, String>> =
+            (0 until arr.length()).flatMap { i -> parseValue(arr.opt(i)) }
+
+        val file = item.opt("file")
+        val fromFile: List<Pair<String, String>> = when (file) {
+            is String -> parseHentaizFile(file)
+            is JSONArray -> parseArray(file)
+            is JSONObject -> parseHentaizQualityMap(file)
+            else -> emptyList()
+        }
+        if (fromFile.isNotEmpty()) return fromFile
+        return when (val qualities = item.opt("qualities")) {
+            is JSONArray -> parseArray(qualities)
+            is JSONObject -> parseHentaizQualityMap(qualities)
+            is String -> parseHentaizFile(qualities)
+            else -> emptyList()
+        }
+    }
+
+    /** Объект качеств {"720p":"https://…"}; ключи без «p» нормализуются в «720p». */
+    private fun parseHentaizQualityMap(obj: JSONObject): List<Pair<String, String>> {
+        val result = mutableListOf<Pair<String, String>>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val rawKey = keys.next()
+            val url = obj.optString(rawKey).trim()
+            if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+            val key = rawKey.trim().let { q ->
+                if (q.isNotEmpty() && q.all { it.isDigit() }) "${q}p" else q
+            }.ifBlank { "Auto" }
+            result += key to url
+        }
+        return result
     }
 
     /** Playerjs-формат file: "[720p]url" или мульти-качество "[360p]url1,[720p]url2". */

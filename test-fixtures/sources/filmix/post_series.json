@@ -1,0 +1,39 @@
+{
+  "id": 7880,
+  "title": "Во все тяжкие",
+  "original_title": "Breaking Bad",
+  "year": 2008,
+  "serial_stats": {"post_id": "7880", "status": "2"},
+  "player_links": {
+    "movie": [],
+    "playlist": {
+      "1": {
+        "Дубляж": {
+          "101": {
+            "link": "http://cdn.filmix.invalid/series/breaking_bad/s01e01_%s.mp4",
+            "qualities": [360, 480, 720, 1080]
+          },
+          "102": {
+            "link": "http://cdn.filmix.invalid/series/breaking_bad/s01e02_%s.mp4",
+            "qualities": [360, 480, 720, 1080]
+          }
+        },
+        "LostFilm": {
+          "101": {
+            "link": "http://cdn.filmix.invalid/series/breaking_bad/lf/s01e01_%s.mp4",
+            "qualities": [360, 720, 1080]
+          }
+        }
+      },
+      "2": {
+        "Дубляж": {
+          "201": {
+            "link": "http://cdn.filmix.invalid/series/breaking_bad/s02e01_%s.mp4",
+            "qualities": [480, 720, 1080]
+          }
+        }
+      }
+    },
+    "trailer": []
+  }
+}

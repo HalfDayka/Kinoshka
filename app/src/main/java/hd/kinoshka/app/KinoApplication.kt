@@ -67,6 +67,11 @@ class KinoApplication : Application(), ImageLoaderFactory {
             "kinoshka_app_settings", MODE_PRIVATE
         ).getString("stream_proxy_url", null)
 
+        // Анонимная статистика запускается ниже; здесь — привязка Filmix (device-code flow).
+        hd.kinoshka.app.data.local.FilmixAuthRuntime.install(
+            hd.kinoshka.app.data.local.FilmixAuthStore(this)
+        )
+
         // Свои источники (вариант A): реестр имён, прокси-хосты и health-провайдер
         // поднимаются из стора; дальше сохранения/удаления синкают рантайм сами.
         runCatching {

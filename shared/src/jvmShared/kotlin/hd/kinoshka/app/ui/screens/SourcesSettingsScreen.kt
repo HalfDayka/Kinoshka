@@ -75,11 +75,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import hd.kinoshka.app.data.local.FilmixAuthRuntime
+import hd.kinoshka.app.data.local.FilmixAuthState
 import hd.kinoshka.app.data.source.CircuitSnapshot
 import hd.kinoshka.app.data.source.CircuitState
 import hd.kinoshka.app.data.source.CustomSource
 import hd.kinoshka.app.data.source.CustomSourceCheck
 import hd.kinoshka.app.data.source.CustomSourceKind
+import hd.kinoshka.app.data.source.FilmixApi
 import hd.kinoshka.app.data.source.HostCooldown
 import hd.kinoshka.app.data.source.JsPluginResolver
 import hd.kinoshka.app.data.source.JsPluginStore
@@ -103,6 +106,7 @@ import hd.kinoshka.app.data.source.validateCustomSource
 import hd.kinoshka.app.ui.platform.rememberKinoPlatformActions
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -203,6 +207,9 @@ fun SourcesSettingsScreen(
     var showCatalogSettings by remember { mutableStateOf(false) }
     // Диалог настроек своих (обмен файлом + ссылки для разработчиков).
     var showCustomSettings by remember { mutableStateOf(false) }
+    // Привязка Filmix (device-code flow): состояние читаем из общего runtime.
+    var filmixAuth by remember { mutableStateOf(FilmixAuthRuntime.state()) }
+    var showFilmixLinkDialog by remember { mutableStateOf(false) }
     val platformActions = rememberKinoPlatformActions()
 
     // Удаление извне (или протухший health) — чистим статусы удалённых своих.
@@ -219,6 +226,20 @@ fun SourcesSettingsScreen(
         if (key in disabledKeys) return false
         if (category != null && "${category.name}:$key" in disabledKeys) return false
         return true
+    }
+
+    fun refreshFilmixAuthState() {
+        filmixAuth = FilmixAuthRuntime.state()
+    }
+
+    fun handleFilmixAction() {
+        if (filmixAuth.isLoggedIn) {
+            FilmixAuthRuntime.clearSession()
+            refreshFilmixAuthState()
+            sourcesHealth = sourcesHealth - PlaybackSources.FILMIX
+        } else {
+            showFilmixLinkDialog = true
+        }
     }
 
     // Массовая проверка опрашивает только включённые источники: встроенный — если
@@ -488,7 +509,16 @@ fun SourcesSettingsScreen(
                                 checking = checkingOne == info.id || checkingAll,
                                 onEnabledChanged = { onSourceEnabledChanged(info.id, category, it) },
                                 onCheck = { checkOne(info.id, deepCheck) },
-                                sourceIcon = sourceIcon
+                                sourceIcon = sourceIcon,
+                                accountStatus = if (info.id == PlaybackSources.FILMIX) {
+                                    filmixAccountStatusLabel(filmixAuth)
+                                } else null,
+                                accountActionLabel = if (info.id == PlaybackSources.FILMIX) {
+                                    if (filmixAuth.isLoggedIn) "Отвязать" else "Привязать Filmix"
+                                } else null,
+                                onAccountAction = if (info.id == PlaybackSources.FILMIX) {
+                                    ({ handleFilmixAction() })
+                                } else null
                             )
                         }
                     }
@@ -509,7 +539,16 @@ fun SourcesSettingsScreen(
                             info.categories.forEach { onSourceEnabledChanged(info.id, it, v) }
                         },
                         onCheck = { checkOne(info.id, deepCheck) },
-                        sourceIcon = sourceIcon
+                        sourceIcon = sourceIcon,
+                        accountStatus = if (info.id == PlaybackSources.FILMIX) {
+                            filmixAccountStatusLabel(filmixAuth)
+                        } else null,
+                        accountActionLabel = if (info.id == PlaybackSources.FILMIX) {
+                            if (filmixAuth.isLoggedIn) "Отвязать" else "Привязать Filmix"
+                        } else null,
+                        onAccountAction = if (info.id == PlaybackSources.FILMIX) {
+                            ({ handleFilmixAction() })
+                        } else null
                     )
                 }
             }
@@ -860,7 +899,185 @@ fun SourcesSettingsScreen(
             }
         )
     }
+    if (showFilmixLinkDialog) {
+        FilmixLinkDialog(
+            onDismiss = {
+                showFilmixLinkDialog = false
+                refreshFilmixAuthState()
+            },
+            onLinked = {
+                refreshFilmixAuthState()
+                sourcesHealth = sourcesHealth - PlaybackSources.FILMIX
+            }
+        )
     }
+    }
+}
+
+private enum class FilmixLinkPhase {
+    Loading,
+    Waiting,
+    Linked,
+    Error
+}
+
+private fun filmixAccountStatusLabel(state: FilmixAuthState): String {
+    if (!state.isLoggedIn) return "Аккаунт не привязан"
+    val login = state.displayName
+    val plan = state.planLabel
+    return if (plan != null) "Привязано: $login ($plan)" else "Привязано: $login"
+}
+
+/**
+ * Диалог привязки Filmix: запрашивает device-code, показывает 4-символьный код
+ * для filmix.ac/consoles и опрашивает user_profile каждые ~5 с до подтверждения,
+ * истечения кода или закрытия диалога (LaunchedEffect отменяется вместе с ним).
+ */
+@Composable
+private fun FilmixLinkDialog(
+    onDismiss: () -> Unit,
+    onLinked: () -> Unit
+) {
+    val platformActions = rememberKinoPlatformActions()
+    var attempt by remember { mutableStateOf(0) }
+    var phase by remember { mutableStateOf(FilmixLinkPhase.Loading) }
+    var linkCode by remember { mutableStateOf<FilmixApi.FilmixLinkCode?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var linkedText by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(attempt) {
+        phase = FilmixLinkPhase.Loading
+        linkCode = null
+        errorText = null
+        linkedText = null
+        copied = false
+        val deviceId = FilmixAuthRuntime.deviceId()
+        if (deviceId.isNullOrBlank()) {
+            phase = FilmixLinkPhase.Error
+            errorText = "Не удалось определить устройство для привязки"
+            return@LaunchedEffect
+        }
+        val code = withContext(Dispatchers.IO) { FilmixApi.requestLinkCode(deviceId) }
+        if (code == null) {
+            phase = FilmixLinkPhase.Error
+            errorText = "Не удалось получить код. Проверьте соединение и попробуйте ещё раз."
+            return@LaunchedEffect
+        }
+        linkCode = code
+        phase = FilmixLinkPhase.Waiting
+        val deadline = code.expiresAtMs() ?: (System.currentTimeMillis() + 10 * 60_000L)
+        while (true) {
+            delay(5_000L)
+            if (System.currentTimeMillis() >= deadline) {
+                phase = FilmixLinkPhase.Error
+                errorText = "Срок действия кода истёк. Получите новый код."
+                return@LaunchedEffect
+            }
+            when (val result = withContext(Dispatchers.IO) { FilmixApi.fetchProfileOutcome(deviceId, code.code) }) {
+                is FilmixApi.FilmixFetchResult.Success -> {
+                    val profile = result.value
+                    FilmixAuthRuntime.saveSession(
+                        token = code.code,
+                        login = profile.login,
+                        isPro = profile.isPro,
+                        isProPlus = profile.isProPlus,
+                        proDate = profile.proDate
+                    )
+                    linkedText = filmixAccountStatusLabel(FilmixAuthRuntime.state())
+                    phase = FilmixLinkPhase.Linked
+                    onLinked()
+                    return@LaunchedEffect
+                }
+                // Код ещё не подтверждён (пустой user_data) или временный сбой сети — ждём дальше.
+                is FilmixApi.FilmixFetchResult.AuthInvalid,
+                is FilmixApi.FilmixFetchResult.HttpError,
+                is FilmixApi.FilmixFetchResult.NetworkError,
+                is FilmixApi.FilmixFetchResult.ParseError -> Unit
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Привязка Filmix") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (phase) {
+                    FilmixLinkPhase.Loading -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Получение кода…")
+                        }
+                    }
+                    FilmixLinkPhase.Waiting -> {
+                        Text("Введите код на filmix.ac/consoles в привязанном аккаунте Filmix:")
+                        val code = linkCode
+                        if (code != null) {
+                            Text(
+                                text = code.userCode,
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        platformActions.copyText(code.userCode)
+                                        copied = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(if (copied) "Скопировано" else "Копировать код")
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                TextButton(onClick = {
+                                    platformActions.openInBrowser("https://filmix.ac/consoles")
+                                }) {
+                                    Text("Открыть сайт")
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                "Ожидаем подтверждение…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    FilmixLinkPhase.Linked -> {
+                        Text(
+                            text = linkedText ?: "Аккаунт Filmix привязан",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    FilmixLinkPhase.Error -> {
+                        Text(
+                            text = errorText ?: "Не удалось привязать аккаунт",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (phase == FilmixLinkPhase.Linked) {
+                TextButton(onClick = onDismiss) { Text("Готово") }
+            } else if (phase == FilmixLinkPhase.Error) {
+                TextButton(onClick = { attempt += 1 }) { Text("Повторить") }
+            }
+        },
+        dismissButton = {
+            if (phase != FilmixLinkPhase.Linked) {
+                TextButton(onClick = onDismiss) { Text("Отмена") }
+            }
+        }
+    )
 }
 
 /**
@@ -1026,7 +1243,11 @@ private fun SourcePageRow(
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
     // Компактная строка пассивного health по реальным попыткам (если были).
-    passiveNote: String? = null
+    passiveNote: String? = null,
+    // Привязка аккаунта (Filmix): статус и действие «Привязать»/«Отвязать».
+    accountStatus: String? = null,
+    accountActionLabel: String? = null,
+    onAccountAction: (() -> Unit)? = null
 ) {
     val statusColor = sourceStatusColor(health, enabled, checking)
     Surface(
@@ -1093,6 +1314,28 @@ private fun SourcePageRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (accountStatus != null) {
+                    Text(
+                        text = accountStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (onAccountAction != null && accountActionLabel != null) {
+                    TextButton(
+                        onClick = onAccountAction,
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(
+                            text = accountActionLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
                 if (health != null && !checking) {
                     Text(
                         text = health.message,

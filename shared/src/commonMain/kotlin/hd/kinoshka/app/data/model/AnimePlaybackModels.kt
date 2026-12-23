@@ -32,6 +32,8 @@ enum class AnimeSourceType(val displayName: String, val description: String, val
     VIDEOHUB("VideoHub", "VideoHub: прямые MP4 по Kinopoisk id, до 4К"),
     HDREZKA("HDRezka", "Прямые ссылки HDRezka: фильмы и сериалы, много озвучек"),
     RUTUBE("Rutube", "Официальный Rutube: фильмы и сериалы, HLS без токена"),
+    /** Filmix: фильмы и сериалы по привязанному аккаунту (device-code на filmix.ac/consoles). */
+    FILMIX("Filmix", "Фильмы и сериалы Filmix; требуется привязка аккаунта"),
     VIDEOCDN("VideoCDN", "Каталог VideoCDN: фильмы и сериалы по kinopoisk id"),
     COLLAPS("Collaps", "Встраиваемый плеер Collaps: HLS на серию/фильм"),
     VOIDBOOST("Voidboost", "Бэкенд Rezka: озвучки Voidboost"),
