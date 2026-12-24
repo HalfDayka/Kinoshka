@@ -48,3 +48,14 @@ data class UserFilmProfile(
      */
     val importSource: String? = null
 )
+
+/**
+ * Сводка сезонов KP-сериала для плитки/группировки библиотеки, переживающая перезапуск.
+ * Полный список серий не храним (он нужен только странице): на плитке достаточно
+ * общего числа сезонов/серий и размера первого сезона для прогресса.
+ */
+data class SeasonSummary(
+    val totalSeasons: Int = 0,
+    val totalEpisodes: Int = 0,
+    val totalEpisodesInSeason: Int? = null
+)

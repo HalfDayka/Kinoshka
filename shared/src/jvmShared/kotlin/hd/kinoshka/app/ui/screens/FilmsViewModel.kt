@@ -349,6 +349,10 @@ class FilmsViewModel(
     // userId владельца подтянутого снапшота: смена аккаунта гасит чужой список сразу.
     @Volatile
     private var snapshotUserId = 0
+    // Подтянутый снапшот рейтов (с его savedAtMs): buildLibraryItems сравнивает его
+    // свежесть с дисковым ShikimoriAnimeCache, не перезаписывая prefs на main.
+    @Volatile
+    private var cachedShikimoriRatesSnapshot: hd.kinoshka.app.data.local.ShikimoriRatesSnapshot? = null
 
     // Snapshot of the Shikimori calendar fetched by loadCalendar(). buildLibraryItems reads this
     // instead of uiState.calendarItems because the calendar arrives asynchronously and uiState is
@@ -807,7 +811,8 @@ class FilmsViewModel(
      */
     private fun persistShikimoriRatesSnapshot(
         userId: Int,
-        rates: List<hd.kinoshka.app.data.model.ShikimoriUserRate>
+        rates: List<hd.kinoshka.app.data.model.ShikimoriUserRate>,
+        savedAtMs: Long = System.currentTimeMillis()
     ) {
         if (userId <= 0) return
         snapshotUserId = userId
@@ -816,7 +821,7 @@ class FilmsViewModel(
                 userStateStore.saveShikimoriRatesSnapshot(
                     hd.kinoshka.app.data.local.ShikimoriRatesSnapshot(
                         userId = userId,
-                        savedAtMs = System.currentTimeMillis(),
+                        savedAtMs = savedAtMs,
                         rates = rates
                     )
                 )
@@ -838,6 +843,7 @@ class FilmsViewModel(
                 // правильный приедет с фетчем ниже.
                 if (snapshotUserId != 0 && snapshotUserId != state.userId) {
                     snapshotUserId = 0
+                    cachedShikimoriRatesSnapshot = null
                     cachedShikimoriRates = emptyList()
                 }
                 viewModelScope.launch {
@@ -867,8 +873,28 @@ class FilmsViewModel(
                     // Пул успешен: foreground-вызов следом (холодный старт: init + ON_RESUME)
                     // пойдёт коротким путём (только пуш) вместо повторного bulk-пула.
                     lastFullSyncMs = System.nanoTime() / 1_000_000L
-                    // First, populate from local cache
-                    val localCache = userStateStore.getShikimoriAnimeCache()
+                    // Свежий серверный пул — авторитетнее локального кэша Shikimori.
+                    // Одним батчем обновляем дисковые записи для всех rate.anime != null
+                    // (именно серверный список rates, без синтетических anime из кэша)
+                    // ДО buildLibraryItems(), чтобы сборка не взяла старый локальный кэш.
+                    val poolNowMs = System.currentTimeMillis()
+                    val localCache = withContext(Dispatchers.IO) {
+                        val diskCache = userStateStore.getShikimoriAnimeCache()
+                        val freshEntries = rates.mapNotNull { rate ->
+                            val anime = rate.anime ?: return@mapNotNull null
+                            val id = anime.id.takeIf { it > 0 }
+                                ?: rate.targetId.takeIf { it > 0 }
+                                ?: return@mapNotNull null
+                            val entry = anime.toAnimeCacheEntry(prev = diskCache[id], nowMs = poolNowMs)
+                            if (entry.shikimoriId == id) entry else entry.copy(shikimoriId = id)
+                        }
+                        if (freshEntries.isNotEmpty()) {
+                            userStateStore.saveShikimoriAnimeInfos(freshEntries)
+                            diskCache + freshEntries.associateBy { it.shikimoriId }
+                        } else {
+                            diskCache
+                        }
+                    }
                     val ratesWithLocalCache = rates.map { rate ->
                         if (rate.anime == null && rate.targetId > 0) {
                             val cached = localCache[rate.targetId]
@@ -901,7 +927,20 @@ class FilmsViewModel(
                             "${java.time.ZoneId.systemDefault()}]" +
                             (caller.takeIf { it.isNotBlank() }?.let { " src=$it" } ?: "")
                     )
-                    persistShikimoriRatesSnapshot(state.userId, ratesWithLocalCache)
+                    persistShikimoriRatesSnapshot(
+                        state.userId,
+                        ratesWithLocalCache,
+                        savedAtMs = poolNowMs
+                    )
+                    // Старый гидратированный снапшот больше не должен участвовать в
+                    // последующих buildLibraryItems (в нём могли остаться рейты,
+                    // удалённые из нового серверного списка). Актуальный in-memory
+                    // снапшот — ровно этот пул, с тем же poolNowMs.
+                    cachedShikimoriRatesSnapshot = hd.kinoshka.app.data.local.ShikimoriRatesSnapshot(
+                        userId = state.userId,
+                        savedAtMs = poolNowMs,
+                        rates = ratesWithLocalCache
+                    )
                     // Сверка с локальными профилями до пересборки (чистый last-write-wins:
                     // серверно-новое забирается целиком, локально-новое не трогается — его
                     // отправит пуш ниже). Иначе правки с сайта Shikimori не доезжали бы до библиотеки.
@@ -975,7 +1014,8 @@ class FilmsViewModel(
                                                 score = details.score,
                                                 status = details.status,
                                                 year = details.airedOn?.take(4)?.toIntOrNull(),
-                                                isAdult = isAdultAnime(details)
+                                                isAdult = isAdultAnime(details),
+                                                metaChecked = true
                                             )
                                         }.getOrNull()
                                     } finally {
@@ -1620,7 +1660,8 @@ class FilmsViewModel(
                                 // Полные details несут жанры и рейтинг rx — вердикт
                                 // авторитетный, жанровая проверка больше не нужна.
                                 isAdult = isAdultAnime(details),
-                                genreChecked = true
+                                genreChecked = true,
+                                metaChecked = true
                             )
                         } finally {
                             semaphore.release()
@@ -1668,7 +1709,17 @@ class FilmsViewModel(
                 cachedShikimoriRates.forEach { if (it.targetId > 0) add(it.targetId + offset) }
             }
             val cache = userStateStore.getShikimoriAnimeCache()
-            val pending = libraryIds.filter { cache[it - offset]?.kind == null }.take(500)
+            // Добираем не только отсутствующие записи, но и старые неполные (kind/status/
+            // episodes/episodesAired/year). metaChecked гарантирует один повторный запрос:
+            // если Shikimori честно отдаёт null (год анонса), второй раз не дёргаем.
+            val pending = libraryIds.filter { kpId ->
+                val entry = cache[kpId - offset]
+                entry == null || (!entry.metaChecked && (
+                    entry.kind.isNullOrBlank() || entry.status.isNullOrBlank() ||
+                        entry.episodes == null || entry.episodesAired == null ||
+                        entry.year == null
+                    ))
+            }.take(500)
             if (pending.isEmpty()) return@launch
             // Долгая добивка (сотни оболочек после catch-up) — неопределённая фаза
             // баннера; мелочь (<50) молча, без мигания.
@@ -4697,6 +4748,11 @@ class FilmsViewModel(
                         genres = mergeGenreNames(baseDetails.genres.orEmpty(), animeDetails.genres.orEmpty())
                     )
                     userStateStore.saveDetailsCache(id, baseItem)
+                    // Полные детали — самый свежий источник метаданных Shikimori: обновляем
+                    // дисковый кэш (тип/статус/год/серии/рейтинг), чтобы плитка и группировка
+                    // библиотеки не держали устаревшие значения профиля/истории/рейта.
+                    val adultVerdict = isAdultAnime(animeDetails)
+                    val freshAnimeCache = animeDetails.toAnimeCacheEntry(isAdult = adultVerdict)
                     val baseState = DetailsUiState(
                         item = baseItem,
                         userProfile = getUserProfileForFilm(id),
@@ -4707,8 +4763,9 @@ class FilmsViewModel(
                     // Свежий прогресс с сервера (второй телефон): точечно, без полного синка.
                     refreshRateForDetails(id)
                     refreshAnixartForDetails(id)
-                    // Рейтинг библиотеки мог устареть: точечно освежаем профиль и плитку.
-                    refreshLibraryMetadataForDetails(baseItem)
+                    // Рейтинг/тип/серии/статус библиотеки могли устареть: точечно освежаем
+                    // профиль, кэш Shikimori и плитку (даже если рейтинг/постер не изменились).
+                    refreshLibraryMetadataForDetails(baseItem, animeCache = freshAnimeCache)
                     // Снимок community-рейтинга на сегодня + история для графика.
                     recordRatingSnapshot(id, animeDetails.score?.toDoubleOrNull())
                     // Жанры и темы Shikimori. REST /api/animes у новых тайтлов часто
@@ -4765,7 +4822,7 @@ class FilmsViewModel(
                         }
                     }
 
-                    if (isAdultAnime(animeDetails)) {
+                    if (adultVerdict) {
                         launch {
                             // Shikimori для 18+ отдаёт единственный жанр «хентай»; дополняем
                             // его настоящими тегами из каталога hanime (RU-словарь, фолбэк — слаг).
@@ -4969,9 +5026,15 @@ class FilmsViewModel(
                         }
 
                         launch {
-                            if (details.type == "TV_SERIES") {
+                            if (details.isSeriesDetails()) {
                                 val seasons = runCatching { repository.seasons(id) }.getOrDefault(emptyList())
                                 detailsState = detailsState.copy(seasons = seasons)
+                                // Сводка сезонов переживает перезапуск и питает плитку/группировку
+                                // (число серий/сезонов); полный список остаётся только на странице.
+                                val summary = summarizeSeasons(seasons)
+                                if (summary != null) {
+                                    refreshLibraryMetadataForDetails(details, seasonSummary = summary)
+                                }
                             }
                         }
                         launch {
@@ -5048,39 +5111,120 @@ class FilmsViewModel(
     }
 
     /**
-     * Освежает рейтинг/постер/название существующего профиля библиотеки после загрузки
-     * деталей (без updatedAt/статуса/прогресса/оценки). Сразу правит плитку в памяти,
-     * затем фоном пересобирает библиотеку, чтобы не разъехалась сортировка по рейтингу.
+     * Освежает метаданные существующего профиля и плитки библиотеки после загрузки
+     * деталей/сезонов (без updatedAt/статуса/прогресса/оценки/заметки). Работает всегда,
+     * даже если рейтинг/постер не изменились: свежие тип/год/статус/серии тоже должны
+     * попасть в библиотеку.
+     *
+     * Для аниме [animeCache] — свежая запись кэша Shikimori из полных деталей: сохраняется
+     * на диск (после перезапуска плитка/группировка читают уже её) и применяется к плитке.
+     * Для кино/сериалов [seasonSummary] — сводка сезонов KP: сохраняется и обновляет totals.
+     * Плитка и libraryBaseCache правятся точечно и синхронно (с пересортировкой из базы),
+     * без конкурирующей фоновой buildLibraryItems(): иначе две пересборки (до и после
+     * прихода сезонов) могли завершиться не по порядку и вернуть устаревшие данные.
      */
-    private fun refreshLibraryMetadataForDetails(item: FilmDetails) {
+    private fun refreshLibraryMetadataForDetails(
+        item: FilmDetails,
+        animeCache: hd.kinoshka.app.data.local.ShikimoriAnimeCache? = null,
+        seasonSummary: hd.kinoshka.app.data.local.SeasonSummary? = null
+    ) {
+        val id = item.kinopoiskId
+        if (id <= 0) return
+        val isAnime = id >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET
         val ratingText = item.ratingKinopoisk
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { "%.1f".format(Locale.US, it) }
-        val posterUrl = item.posterUrl ?: item.posterUrlPreview
-        if (ratingText == null && posterUrl == null) return
+        val posterUrl = item.posterUrl?.takeIf { it.isNotBlank() }
+            ?: item.posterUrlPreview?.takeIf { it.isNotBlank() }
+        val freshTitle = item.nameRu?.takeIf { it.isNotBlank() }
+            ?: item.nameOriginal?.takeIf { it.isNotBlank() }
+            ?: item.nameEn?.takeIf { it.isNotBlank() }
+        val freshType = if (isAnime) null else item.normalizedLibraryType()
+        val freshSubtitle = if (isAnime) null else item.libraryYear()?.toString()
+        val freshSeasonSummary = if (isAnime) null else seasonSummary
         viewModelScope.launch {
-            val changed = withContext(Dispatchers.IO) {
-                userStateStore.updateProfileMetadata(
-                    kinopoiskId = item.kinopoiskId,
-                    ratingText = ratingText,
-                    posterUrl = posterUrl,
-                    title = item.nameRu ?: item.nameOriginal
-                )
+            val result = withContext(Dispatchers.IO) {
+                val summary: hd.kinoshka.app.data.local.SeasonSummary? = freshSeasonSummary
+                if (summary != null) {
+                    runCatching { userStateStore.saveSeasonSummary(id, summary) }
+                }
+                var cache: hd.kinoshka.app.data.local.ShikimoriAnimeCache? = if (isAnime) animeCache else null
+                if (animeCache != null) {
+                    runCatching { userStateStore.saveShikimoriAnimeInfo(animeCache) }
+                } else if (isAnime) {
+                    cache = runCatching {
+                        userStateStore.getShikimoriAnimeInfo(
+                            id - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+                        )
+                    }.getOrNull()
+                }
+                val animeTotal = if (isAnime) {
+                    cache?.let {
+                        resolveAnimeTotalEpisodes(it.episodes, it.episodesAired)
+                    }
+                } else {
+                    null
+                }
+                val changed = runCatching {
+                    userStateStore.updateProfileMetadata(
+                        kinopoiskId = id,
+                        ratingText = ratingText,
+                        posterUrl = posterUrl,
+                        title = freshTitle,
+                        type = freshType,
+                        subtitle = freshSubtitle,
+                        totalEpisodesInSeason = summary?.totalEpisodesInSeason,
+                        totalSeasons = summary?.totalSeasons,
+                        totalEpisodes = if (isAnime) animeTotal else summary?.totalEpisodes
+                    )
+                }.getOrDefault(false)
+                Triple(changed, summary, cache)
             }
-            if (!changed) return@launch
-            val currentLibrary = uiState.library
-            val index = currentLibrary.indexOfFirst { it.kinopoiskId == item.kinopoiskId }
-            if (index >= 0) {
-                val old = currentLibrary[index]
-                val updated = currentLibrary.toMutableList()
-                updated[index] = old.copy(
-                    ratingText = ratingText ?: old.ratingText,
-                    posterUrl = posterUrl ?: old.posterUrl,
-                    title = item.nameRu ?: old.title
-                )
-                uiState = uiState.copy(library = updated)
+            val changed = result.first
+            val effectiveSummary = result.second
+            val effectiveCache = result.third
+            val base = libraryBaseCache
+            val old = base?.firstOrNull { it.kinopoiskId == id }
+                ?: uiState.library.firstOrNull { it.kinopoiskId == id }
+            var itemDiffers = false
+            if (old != null) {
+                var updated = old.mergeDetailsMetadata(item, effectiveSummary)
+                if (isAnime && effectiveCache != null) {
+                    val hasFreshDetailsRating = item.ratingKinopoisk
+                        ?.let { it.isFinite() && it > 0.0 } == true
+                    updated = updated.mergeAnimeCache(effectiveCache, includeRating = !hasFreshDetailsRating)
+                }
+                if (updated != old) {
+                    itemDiffers = true
+                    if (base != null) {
+                        val updatedBase = replaceLibraryItem(base, updated)
+                        if (updatedBase !== base) {
+                            // База и сортированный uiState.library меняются вместе: никакой
+                            // фоновой buildLibraryItems(), которая могла бы завершиться не
+                            // по порядку и перезаписать свежую плитку/группировку.
+                            libraryBaseCache = updatedBase
+                            uiState = uiState.copy(library = applyLibrarySort(updatedBase))
+                        } else {
+                            val updatedLibrary = replaceLibraryItem(uiState.library, updated)
+                            if (updatedLibrary !== uiState.library) {
+                                uiState = uiState.copy(library = applyLibrarySort(updatedLibrary))
+                            }
+                        }
+                    } else {
+                        // Базы ещё нет (первый кадр не собирался): обновляем сортированный
+                        // список; resortLibrary() при следующей смене сортировки пересоберёт
+                        // его из уже сохранённых в store свежих данных.
+                        val updatedLibrary = replaceLibraryItem(uiState.library, updated)
+                        if (updatedLibrary !== uiState.library) {
+                            uiState = uiState.copy(library = applyLibrarySort(updatedLibrary))
+                        }
+                    }
+                }
             }
-            refreshLibraryAndAvatar()
+            if (changed || itemDiffers) {
+                // Только дебаунс облачной выгрузки: плитка/base уже обновлены точечно.
+                onLibraryMutated()
+            }
         }
     }
 
@@ -5229,52 +5373,14 @@ class FilmsViewModel(
             hd.kinoshka.app.data.source.HentaiStreamResolver.isKnownHentai(details.name, details.russian)
     }
 
-    /**
-     * 18+-вердикт по краткому объекту батча (без полных details): жанры + каталог hanime.
-     * Сигнал рейтинга rx тут недоступен — непокрытое добивается поштучным details.
-     */
-    private fun isAdultBrief(item: hd.kinoshka.app.data.model.ShikimoriAnimeItem): Boolean {
-        val hasAdultGenre = item.genres.orEmpty().any { g ->
-            val n = (g.russian ?: g.name).lowercase()
-            n.contains("хентай") || n.contains("hentai") || n.contains("эротик") || n.contains("ecchi")
-        }
-        return hasAdultGenre ||
-            hd.kinoshka.app.data.source.HentaiStreamResolver.isKnownHentai(item.name, item.russian)
-    }
-
-    /** Кэш-запись из краткого объекта батча; отсутствующие поля добираются из прошлой записи. */
+    /** Кэш-запись из краткого объекта батча (см. ShikimoriAnimeItem.toAnimeCacheEntry). */
     private fun briefToCache(
         shikimoriId: Int,
         item: hd.kinoshka.app.data.model.ShikimoriAnimeItem,
         prev: hd.kinoshka.app.data.local.ShikimoriAnimeCache?
     ): hd.kinoshka.app.data.local.ShikimoriAnimeCache {
-        return hd.kinoshka.app.data.local.ShikimoriAnimeCache(
-            shikimoriId = shikimoriId,
-            name = item.name ?: prev?.name,
-            russian = item.russian ?: prev?.russian,
-            posterUrl = item.posterUrl,
-            episodes = item.episodes ?: prev?.episodes,
-            episodesAired = item.episodesAired ?: prev?.episodesAired,
-            kind = item.kind ?: prev?.kind,
-            score = item.score ?: prev?.score,
-            status = item.status ?: prev?.status,
-            year = item.airedOn?.take(4)?.toIntOrNull() ?: prev?.year,
-            // Краткий объект жанров не несёт: его false без жанрового сигнала
-            // недостоверен и не смеет ни затирать уже установленный true,
-            // ни создавать ложный false из null (каталог hanime на момент
-            // первого пула ещё может грузиться — isKnownHentai тогда false,
-            // и «чистый» вердикт залипал бы в кэше: фильтр ниже видел
-            // cachedAdult=false вместо null, каталог уже не перепроверял,
-            // и хентай светился при выключенном тумблере до жанрового прохода).
-            // True из каталога — уверенный сигнал, его кэшируем. Чистый false
-            // ставит только жанровая разметка (markAdultByGenre) и полные details.
-            isAdult = when {
-                prev?.isAdult == true -> true
-                isAdultBrief(item) -> true
-                else -> prev?.isAdult
-            },
-            genreChecked = prev?.genreChecked ?: false
-        )
+        val entry = item.toAnimeCacheEntry(prev = prev)
+        return if (entry.shikimoriId == shikimoriId) entry else entry.copy(shikimoriId = shikimoriId)
     }
 
     /**
@@ -6030,18 +6136,27 @@ class FilmsViewModel(
             // остаётся единственным источником Shikimori-части библиотеки до перелогина. При логине
             // чужой аккаунт гасится в refreshShikimoriAuth (snapshotUserId != userId).
             val currentUserId = shikimoriAuthStore?.getAuthState()?.userId ?: 0
-            runCatching { userStateStore.getShikimoriRatesSnapshot() }.getOrNull()
+            val snapshot = runCatching { userStateStore.getShikimoriRatesSnapshot() }.getOrNull()
                 ?.takeIf { it.rates.isNotEmpty() && (currentUserId == 0 || currentUserId == it.userId) }
-                ?.let {
-                    cachedShikimoriRates = it.rates
-                    snapshotUserId = it.userId
-                }
+            cachedShikimoriRatesSnapshot = snapshot
+            if (snapshot != null) {
+                cachedShikimoriRates = snapshot.rates
+                snapshotUserId = snapshot.userId
+            }
         }
         val historyRecords = userStateStore.getHistory()
         val profileMap = userStateStore.getProfiles()
             .associateBy { it.kinopoiskId }
             .toMutableMap()
-        val localAnimeCache = userStateStore.getShikimoriAnimeCache()
+        // Эффективный кэш для сборки: снапшот рейтов новее локальной записи — поля anime
+        // из снапшота; локальный кэш новее (карточку открывали позже) — оставляем кэш.
+        // Никаких записей в prefs на main: merge чисто in-memory.
+        val diskAnimeCache = runCatching { userStateStore.getShikimoriAnimeCache() }
+            .getOrDefault(emptyMap())
+        val localAnimeCache = mergeAnimeCacheWithRatesSnapshot(
+            diskAnimeCache,
+            cachedShikimoriRatesSnapshot
+        )
 
         val format = DateFormat.getDateTimeInstance(
             DateFormat.SHORT,
@@ -6121,69 +6236,51 @@ class FilmsViewModel(
             }
         }
 
-        // New-episode detection: join the already-loaded Shikimori calendar to library items by
-        // shikimori id (calendar.anime.id + ANIME_ID_OFFSET == kinopoiskId). The calendar carries
-        // nextEpisode + nextEpisodeAt for every ongoing anime; we also fill episodesAired from it
-        // for items built from history/profiles (the rates path already sets it). We read from
-        // cachedShikimoriCalendar (not uiState.calendarItems) because uiState isn't safely
-        // readable while buildInitialState() is mid-construction.
+        // Свежий merge метаданных поверх локальных источников (история/профили/рейты):
+        // раньше заполнялись только пустоты (first-wins), поэтому устаревшие ненулевые
+        // тип/статус/год/число серий/рейтинг из профиля или истории навсегда перекрывали
+        // свежий кэш Shikimori и кэш деталей. Теперь свежие непустые значения главнее,
+        // а пользовательские поля (статус/прогресс/оценка/заметка) не трогаются.
+        for (i in result.indices) {
+            val existing = result[i]
+            val id = existing.kinopoiskId
+            val cachedDetails = runCatching { userStateStore.getDetailsCache(id) }.getOrNull()
+            val isAnime = id >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+            val seasonSummary = if (isAnime) {
+                null
+            } else {
+                runCatching { userStateStore.getSeasonSummary(id) }.getOrNull()
+            }
+            var merged = existing.mergeDetailsMetadata(cachedDetails, seasonSummary)
+            if (isAnime) {
+                val animeId = id - hd.kinoshka.app.data.model.ANIME_ID_OFFSET
+                localAnimeCache[animeId]?.let { cached ->
+                    // Свежий рейтинг из кэша деталей (снимок последнего открытия карточки)
+                    // не даём перебить возможно более старой оценкой Shikimori-кэша.
+                    val hasFreshDetailsRating = cachedDetails?.ratingKinopoisk
+                        ?.let { it.isFinite() && it > 0.0 } == true
+                    merged = merged.mergeAnimeCache(cached, includeRating = !hasFreshDetailsRating)
+                }
+            }
+            result[i] = merged
+        }
+
+        // New-episode detection + свежий календарь Shikimori (после дискового кэша:
+        // календарь только что загружен сетью и свежее кэша). Календарь несёт
+        // nextEpisode + nextEpisodeAt для онгоингов; episodesAired/total из него тоже
+        // обновляют плитку и прогресс.
         val calendarByKpId = cachedShikimoriCalendar
             .filter { it.anime?.id != null }
             .associate { it.anime!!.id + hd.kinoshka.app.data.model.ANIME_ID_OFFSET to it }
         if (calendarByKpId.isNotEmpty()) {
             for (i in result.indices) {
                 val cal = calendarByKpId[result[i].kinopoiskId] ?: continue
-                val existing = result[i]
-                result[i] = existing.copy(
-                    nextEpisodeAt = cal.nextEpisodeAt ?: existing.nextEpisodeAt,
-                    episodesAired = existing.episodesAired ?: cal.anime?.episodesAired
+                result[i] = result[i].mergeCalendarMetadata(
+                    calendarEpisodes = cal.anime?.episodes,
+                    calendarEpisodesAired = cal.anime?.episodesAired,
+                    nextEpisodeAt = cal.nextEpisodeAt
                 )
             }
-        }
-
-        // Группировка/статистика/плитки библиотеки: тот же единый формат
-        // (см. fillAnimeGaps), источник — дисковый кэш Shikimori. Anixart
-        // говорит КАКОЕ аниме, подробности — Shikimori.
-        if (localAnimeCache.isNotEmpty()) {
-            for (i in result.indices) {
-                val existing = result[i]
-                if (existing.kinopoiskId < hd.kinoshka.app.data.model.ANIME_ID_OFFSET) continue
-                if (existing.animeKind != null && existing.releaseStatus != null &&
-                    existing.releaseYear != null && existing.totalEpisodes != null &&
-                    existing.ratingText != null
-                ) continue
-                val cached = localAnimeCache[existing.kinopoiskId - hd.kinoshka.app.data.model.ANIME_ID_OFFSET] ?: continue
-                result[i] = existing.fillAnimeGaps(
-                    posterUrl = null,
-                    totalEpisodes = cached.episodes,
-                    animeKind = cached.kind,
-                    releaseStatus = cached.status,
-                    releaseYear = cached.year,
-                    episodesAired = cached.episodesAired,
-                    ratingText = cached.score
-                )
-            }
-        }
-
-        // Рейтинг плитки мог устареть: профиль/история хранят снимок на момент сохранения,
-        // а дисковый кэш карточки обновляется при каждом открытии. Для аниме он авторитетнее,
-        // иначе после пересборки библиотеки старый ratingText снова перебивал страницу.
-        for (i in result.indices) {
-            val existing = result[i]
-            if (existing.kinopoiskId < hd.kinoshka.app.data.model.ANIME_ID_OFFSET) continue
-            val cachedDetails = runCatching {
-                userStateStore.getDetailsCache(existing.kinopoiskId)
-            }.getOrNull() ?: continue
-            val freshRating = cachedDetails.ratingKinopoisk
-                ?.takeIf { it.isFinite() && it > 0.0 } ?: continue
-            val freshText = "%.1f".format(Locale.US, freshRating)
-            if (existing.ratingText == freshText) continue
-            result[i] = existing.copy(
-                ratingText = freshText,
-                posterUrl = existing.posterUrl?.takeIf { it.isNotBlank() }
-                    ?: cachedDetails.posterUrl
-                    ?: existing.posterUrl
-            )
         }
 
         // Переключатель «Показывать хентай»: выкл — прячем 18+ аниме. Вердикт Shikimori
@@ -6298,13 +6395,14 @@ class FilmsViewModel(
 }
 
 /**
- * Единый формат аниме-плитки: добивка пустых полей из источника метаданных
+ * Единый формат аниме-плитки: добивка/освежение полей из источника метаданных
  * (рейт Shikimori / дисковый кэш). Один список полей на ВСЕ пути сборки
  * (рейты, история, профили, импорт Anixart, хентай — у всех shikimori-id
  * и один LibraryUiItem): расхождение форматов чинится здесь, а не в N местах.
- * Только заполнение пустот — локальные данные всегда приоритетнее.
+ * Свежие непустые значения перекрывают устаревшие (не только заполняют пустоты).
  * ratingText из рейта осознанно не тянем (там смесь community score и своей
- * оценки) — рейтинг плитки даёт только свой источник/кэш.
+ * оценки): сюда он приходит null, а свежий рейтинг затем кладёт пост-проход
+ * из detailsCache/Shikimori-кэша.
  */
 private fun LibraryUiItem.fillAnimeGaps(
     posterUrl: String?,
@@ -6317,13 +6415,13 @@ private fun LibraryUiItem.fillAnimeGaps(
 ): LibraryUiItem {
     if (kinopoiskId < ANIME_ID_OFFSET) return this
     return copy(
-        posterUrl = this.posterUrl ?: posterUrl,
-        totalEpisodes = this.totalEpisodes ?: totalEpisodes,
-        animeKind = this.animeKind ?: animeKind,
-        releaseStatus = this.releaseStatus ?: releaseStatus,
-        releaseYear = this.releaseYear ?: releaseYear,
-        episodesAired = this.episodesAired ?: episodesAired,
-        ratingText = this.ratingText ?: ratingText
+        posterUrl = posterUrl?.takeIf { it.isNotBlank() } ?: this.posterUrl,
+        totalEpisodes = totalEpisodes?.takeIf { it > 0 } ?: this.totalEpisodes,
+        animeKind = animeKind?.takeIf { it.isNotBlank() } ?: this.animeKind,
+        releaseStatus = releaseStatus?.takeIf { it.isNotBlank() } ?: this.releaseStatus,
+        releaseYear = releaseYear?.takeIf { it > 0 } ?: this.releaseYear,
+        episodesAired = episodesAired?.takeIf { it >= 0 } ?: this.episodesAired,
+        ratingText = ratingText?.takeIf { it.isNotBlank() } ?: this.ratingText
     )
 }
 

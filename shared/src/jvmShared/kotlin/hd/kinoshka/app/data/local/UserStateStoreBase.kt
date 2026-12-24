@@ -218,7 +218,14 @@ data class ShikimoriAnimeCache(    val shikimoriId: Int,
     // Boolean: в старых кэшах без поля Gson оставляет JVM-дефолт false — то есть
     // «нужна проверка», что и требуется для одноразовой перепроверки старых записей.
     val genreChecked: Boolean = false,
-    val savedAtMs: Long = System.currentTimeMillis()
+    val savedAtMs: Long = System.currentTimeMillis(),
+    /**
+     * Метаданные (kind/status/episodes/episodesAired/year) уже сверялись с Shikimori.
+     * Нужно, чтобы добор старых неполных записей не повторялся бесконечно, когда
+     * Shikimori честно отдаёт null (например, год у анонса). Старые кэши без поля
+     * десериализуются как false — для них добор выполняется один раз.
+     */
+    val metaChecked: Boolean = false
 ) {
     val displayTitle: String get() = russian?.takeIf { it.isNotBlank() } ?: name ?: "Аниме #$shikimoriId"
 }
@@ -332,6 +339,7 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
     private val playbackPositionsKey = "playback_positions_json"
     private val movieVoiceoverKeyPrefix = "movie_voiceovers_"
     private val detailsCacheKeyPrefix = "details_cache_"
+    private val seasonSummaryKeyPrefix = "seasons_summary_"
     private val animeRatingHistoryKeyPrefix = "anime_rating_history_"
 
     private val prettyGson: Gson = GsonBuilder().setPrettyPrinting().create()
@@ -577,17 +585,24 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
     }
 
     /**
-     * Точечное обновление метаданных существующего профиля (рейтинг/постер/название)
-     * без правки пользовательского состояния: updatedAt, статус, прогресс, повторы и
-     * оценка не трогаются. Нужно, чтобы плитка библиотеки не показывала устаревший
-     * рейтинг после открытия карточки. Нет профиля — молча ничего не делаем.
-     * Возвращает true, если что-то реально изменилось.
+     * Точечное обновление метаданных существующего профиля (рейтинг/постер/название,
+     * тип/год-подзаголовок, итоги серий/сезонов) без правки пользовательского состояния:
+     * updatedAt, статус, прогресс, повторы, оценка, заметка, isRussian и importSource
+     * не трогаются. Нужно, чтобы плитка/группировка библиотеки не держали устаревшие
+     * метаданные после открытия карточки. Нет профиля — молча ничего не делаем.
+     * Null/пустые строки и неположительные totals — «нет мнения»: существующие значения
+     * сохраняются. Возвращает true, если что-то реально изменилось.
      */
     fun updateProfileMetadata(
         kinopoiskId: Int,
         ratingText: String? = null,
         posterUrl: String? = null,
-        title: String? = null
+        title: String? = null,
+        type: String? = null,
+        subtitle: String? = null,
+        totalEpisodesInSeason: Int? = null,
+        totalSeasons: Int? = null,
+        totalEpisodes: Int? = null
     ): Boolean = synchronized(BLOB_LOCK) {
         if (kinopoiskId <= 0) return@synchronized false
         val current = readProfilesOrNull() ?: return@synchronized false
@@ -596,16 +611,34 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         val existing = current[index]
         val newTitle = title?.takeIf { it.isNotBlank() } ?: existing.title
         val newPoster = posterUrl?.takeIf { it.isNotBlank() } ?: existing.posterUrl
-        val newRating = ratingText ?: existing.ratingText
-        if (newTitle == existing.title && newPoster == existing.posterUrl && newRating == existing.ratingText) {
+        val newRating = ratingText?.takeIf { it.isNotBlank() } ?: existing.ratingText
+        val newType = type?.takeIf { it.isNotBlank() } ?: existing.type
+        val newSubtitle = subtitle?.takeIf { it.isNotBlank() } ?: existing.subtitle
+        val newTotalInSeason = totalEpisodesInSeason?.takeIf { it > 0 } ?: existing.totalEpisodesInSeason
+        val newTotalSeasons = totalSeasons?.takeIf { it > 0 } ?: existing.totalSeasons
+        val newTotalEpisodes = totalEpisodes?.takeIf { it > 0 } ?: existing.totalEpisodes
+        if (newTitle == existing.title &&
+            newPoster == existing.posterUrl &&
+            newRating == existing.ratingText &&
+            newType == existing.type &&
+            newSubtitle == existing.subtitle &&
+            newTotalInSeason == existing.totalEpisodesInSeason &&
+            newTotalSeasons == existing.totalSeasons &&
+            newTotalEpisodes == existing.totalEpisodes
+        ) {
             return@synchronized false
         }
         val updated = current.toMutableList()
         updated[index] = existing.copy(
             title = newTitle,
             posterUrl = newPoster,
-            ratingText = newRating
-            // updatedAt/status/userRating/watched*/importSource — намеренно не трогаем.
+            ratingText = newRating,
+            type = newType,
+            subtitle = newSubtitle,
+            totalEpisodesInSeason = newTotalInSeason,
+            totalSeasons = newTotalSeasons,
+            totalEpisodes = newTotalEpisodes
+            // updatedAt/status/userRating/note/watched*/isRussian/importSource — намеренно не трогаем.
         )
         writeProfiles(updated)
         true
@@ -2394,6 +2427,22 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         if (id <= 0) return
         synchronized(BLOB_LOCK) {
             prefs.putString(detailsCacheKeyPrefix + id, gson.toJson(details)).apply()
+        }
+    }
+
+    // ---- Сводка сезонов KP-сериалов (для плиток/группировки библиотеки) ----
+
+    fun getSeasonSummary(kinopoiskId: Int): SeasonSummary? {
+        if (kinopoiskId <= 0) return null
+        val raw = prefs.getString(seasonSummaryKeyPrefix + kinopoiskId, null) ?: return null
+        return runCatching { gson.fromJson(raw, SeasonSummary::class.java) }.getOrNull()
+            ?.takeIf { it.totalSeasons > 0 && it.totalEpisodes > 0 }
+    }
+
+    fun saveSeasonSummary(kinopoiskId: Int, summary: SeasonSummary) {
+        if (kinopoiskId <= 0 || summary.totalSeasons <= 0 || summary.totalEpisodes <= 0) return
+        synchronized(BLOB_LOCK) {
+            prefs.putString(seasonSummaryKeyPrefix + kinopoiskId, gson.toJson(summary)).apply()
         }
     }
 

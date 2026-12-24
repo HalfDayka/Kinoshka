@@ -194,6 +194,7 @@ object StorageUsageManager {
             val prefs = app.getSharedPreferences("kino_user_state", Context.MODE_PRIVATE)
             val doomed = prefs.all.keys.filter { key ->
                 key.startsWith("details_cache_") ||
+                    key.startsWith("seasons_summary_") ||
                     key.startsWith("movie_voiceovers_") ||
                     key == "overview_film_cache_json" ||
                     key == "overview_anime_cache_json" ||

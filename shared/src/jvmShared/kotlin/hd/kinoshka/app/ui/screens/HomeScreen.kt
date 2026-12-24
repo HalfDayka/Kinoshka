@@ -3824,7 +3824,16 @@ private fun LibraryGridCard(
     }
     val isAnime = item.kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET || item.type == "ANIME"
     // Мета — в стиле плиток Обзора: текст строки + рейтинг отдельным чипом со звездой
-    val metaText = remember(item.type, item.totalEpisodes, item.subtitle, item.animeKind, isAnime) {
+    val metaText = remember(
+        item.type,
+        item.totalEpisodes,
+        item.episodesAired,
+        item.releaseStatus,
+        item.releaseYear,
+        item.subtitle,
+        item.animeKind,
+        isAnime
+    ) {
         item.libraryMetaParts().joinToString(" • ")
     }
     val ratingValue = remember(item.ratingText) { item.libraryRating() }
@@ -3929,7 +3938,16 @@ private fun LibraryVerticalRow(
     }
     val isAnime = item.kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET || item.type == "ANIME"
     // Та же мета, что у сеточной плитки и Обзора: текст · текст + чип рейтинга
-    val metaText = remember(item.type, item.totalEpisodes, item.subtitle, item.animeKind, isAnime) {
+    val metaText = remember(
+        item.type,
+        item.totalEpisodes,
+        item.episodesAired,
+        item.releaseStatus,
+        item.releaseYear,
+        item.subtitle,
+        item.animeKind,
+        isAnime
+    ) {
         item.libraryMetaParts().joinToString(" · ")
     }
     val ratingValue = remember(item.ratingText) { item.libraryRating() }
@@ -4137,34 +4155,11 @@ private fun RatingChip(
     }
 }
 
-internal data class WatchProgressUi(
+/** Видимый экран прогресса просмотра (полоса + подпись) для плитки/карточки. */
+data class WatchProgressUi(
     val progress: Float,
     val progressLabel: String
 )
-
-/** Мета-строка плитки библиотеки в стиле Обзора: аниме — «ТВ • N эп.», фильмы — год. */
-internal fun LibraryUiItem.libraryMetaParts(): List<String> {
-    // Локальная копия: totalEpisodes объявлен в другом модуле (shared), smart cast невозможен.
-    val episodes = totalEpisodes
-    val isAnime = kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET || type == "ANIME"
-    return if (isAnime) {
-        // Тип — из kind Shikimori (тот же маппинг, что в libraryTypeLabel); эвристик
-        // по числу эпизодов — только когда kind нет (онгоинги без total, старые записи).
-        val typeStr = when (animeKind?.lowercase()) {
-            "tv" -> "ТВ"
-            "movie" -> "Фильм"
-            "ova" -> "OVA"
-            "ona" -> "ONA"
-            "special", "tv_special" -> "Спешл"
-            "music" -> "Музыка"
-            null -> if ((episodes ?: 0) > 1) "ТВ" else "Фильм"
-            else -> "Аниме"
-        }
-        listOfNotNull(typeStr, episodes?.takeIf { it > 1 }?.let { "$it эп." })
-    } else {
-        listOfNotNull(subtitle?.takeIf { it.isNotBlank() })
-    }
-}
 
 /** «KP 8.1» / «★ 8.1» / «8.1» → 8.1 — для RatingChip, как у плиток Обзора. */
 internal fun LibraryUiItem.libraryRating(): Double? =
@@ -4180,8 +4175,9 @@ internal fun LibraryUiItem.toHeroFilmItem(): FilmItem = FilmItem(
     year = subtitle?.toIntOrNull()
 )
 
-internal fun LibraryUiItem.toWatchProgressUi(): WatchProgressUi? {
-    if (type != "TV_SERIES" && type != "ANIME") return null
+/** Тип тайтла для отображения прогресса: сериалы KP (TV_SERIES/MINI_SERIES/TV_SHOW и legacy без type) и аниме. */
+fun LibraryUiItem.toWatchProgressUi(): WatchProgressUi? {
+    if (!isAnimeLibraryItem() && !isSeriesLibraryItem()) return null
 
     val watchedSeasonsSafe = (watchedSeasons ?: 0).coerceAtLeast(0)
     val watchedEpisodesSafe = (watchedEpisodes ?: 0).coerceAtLeast(0)
@@ -4640,113 +4636,6 @@ private fun UserFilmStatus.toUiLabel(): String {
         UserFilmStatus.ON_HOLD -> "Отложено"
         UserFilmStatus.DROPPED -> "Брошено"
     }
-}
-
-/** Тип тайтла для группировки/статистики: аниме — kind Shikimori (ТВ/Фильм/OVA/ONA/Спешл),
- *  кино — тип Кинопоиска (Фильм/Сериал/…). */
-internal fun LibraryUiItem.libraryTypeLabel(): String {
-    val isAnime = kinopoiskId >= hd.kinoshka.app.data.model.ANIME_ID_OFFSET || type == "ANIME"
-    return if (isAnime) {
-        when (animeKind?.lowercase()) {
-            "tv" -> "ТВ"
-            "movie" -> "Фильм"
-            "ova" -> "OVA"
-            "ona" -> "ONA"
-            "special", "tv_special" -> "Спешл"
-            "music" -> "Музыка"
-            // Кэша Shikimori нет — тот же эвристик, что в libraryMetaParts.
-            null -> if ((totalEpisodes ?: 0) > 1) "ТВ" else "Фильм"
-            else -> "Аниме"
-        }
-    } else {
-        when (type) {
-            "FILM", "MULTI_PART_FILM" -> "Фильм"
-            "TV_SERIES", "MINI_SERIES", "TV_SHOW" -> "Сериал"
-            "MUSIC_VIDEO" -> "Клип"
-            "VIDEO" -> "Видео"
-            else -> "Другое"
-        }
-    }
-}
-
-/** Статус релиза для группировки: анонс/онгоинг/завершён; у кино и без данных — «Другое». */
-internal fun LibraryUiItem.libraryReleaseStatusLabel(): String = when (releaseStatus?.lowercase()) {
-    "anons" -> "Анонс"
-    "ongoing" -> "Онгоинг"
-    "released" -> "Завершён"
-    else -> "Другое"
-}
-
-/** Год для группировки: у аниме — из Shikimori, у кино — из подзаголовка. */
-internal fun LibraryUiItem.libraryGroupYear(): Int? =
-    releaseYear ?: subtitle?.toIntOrNull()?.takeIf { it in 1900..2100 }
-
-/** Диапазон оценки для группировки: по рейтингу Shikimori/КП, без оценки — отдельная группа. */
-internal fun LibraryUiItem.libraryScoreGroupLabel(): String {
-    val rating = libraryRating() ?: return "Без оценки"
-    return when {
-        rating >= 9.0 -> "9–10"
-        rating >= 8.0 -> "8–8.9"
-        rating >= 7.0 -> "7–7.9"
-        rating >= 6.0 -> "6–6.9"
-        else -> "Ниже 6"
-    }
-}
-
-/** Секция группировки библиотеки: подпись-заголовок + тайтлы в сохранённом порядке сортировки. */
-internal data class LibraryGroupSection(
-    val key: String,
-    val label: String,
-    val items: List<LibraryUiItem>
-) {
-    val showHeader: Boolean get() = label.isNotEmpty()
-}
-
-/**
- * Разбивает отсортированный список вкладки на группы по выбранному признаку. Внутри групп
- * порядок не трогается (его задаёт сортировка), группы упорядочены естественно для
- * признака: тип/статус — по фиксированному списку, год/оценка — по убыванию.
- */
-internal fun List<LibraryUiItem>.groupForLibrary(group: LibraryGroupType): List<LibraryGroupSection> {
-    if (group == LibraryGroupType.NONE || isEmpty()) {
-        return listOf(LibraryGroupSection(key = "", label = "", items = this))
-    }
-    return when (group) {
-        LibraryGroupType.TYPE -> groupByFixedOrder(listOf("ТВ", "Фильм", "OVA", "ONA", "Спешл", "Музыка", "Сериал")) { it.libraryTypeLabel() }
-        LibraryGroupType.RELEASE_STATUS -> groupByFixedOrder(listOf("Анонс", "Онгоинг", "Завершён", "Другое")) { it.libraryReleaseStatusLabel() }
-        LibraryGroupType.SCORE -> groupByFixedOrder(listOf("9–10", "8–8.9", "7–7.9", "6–6.9", "Ниже 6", "Без оценки")) { it.libraryScoreGroupLabel() }
-        LibraryGroupType.YEAR -> groupBy { it.libraryGroupYear() }
-            .entries
-            // Год по убыванию, «Без года» — последней группой.
-            .sortedWith(
-                compareBy<Map.Entry<Int?, List<LibraryUiItem>>> { it.key == null }
-                    .thenByDescending { it.key ?: Int.MIN_VALUE }
-            )
-            .map { entry ->
-                LibraryGroupSection(
-                    key = entry.key?.toString() ?: "no_year",
-                    label = entry.key?.toString() ?: "Без года",
-                    items = entry.value
-                )
-            }
-        LibraryGroupType.NONE -> listOf(LibraryGroupSection(key = "", label = "", items = this))
-    }
-}
-
-/** Группы по [selector] в порядке фиксированного списка [order]; неперечисленные — в конце по алфавиту. */
-private fun List<LibraryUiItem>.groupByFixedOrder(
-    order: List<String>,
-    selector: (LibraryUiItem) -> String
-): List<LibraryGroupSection> {
-    return groupBy(selector)
-        .entries
-        .sortedWith(
-            compareBy(
-                { entry -> order.indexOf(entry.key).let { if (it < 0) order.size else it } },
-                { it.key }
-            )
-        )
-        .map { LibraryGroupSection(key = it.key, label = it.key, items = it.value) }
 }
 
 internal fun FilmItem.isRussianContent(): Boolean {
