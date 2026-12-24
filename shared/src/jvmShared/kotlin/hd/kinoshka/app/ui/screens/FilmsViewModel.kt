@@ -14,6 +14,8 @@ import hd.kinoshka.app.data.local.AnimeRatingPoint
 import hd.kinoshka.app.data.local.HistoryRecord
 import hd.kinoshka.app.data.local.OverviewBlock
 import hd.kinoshka.app.data.local.OverviewHeroMode
+import hd.kinoshka.app.data.local.ProfileMetadataUpdate
+import hd.kinoshka.app.data.local.SeasonSummary
 import hd.kinoshka.app.data.local.UserFilmProfile
 import hd.kinoshka.app.data.repo.anixartListToStatus
 import hd.kinoshka.app.data.repo.FilmSearchPage
@@ -40,19 +42,29 @@ import hd.kinoshka.app.data.repo.AnimeRepository
 import hd.kinoshka.app.data.repo.AnimePageTags
 import hd.kinoshka.app.data.repo.FilmsRepository
 import hd.kinoshka.app.utils.SearchQueryUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 // ContentType переехал в shared (jvmShared): hd.kinoshka.app.ui.screens.ContentType —
 // пакет тот же, все использования продолжают резолвиться.
@@ -563,6 +575,25 @@ class FilmsViewModel(
          *  шторма повторных жестов; фоновый 15-минутный троттл на жест не
          *  распространяется — иначе свайп после логина выглядел мёртвым). */
         const val MANUAL_LIBRARY_SYNC_DEBOUNCE_MS = 10_000L
+
+        /** Таймаут принудительного сетевого обновления метаданных всех тайтлов
+         *  библиотеки при ручном свайпе (частичные результаты сохраняются по ходу). */
+        const val MANUAL_LIBRARY_METADATA_REFRESH_TIMEOUT_MS = 40_000L
+
+        /** Параллелизм запросов деталей/сезонов Кинопоиска при ручном refresh. */
+        const val KINOPOISK_REFRESH_CONCURRENCY = 4
+
+        /** Стоп после серии временных ошибок Кинопоиска (новые запросы не идут). */
+        const val KINOPOISK_REFRESH_MAX_CONSECUTIVE_ERRORS = 4
+
+        /** Размер чанка id Shikimori-батча (лимит API — 50) при ручном refresh. */
+        const val LIBRARY_REFRESH_CHUNK_SIZE = 50
+
+        /** Пауза между чанками Shikimori (~5 rps лимит). */
+        const val LIBRARY_REFRESH_CHUNK_DELAY_MS = 300L
+
+        /** Размер батча обновления профилей за один read-modify-write. */
+        const val LIBRARY_REFRESH_PROFILE_BATCH_SIZE = 25
 
         /** Потолок пуша рейтов Shikimori: окно 25 голодало хвост (импортированные
          *  Anixart-оболочки append'ятся в конец и не доходили до сверки никогда).
@@ -1609,7 +1640,16 @@ class FilmsViewModel(
                 for (kpId in pending.take(500)) {
                     val id = kpId - offset
                     val item = brief[id] ?: continue
-                    stageEntries.add(briefToCache(id, item, cache[id]))
+                    val prev = cache[id]
+                    val fresh = briefToCache(id, item, prev)
+                    stageEntries.add(
+                        mergeAdultVerdictCacheEntry(
+                            prev = prev,
+                            fresh = fresh,
+                            isAdult = fresh.isAdult,
+                            genreChecked = fresh.genreChecked
+                        )
+                    )
                 }
                 userStateStore.saveShikimoriAnimeInfos(stageEntries)
                 // Прогресс прохода — только новые вердикты (isAdult=true из каталога):
@@ -1624,6 +1664,9 @@ class FilmsViewModel(
                     .filter { brief[it - offset] == null }
                     .take(40)
             if (leftovers.isNotEmpty()) {
+                // Актуальный кэш уже после этапа 1 и markAdultByGenre: merge сохранит
+                // свежие метаданные prev, обновив только adult-поля.
+                val cacheForLeftovers = userStateStore.getShikimoriAnimeCache()
                 val semaphore = kotlinx.coroutines.sync.Semaphore(4)
                 val leftoverEntries = leftovers.map { kpId ->
                     async {
@@ -1646,7 +1689,8 @@ class FilmsViewModel(
                                 episodes = details.episodes,
                                 episodesAired = details.episodesAired
                             )
-                            hd.kinoshka.app.data.local.ShikimoriAnimeCache(
+                            val adult = isAdultAnime(details)
+                            val fresh = hd.kinoshka.app.data.local.ShikimoriAnimeCache(
                                 shikimoriId = shikimoriId,
                                 name = details.name,
                                 russian = details.russian,
@@ -1659,9 +1703,15 @@ class FilmsViewModel(
                                 year = details.airedOn?.take(4)?.toIntOrNull(),
                                 // Полные details несут жанры и рейтинг rx — вердикт
                                 // авторитетный, жанровая проверка больше не нужна.
-                                isAdult = isAdultAnime(details),
+                                isAdult = adult,
                                 genreChecked = true,
                                 metaChecked = true
+                            )
+                            mergeAdultVerdictCacheEntry(
+                                prev = cacheForLeftovers[shikimoriId],
+                                fresh = fresh,
+                                isAdult = adult,
+                                genreChecked = true
                             )
                         } finally {
                             semaphore.release()
@@ -1744,6 +1794,22 @@ class FilmsViewModel(
             }
             if (showMetaProgress) clearImportProgress()
         }
+    }
+
+    /**
+     * Отменяет и дожидается завершения активных фоновых добивок метаданных и 18+-вердиктов.
+     * Нужно перед принудительным сетевым refresh: иначе старые job'ы могут дописать в
+     * ShikimoriAnimeCache записи из устаревшего HTTP-кэша поверх свежих данных.
+     */
+    private suspend fun cancelLibraryEnsureJobs() {
+        adultVerdictJob?.let { job ->
+            job.cancelAndJoin()
+        }
+        adultVerdictJob = null
+        animeMetaJob?.let { job ->
+            job.cancelAndJoin()
+        }
+        animeMetaJob = null
     }
 
     fun loadCalendar() {
@@ -5453,13 +5519,28 @@ class FilmsViewModel(
      * Возвращает найденное по id; несовпадение asked/got (порезка ids, цензура) видно
      * в логе — непокрытое вызывающая сторона добирает поштучно через prefetchDetails.
      */
-    private suspend fun fetchAnimeBrief(ids: List<Int>): Map<Int, hd.kinoshka.app.data.model.ShikimoriAnimeItem> {
+    private suspend fun fetchAnimeBrief(
+        ids: List<Int>,
+        maxTitles: Int = 500,
+        forceRefresh: Boolean = false
+    ): Map<Int, hd.kinoshka.app.data.model.ShikimoriAnimeItem> {
         val out = mutableMapOf<Int, hd.kinoshka.app.data.model.ShikimoriAnimeItem>()
+        val limited = if (maxTitles <= 0) emptyList() else ids.distinct().take(maxTitles)
         var first = true
-        for (chunk in ids.distinct().take(500).chunked(50)) {
-            if (!first) kotlinx.coroutines.delay(300L)
+        for (chunk in limited.chunked(50)) {
+            if (!first) delay(LIBRARY_REFRESH_CHUNK_DELAY_MS)
             first = false
-            val list = runCatching { animeRepository.animesByIds(chunk) }.getOrNull().orEmpty()
+            val list = try {
+                animeRepository.animesByIds(chunk, forceRefresh = forceRefresh)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                KLog.w(
+                    "ShikimoriSync",
+                    "brief: chunk failed error=${e.javaClass.simpleName} asked=${chunk.size}"
+                )
+                emptyList()
+            }
             for (item in list) if (item.id > 0) out[item.id] = item
             KLog.d("ShikimoriSync", "brief: asked ${chunk.size} got ${list.size}")
         }
@@ -6006,41 +6087,448 @@ class FilmsViewModel(
         }
     }
 
+    /** Потокобезопасный гейт: одновременно идёт только один refreshLibrary(). */
+    private val libraryRefreshGate = LibraryRefreshGate()
+
+    @Volatile
+    private var libraryRefreshJob: Job? = null
+
     /**
      * Pull-to-refresh Библиотеки (явный жест): локальная пересборка без троттла
-     * возврата + полные серверные пулы Shikimori/Anixart. Фоновый 15-минутный
-     * троттл здесь НЕ применяется осознанно: после логина lastFullSyncMs только
-     * что выставлен и syncOnForeground молча делал бы только пуш — жест
-     * выглядел мёртвым (кейс 13.09: свайп не подтягивал разделы, а открытие
-     * карточки — да, через точечный refreshRateForDetails). Шторм свайпов
-     * держит короткий 10-секундный дебаунс + флаг libraryRefreshing.
-     * Индикатор гаснет по концу локального обновления; серверные пулы подтянут
-     * раздел сами, когда данные приедут.
+     * возврата + полные серверные пулы Shikimori/Anixart (с коротким дебаунсом
+     * шторма свайпов) + принудительное сетевое обновление метаданных ВСЕХ тайтлов
+     * библиотеки (аниме — Shikimori-батчами, кино/сериалы — детали/сезоны КП) с
+     * сохранением кэшей/профилей и финальной пересборкой uiState.library.
+     * Фоновый 15-минутный троттл здесь НЕ применяется осознанно: после логина
+     * lastFullSyncMs только что выставлен и syncOnForeground молча делал бы только
+     * пуш — жест выглядел мёртвым (кейс 13.09). Шторм свайпов держит короткий
+     * 10-секундный дебаунс пулов + гейт/флаг libraryRefreshing.
      */
     @Volatile
     private var lastManualLibrarySyncMs = 0L
 
     fun refreshLibrary() {
-        if (uiState.libraryRefreshing) return
+        if (!libraryRefreshGate.tryEnter()) return
         uiState = uiState.copy(libraryRefreshing = true)
-        refreshAfterPlayerClosed(
-            forced = true,
-            onDone = { uiState = uiState.copy(libraryRefreshing = false) }
-        )
-        val now = System.nanoTime() / 1_000_000L
-        if (now - lastManualLibrarySyncMs < MANUAL_LIBRARY_SYNC_DEBOUNCE_MS) return
-        lastManualLibrarySyncMs = now
-        // Полный пул Shikimori мимо foreground-троттла (caller != "foreground").
-        refreshShikimoriAuth(pushLocalNewer = true, caller = "manual-refresh")
-        // Полный пул Anixart мимо foreground-троттла, штамп — общий.
-        val anixartAuth = uiState.anixartAuthState
-        if (anixartAuth.isLoggedIn && anixartAuth.token != null) {
+        val job = try {
             viewModelScope.launch {
-                anixartSyncMutex.withLock {
-                    lastAnixartSyncMs = System.nanoTime() / 1_000_000L
-                    syncAnixartLists(anixartAuth.token, pushLocalNewer = true, caller = "manual-refresh")
+                try {
+                    // Старые фоновые добивки не должны писать кэш из устаревшего HTTP-кэша
+                    // поверх свежих метаданных принудительного сетевого обновления.
+                    cancelLibraryEnsureJobs()
+                    // (a) Локальная пересборка/профиль/пуши — как при возврате из плеера.
+                    refreshLocalLibraryAfterExternal(runBackgroundEnsure = false)
+
+                    // (b) Серверные пулы Shikimori/Anixart как раньше, с дебаунсом шторма свайпов.
+                    val now = System.nanoTime() / 1_000_000L
+                    if (now - lastManualLibrarySyncMs >= MANUAL_LIBRARY_SYNC_DEBOUNCE_MS) {
+                        lastManualLibrarySyncMs = now
+                        // Полный пул Shikimori мимо foreground-троттла (caller != "foreground").
+                        refreshShikimoriAuth(pushLocalNewer = true, caller = "manual-refresh")
+                        // Полный пул Anixart мимо foreground-троттла, штамп — общий.
+                        val anixartAuth = uiState.anixartAuthState
+                        if (anixartAuth.isLoggedIn && anixartAuth.token != null) {
+                            viewModelScope.launch {
+                                anixartSyncMutex.withLock {
+                                    lastAnixartSyncMs = System.nanoTime() / 1_000_000L
+                                    syncAnixartLists(
+                                        anixartAuth.token,
+                                        pushLocalNewer = true,
+                                        caller = "manual-refresh"
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        KLog.d("LibraryRefresh", "manual pools skipped by debounce")
+                    }
+
+                    // (c) План обновления метаданных всех тайтлов библиотеки.
+                    val plan = withContext(Dispatchers.IO) {
+                        val historyIds = try {
+                            userStateStore.getHistory().map { it.kinopoiskId }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            KLog.w(
+                                "LibraryRefresh",
+                                "plan history read failed error=${e.javaClass.simpleName}"
+                            )
+                            emptyList<Int>()
+                        }
+                        val profileIds = try {
+                            userStateStore.getProfiles().map { it.kinopoiskId }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            KLog.w(
+                                "LibraryRefresh",
+                                "plan profiles read failed error=${e.javaClass.simpleName}"
+                            )
+                            emptyList<Int>()
+                        }
+                        val rateIds = buildList {
+                            for (rate in cachedShikimoriRates) {
+                                if (rate.targetId > 0) add(rate.targetId)
+                                val animeId = rate.anime?.id
+                                if (animeId != null && animeId > 0) add(animeId)
+                            }
+                        }
+                        splitLibraryRefreshIds(historyIds, profileIds, rateIds)
+                    }
+                    if (plan.isEmpty) {
+                        KLog.i("LibraryRefresh", "plan: empty")
+                    } else {
+                        val completed = withTimeoutOrNull(MANUAL_LIBRARY_METADATA_REFRESH_TIMEOUT_MS) {
+                            coroutineScope {
+                                val anime = async(Dispatchers.IO) { refreshAnimeLibraryMetadata(plan) }
+                                val film = async(Dispatchers.IO) { refreshFilmLibraryMetadata(plan.filmKpIds) }
+                                anime.await()
+                                film.await()
+                            }
+                        }
+                        if (completed == null) {
+                            KLog.w(
+                                "LibraryRefresh",
+                                "metadata refresh timed out after ${MANUAL_LIBRARY_METADATA_REFRESH_TIMEOUT_MS}ms"
+                            )
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    KLog.w("LibraryRefresh", "refresh failed error=${e.javaClass.simpleName}")
+                } finally {
+                    try {
+                        // (d) Всегда публикуем пересборку — даже при пустом плане/таймауте/
+                        // частичном успехе metadata refresh.
+                        val rebuilt = withContext(NonCancellable + Dispatchers.Default) { buildLibraryItems() }
+                        uiState = uiState.copy(library = rebuilt)
+                        withContext(NonCancellable) {
+                            try {
+                                recordLibraryRatingSnapshots(rebuilt)
+                            } catch (e: CancellationException) {
+                                // NonCancellable: не должно случаться; не срываем очистку.
+                            } catch (e: Exception) {
+                                KLog.w(
+                                    "LibraryRefresh",
+                                    "rating snapshots failed error=${e.javaClass.simpleName}"
+                                )
+                            }
+                        }
+                        try {
+                            onLibraryMutated()
+                        } catch (e: Exception) {
+                            KLog.w(
+                                "LibraryRefresh",
+                                "onLibraryMutated failed error=${e.javaClass.simpleName}"
+                            )
+                        }
+                    } catch (e: Exception) {
+                        KLog.w("LibraryRefresh", "library rebuild failed error=${e.javaClass.simpleName}")
+                    } finally {
+                        // После финальной пересборки возвращаем лёгкие фоновые добивки:
+                        // свежие записи уже metaChecked=true, adult-вердикты доберутся при
+                        // необходимости. Планируем и при таймауте/частичном успехе.
+                        ensureLibraryAdultVerdicts()
+                        ensureLibraryAnimeMeta()
+                        uiState = uiState.copy(libraryRefreshing = false)
+                        libraryRefreshJob = null
+                        libraryRefreshGate.leave()
+                    }
                 }
             }
+        } catch (e: Exception) {
+            uiState = uiState.copy(libraryRefreshing = false)
+            libraryRefreshJob = null
+            libraryRefreshGate.leave()
+            KLog.w("LibraryRefresh", "launch failed error=${e.javaClass.simpleName}")
+            return
+        }
+        libraryRefreshJob = job
+    }
+
+    /**
+     * Принудительное обновление метаданных аниме библиотеки (ручной refresh):
+     * батчи Shikimori по 50 id (forceRefresh, без кэша API) с паузой 300мс между
+     * чанками; после каждого чанка сразу сохраняем кэш Shikimori, освежаем
+     * существующий detailsCache аниме (mergeFreshAnimeCache) и профили.
+     * Пустой ответ чанка не затирает кэш. Частичные результаты переживают таймаут.
+     */
+    private suspend fun refreshAnimeLibraryMetadata(plan: LibraryRefreshPlan) = withContext(Dispatchers.IO) {
+        val shikimoriIds = plan.animeShikimoriIds
+        if (shikimoriIds.isEmpty()) {
+            KLog.i("LibraryRefresh", "anime metadata done: chunks=0 fetched=0 saved=0 profiles=0")
+            return@withContext
+        }
+        var chunksDone = 0
+        var fetchedTotal = 0
+        var savedTotal = 0
+        var detailsUpdatedTotal = 0
+        var profilesUpdatedTotal = 0
+        var failedChunks = 0
+        var skippedChunks = 0
+        var firstChunk = true
+        for (chunk in shikimoriIds.chunked(LIBRARY_REFRESH_CHUNK_SIZE)) {
+            ensureActive()
+            if (!firstChunk) delay(LIBRARY_REFRESH_CHUNK_DELAY_MS)
+            firstChunk = false
+            chunksDone++
+            try {
+                val requested = chunk.toSet()
+                val briefById = fetchAnimeBrief(
+                    ids = chunk,
+                    maxTitles = chunk.size,
+                    forceRefresh = true
+                ).filterKeys { it in requested }
+                ensureActive()
+                fetchedTotal += briefById.size
+                if (briefById.isEmpty()) {
+                    skippedChunks++
+                    KLog.w("LibraryRefresh", "anime chunk empty asked=${chunk.size} chunk=$chunksDone")
+                    continue
+                }
+                val nowMs = System.currentTimeMillis()
+                val diskCache = userStateStore.getShikimoriAnimeCache()
+                val entries = buildAnimeCacheRefreshEntries(briefById, diskCache, nowMs)
+                if (entries.isEmpty()) {
+                    skippedChunks++
+                    continue
+                }
+                userStateStore.saveShikimoriAnimeInfos(entries)
+                savedTotal += entries.size
+
+                val detailsUpdates = HashMap<Int, FilmDetails>()
+                for (entry in entries) {
+                    val kpId = entry.shikimoriId + ANIME_ID_OFFSET
+                    val existing = try {
+                        userStateStore.getDetailsCache(kpId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
+                    } ?: continue
+                    val merged = existing.mergeFreshAnimeCache(entry)
+                    if (merged != existing) detailsUpdates[kpId] = merged
+                }
+                if (detailsUpdates.isNotEmpty()) {
+                    userStateStore.saveDetailsCaches(detailsUpdates)
+                    detailsUpdatedTotal += detailsUpdates.size
+                }
+                val profileUpdates = buildAnimeProfileMetadataUpdates(entries)
+                if (profileUpdates.isNotEmpty()) {
+                    profilesUpdatedTotal += userStateStore.updateProfilesMetadata(profileUpdates)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failedChunks++
+                KLog.w(
+                    "LibraryRefresh",
+                    "anime chunk failed error=${e.javaClass.simpleName} chunk=$chunksDone"
+                )
+            }
+        }
+        KLog.i(
+            "LibraryRefresh",
+            "anime metadata done: chunks=$chunksDone fetched=$fetchedTotal saved=$savedTotal " +
+                "details=$detailsUpdatedTotal profiles=$profilesUpdatedTotal " +
+                "skipped=$skippedChunks failed=$failedChunks"
+        )
+    }
+
+    /**
+     * Принудительное обновление метаданных кино/сериалов библиотеки (ручной refresh):
+     * детали КП forceRefresh с параллелизмом 4, сохранение detailsCache, для сериалов —
+     * свежие сезоны + season summary (не затираем старую сводку при ошибке/пустоте),
+     * батчевое обновление профилей (по 25, остаток — в finally под NonCancellable).
+     * 402 (дневной лимит) или серия временных ошибок останавливают новые запросы КП.
+     */
+    private suspend fun refreshFilmLibraryMetadata(filmIds: List<Int>): Unit = withContext(Dispatchers.IO) {
+        val ids = filmIds.filter { it > 0 && it < ANIME_ID_OFFSET }.distinct()
+        if (ids.isEmpty()) {
+            KLog.i(
+                "LibraryRefresh",
+                "film metadata done: titles=0 details=0 series=0 profiles=0 failed=0 stoppedReason=none"
+            )
+            return@withContext
+        }
+        val existingItems = (libraryBaseCache ?: uiState.library).associateBy { it.kinopoiskId }
+        val profiles = try {
+            userStateStore.getProfiles().associateBy { it.kinopoiskId }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            KLog.w(
+                "LibraryRefresh",
+                "film metadata: profiles read failed error=${e.javaClass.simpleName}"
+            )
+            emptyMap()
+        }
+
+        val halted = AtomicBoolean(false)
+        val haltedReason = AtomicReference<String?>(null)
+        val consecutiveErrors = AtomicInteger(0)
+        val detailsFetched = AtomicInteger(0)
+        val detailsSaved = AtomicInteger(0)
+        val seasonsFetched = AtomicInteger(0)
+        val profilesUpdated = AtomicInteger(0)
+        val failedOps = AtomicInteger(0)
+        val pendingProfileUpdates = ConcurrentLinkedQueue<ProfileMetadataUpdate>()
+
+        fun drainProfileBatch(limit: Int): Int {
+            val batch = ArrayList<ProfileMetadataUpdate>(limit)
+            while (batch.size < limit) {
+                val next = pendingProfileUpdates.poll() ?: break
+                batch.add(next)
+            }
+            if (batch.isEmpty()) return 0
+            return try {
+                userStateStore.updateProfilesMetadata(batch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failedOps.incrementAndGet()
+                KLog.w(
+                    "LibraryRefresh",
+                    "profiles batch failed error=${e.javaClass.simpleName} size=${batch.size}"
+                )
+                0
+            }
+        }
+
+        fun noteFailure(e: Exception, operation: String) {
+            failedOps.incrementAndGet()
+            val code = (e as? HttpException)?.code()
+            when {
+                isKinopoiskDailyLimitError(e) -> {
+                    if (halted.compareAndSet(false, true)) {
+                        haltedReason.compareAndSet(null, "daily-limit-402")
+                    }
+                    KLog.w(
+                        "LibraryRefresh",
+                        "$operation daily limit code=$code; stopping metadata refresh"
+                    )
+                }
+                isTransientKinopoiskError(e) -> {
+                    val count = consecutiveErrors.incrementAndGet()
+                    KLog.w(
+                        "LibraryRefresh",
+                        "$operation transient error=${e.javaClass.simpleName} code=$code consecutive=$count"
+                    )
+                    if (count >= KINOPOISK_REFRESH_MAX_CONSECUTIVE_ERRORS &&
+                        halted.compareAndSet(false, true)
+                    ) {
+                        haltedReason.compareAndSet(null, "consecutive-transient-errors")
+                    }
+                }
+                else -> {
+                    KLog.w(
+                        "LibraryRefresh",
+                        "$operation failed error=${e.javaClass.simpleName} code=$code"
+                    )
+                }
+            }
+        }
+
+        suspend fun refreshOne(id: Int) {
+            if (halted.get()) return
+            val details = try {
+                repository.details(id, forceRefresh = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                noteFailure(e, "details")
+                return
+            }
+            consecutiveErrors.set(0)
+            detailsFetched.incrementAndGet()
+            try {
+                userStateStore.saveDetailsCache(id, details)
+                detailsSaved.incrementAndGet()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failedOps.incrementAndGet()
+                KLog.w(
+                    "LibraryRefresh",
+                    "details cache save failed error=${e.javaClass.simpleName}"
+                )
+            }
+
+            var summary: SeasonSummary? = null
+            val isSeries = shouldRefreshSeasons(details, existingItems[id], profiles[id])
+            if (isSeries && !halted.get()) {
+                val seasons = try {
+                    repository.seasons(id, forceRefresh = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    noteFailure(e, "seasons")
+                    null
+                }
+                if (seasons != null) {
+                    consecutiveErrors.set(0)
+                    seasonsFetched.incrementAndGet()
+                    val freshSummary = summarizeSeasons(seasons)
+                    if (freshSummary != null) {
+                        summary = freshSummary
+                        try {
+                            userStateStore.saveSeasonSummary(id, freshSummary)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            failedOps.incrementAndGet()
+                            KLog.w(
+                                "LibraryRefresh",
+                                "season summary save failed error=${e.javaClass.simpleName}"
+                            )
+                        }
+                    }
+                }
+            }
+
+            val update = buildFilmProfileMetadataUpdate(id, details, summary)
+            if (update != null) {
+                pendingProfileUpdates.add(update)
+                if (pendingProfileUpdates.size >= LIBRARY_REFRESH_PROFILE_BATCH_SIZE) {
+                    profilesUpdated.addAndGet(drainProfileBatch(LIBRARY_REFRESH_PROFILE_BATCH_SIZE))
+                }
+            }
+        }
+
+        try {
+            for (chunk in ids.chunked(KINOPOISK_REFRESH_CONCURRENCY)) {
+                ensureActive()
+                if (halted.get()) break
+                coroutineScope {
+                    chunk.map { id ->
+                        async { refreshOne(id) }
+                    }.awaitAll()
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                try {
+                    while (pendingProfileUpdates.isNotEmpty()) {
+                        profilesUpdated.addAndGet(drainProfileBatch(LIBRARY_REFRESH_PROFILE_BATCH_SIZE))
+                    }
+                } catch (e: CancellationException) {
+                    // NonCancellable: не должен срабатывать; не теряем очистку.
+                } catch (e: Exception) {
+                    KLog.w(
+                        "LibraryRefresh",
+                        "profile flush failed error=${e.javaClass.simpleName}"
+                    )
+                }
+            }
+            KLog.i(
+                "LibraryRefresh",
+                "film metadata done: titles=${ids.size} details=${detailsFetched.get()} " +
+                    "saved=${detailsSaved.get()} series=${seasonsFetched.get()} " +
+                    "profiles=${profilesUpdated.get()} failed=${failedOps.get()} " +
+                    "stoppedReason=${haltedReason.get() ?: "none"}"
+            )
         }
     }
 
@@ -6058,30 +6546,57 @@ class FilmsViewModel(
         if (!forced && now - lastResumeRefreshMs < RESUME_REFRESH_THROTTLE_MS) return
         lastResumeRefreshMs = now
 
-        viewModelScope.launch {
-            // Полная пересборка библиотеки парсит большие JSON-блобы (десятки МБ мусора, live-лог:
-            // Davey 2.5s при ON_RESUME). На main-потоке она замораживала возврат из плеера и давала
-            // чёрный экран при включении дисплея. Строим список вне main, применяем готовый.
-            val library = withContext(Dispatchers.Default) { buildLibraryItems() }
-            val avatar = withContext(Dispatchers.Default) { userStateStore.getProfileAvatar() }
-            uiState = uiState.copy(library = library, profileAvatar = avatar)
-
-            val item = detailsState.item
-            if (!detailsState.loading && item != null) {
-                val profile = withContext(Dispatchers.Default) { getUserProfileForFilm(item.kinopoiskId) }
-                detailsState = detailsState.copy(userProfile = profile)
+        try {
+            viewModelScope.launch {
+                try {
+                    refreshLocalLibraryAfterExternal()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    KLog.w(
+                        "LibraryRefresh",
+                        "afterPlayerClosed local refresh failed error=${e.javaClass.simpleName}"
+                    )
+                } finally {
+                    onDone?.invoke()
+                }
             }
+        } catch (e: Exception) {
+            KLog.w("LibraryRefresh", "afterPlayerClosed launch failed error=${e.javaClass.simpleName}")
+            onDone?.invoke()
+        }
+    }
+
+    /**
+     * Общая лёгкая локальная пересборка после возврата из внешнего плеера: без
+     * принудительного сетевого обновления метаданных всех тайтлов. Прогресс плеера —
+     * сразу на сервер (дешёво, если чисто): второй телефон подтянет его при открытии
+     * карточки, не дожидаясь 15-минутного фонового синка.
+     */
+    private suspend fun refreshLocalLibraryAfterExternal(runBackgroundEnsure: Boolean = true) {
+        // Полная пересборка библиотеки парсит большие JSON-блобы (десятки МБ мусора, live-лог:
+        // Davey 2.5s при ON_RESUME). На main-потоке она замораживала возврат из плеера и давала
+        // чёрный экран при включении дисплея. Строим список вне main, применяем готовый.
+        val library = withContext(Dispatchers.Default) { buildLibraryItems() }
+        val avatar = withContext(Dispatchers.Default) { userStateStore.getProfileAvatar() }
+        uiState = uiState.copy(library = library, profileAvatar = avatar)
+
+        val item = detailsState.item
+        if (!detailsState.loading && item != null) {
+            val profile = withContext(Dispatchers.Default) { getUserProfileForFilm(item.kinopoiskId) }
+            detailsState = detailsState.copy(userProfile = profile)
+        }
+        if (runBackgroundEnsure) {
             ensureLibraryAdultVerdicts()
             ensureLibraryAnimeMeta()
-            // Прогресс плеера — сразу на сервер (дешёво, если чисто): второй телефон подтянет
-            // его при открытии карточки, не дожидаясь 15-минутного фонового синка.
-            shikimoriSyncMutex.withLock { pushDirtyAnimeRates() }
-            // Anixart: тот же prompt-push статусов (паритет с Shikimori).
-            val anixartAuth = uiState.anixartAuthState
-            if (anixartAuth.isLoggedIn && anixartAuth.token != null && anixartRepository != null) {
-                anixartSyncMutex.withLock { pushDirtyAnixartLists(anixartAuth.token) }
-            }
-            onDone?.invoke()
+        }
+        // Прогресс плеера — сразу на сервер (дешёво, если чисто): второй телефон подтянет
+        // его при открытии карточки, не дожидаясь 15-минутного фонового синка.
+        shikimoriSyncMutex.withLock { pushDirtyAnimeRates() }
+        // Anixart: тот же prompt-push статусов (паритет с Shikimori).
+        val anixartAuth = uiState.anixartAuthState
+        if (anixartAuth.isLoggedIn && anixartAuth.token != null && anixartRepository != null) {
+            anixartSyncMutex.withLock { pushDirtyAnixartLists(anixartAuth.token) }
         }
     }
 
@@ -6259,7 +6774,13 @@ class FilmsViewModel(
                     // не даём перебить возможно более старой оценкой Shikimori-кэша.
                     val hasFreshDetailsRating = cachedDetails?.ratingKinopoisk
                         ?.let { it.isFinite() && it > 0.0 } == true
-                    merged = merged.mergeAnimeCache(cached, includeRating = !hasFreshDetailsRating)
+                    merged = merged.mergeAnimeCache(
+                        cached,
+                        includeRating = !hasFreshDetailsRating,
+                        // Без detailsCache отображаемые имя/постер тоже из свежего кэша;
+                        // с detailsCache он уже освежён mergeFreshAnimeCache в refresh.
+                        includeDisplayMetadata = cachedDetails == null
+                    )
                 }
             }
             result[i] = merged

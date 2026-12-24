@@ -59,3 +59,20 @@ data class SeasonSummary(
     val totalEpisodes: Int = 0,
     val totalEpisodesInSeason: Int? = null
 )
+
+/**
+ * Пакетное обновление метаданных существующего профиля (см.
+ * UserStateStoreBase.updateProfilesMetadata): только метаданные карточки,
+ * пользовательские поля и updatedAt не затрагиваются.
+ */
+data class ProfileMetadataUpdate(
+    val kinopoiskId: Int,
+    val ratingText: String? = null,
+    val posterUrl: String? = null,
+    val title: String? = null,
+    val type: String? = null,
+    val subtitle: String? = null,
+    val totalEpisodesInSeason: Int? = null,
+    val totalSeasons: Int? = null,
+    val totalEpisodes: Int? = null
+)

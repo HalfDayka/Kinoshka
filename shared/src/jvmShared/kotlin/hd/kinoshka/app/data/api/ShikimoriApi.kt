@@ -18,6 +18,7 @@ import retrofit2.http.Field
 import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.Headers
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
@@ -52,6 +53,21 @@ interface ShikimoriApi {
         @Query("limit") limit: Int = 50,
         // Фильтр жанром режет и ids-выборку (проверено живьём): вернувшиеся id входят
         // в жанр. null — без фильтра (обычный батч кратких объектов).
+        @Query("genre") genre: Int? = null
+    ): List<ShikimoriAnimeItem>
+
+    /**
+     * Свежий вариант [getByIds] для ручного pull-to-refresh библиотеки: запрос идёт
+     * мимо дискового HTTP-кэша OkHttp (Cache-Control: no-cache заставляет сеть
+     * перепроверить/загрузить ответ), а ответ затем сохраняется интерцептором как
+     * обычно. Иначе refresh возвращал бы старые данные из кэша.
+     */
+    @Headers("Cache-Control: no-cache")
+    @GET("api/animes")
+    suspend fun getByIdsFresh(
+        @Query("ids") ids: String,
+        @Query("censored") censored: Boolean = false,
+        @Query("limit") limit: Int = 50,
         @Query("genre") genre: Int? = null
     ): List<ShikimoriAnimeItem>
 

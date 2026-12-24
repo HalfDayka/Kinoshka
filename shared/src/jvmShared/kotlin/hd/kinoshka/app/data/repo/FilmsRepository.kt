@@ -177,15 +177,25 @@ class FilmsRepository(private val api: KinopoiskApi) {
         return loaded
     }
 
-    suspend fun details(id: Int): FilmDetails {
-        detailsCache.get(id)?.let { return it }
+    /**
+     * [forceRefresh] = true (ручной pull-to-refresh библиотеки) пропускает
+     * in-memory-чтение кэша и идёт в API; свежий результат кладётся в кэш.
+     * При ошибке сети исключение пробрасывается, старый кэш не затирается.
+     */
+    suspend fun details(id: Int, forceRefresh: Boolean = false): FilmDetails {
+        if (!forceRefresh) detailsCache.get(id)?.let { return it }
         val loaded = api.details(id)
         detailsCache.put(id, loaded)
         return loaded
     }
 
-    suspend fun seasons(id: Int): List<SeasonItem> {
-        seasonsCache.get(id)?.let { return it }
+    /**
+     * [forceRefresh] = true (ручной pull-to-refresh библиотеки) пропускает
+     * in-memory-чтение кэша и идёт в API; свежий результат кладётся в кэш.
+     * При ошибке сети исключение пробрасывается, старый кэш не затирается.
+     */
+    suspend fun seasons(id: Int, forceRefresh: Boolean = false): List<SeasonItem> {
+        if (!forceRefresh) seasonsCache.get(id)?.let { return it }
         // SeasonsCard рисует items(seasons, key = { it.number }); number — non-null Int со
         // значением по умолчанию 0, поэтому два битых элемента дают одинаковый ключ -> краш.
         // Фильтровать number > 0 НЕЛЬЗЯ: сезон 0 у Kinopoisk — это спешлы, их потеря испортит

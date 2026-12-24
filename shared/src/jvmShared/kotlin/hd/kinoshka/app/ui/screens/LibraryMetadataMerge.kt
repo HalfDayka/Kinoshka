@@ -1,9 +1,11 @@
 package hd.kinoshka.app.ui.screens
 
 import hd.kinoshka.app.data.local.LibraryGroupType
+import hd.kinoshka.app.data.local.ProfileMetadataUpdate
 import hd.kinoshka.app.data.local.SeasonSummary
 import hd.kinoshka.app.data.local.ShikimoriAnimeCache
 import hd.kinoshka.app.data.local.ShikimoriRatesSnapshot
+import hd.kinoshka.app.data.local.UserFilmProfile
 import hd.kinoshka.app.data.model.ANIME_ID_OFFSET
 import hd.kinoshka.app.data.model.FilmDetails
 import hd.kinoshka.app.data.model.SeasonItem
@@ -11,6 +13,8 @@ import hd.kinoshka.app.data.model.ShikimoriAnimeDetails
 import hd.kinoshka.app.data.model.ShikimoriAnimeItem
 import hd.kinoshka.app.data.model.upgradeShikimoriImageUrl
 import hd.kinoshka.app.data.source.HentaiStreamResolver
+import retrofit2.HttpException
+import java.io.IOException
 import java.util.Calendar
 import java.util.Locale
 
@@ -163,6 +167,34 @@ fun ShikimoriAnimeItem.toAnimeCacheEntry(
 }
 
 /**
+ * Объединяет свежую запись с уже проверенными (`metaChecked == true`) метаданными из [prev]:
+ * вердикт 18+ освежает только `isAdult` и `genreChecked`, а все метаданные
+ * (`name/russian/posterUrl/episodes/episodesAired/kind/score/status/year`), `metaChecked`
+ * и `savedAtMs` сохраняются из [prev]. Это защищает свежие метаданные ручного refresh от
+ * перезаписи старым кратким батчем/старыми details фоновой добивки вердиктов.
+ *
+ * Если [prev] нет или его метаданные ещё не сверялись (`metaChecked == false`), возвращается
+ * [fresh] с подставленными `isAdult`/`genreChecked` — прежнее поведение заполнения кэша.
+ * Если `shikimoriId` у [prev] отличается от [fresh], он нормализуется по [fresh].
+ */
+fun mergeAdultVerdictCacheEntry(
+    prev: ShikimoriAnimeCache?,
+    fresh: ShikimoriAnimeCache,
+    isAdult: Boolean?,
+    genreChecked: Boolean
+): ShikimoriAnimeCache {
+    if (prev != null && prev.metaChecked) {
+        val base = if (prev.shikimoriId == fresh.shikimoriId) {
+            prev
+        } else {
+            prev.copy(shikimoriId = fresh.shikimoriId)
+        }
+        return base.copy(isAdult = isAdult, genreChecked = genreChecked)
+    }
+    return fresh.copy(isAdult = isAdult, genreChecked = genreChecked)
+}
+
+/**
  * Эффективный кэш аниме для сборки библиотеки с учётом дискового снапшота рейтов.
  * Если снапшот новее локальной записи (entry == null или snapshot.savedAtMs > entry.savedAtMs),
  * поля anime из снапшота накатываются через [toAnimeCacheEntry] (fallback на локальную
@@ -304,11 +336,15 @@ fun LibraryUiItem.mergeSeasonSummary(summary: SeasonSummary?): LibraryUiItem {
  * - episodesAired: свежее значение (включая 0), иначе прежнее;
  * - animeKind/releaseStatus/releaseYear/ratingText (score) — свежие непустые значения;
  *   [includeRating] = false сохраняет рейтинг из свежего detailsCache (он авторитетнее);
- * - posterUrl — только если у элемента постера нет (свежий detailsCache-постер приходит из mergeDetailsMetadata).
+ * - posterUrl — только если у элемента постера нет (свежий detailsCache-постер приходит из mergeDetailsMetadata);
+ * - [includeDisplayMetadata] = true (detailsCache отсутствует — кэш Shikimori единственный
+ *   источник отображаемых метаданных) дополнительно освежает title (russian ?: name),
+ *   subtitle (name) и posterUrl даже поверх непустых старых значений.
  */
 fun LibraryUiItem.mergeAnimeCache(
     cache: ShikimoriAnimeCache,
-    includeRating: Boolean = true
+    includeRating: Boolean = true,
+    includeDisplayMetadata: Boolean = false
 ): LibraryUiItem {
     if (kinopoiskId < ANIME_ID_OFFSET) return this
     val freshEpisodes = cache.episodes?.takeIf { it > 0 }
@@ -321,9 +357,17 @@ fun LibraryUiItem.mergeAnimeCache(
         aired != null && (totalEpisodes ?: 0) < aired -> aired
         else -> totalEpisodes
     }
+    val freshPoster = cache.posterUrl?.takeIf { it.isNotBlank() }
+    val freshRussian = cache.russian?.takeIf { it.isNotBlank() }
+    val freshName = cache.name?.takeIf { it.isNotBlank() }
     return copy(
-        posterUrl = posterUrl?.takeIf { it.isNotBlank() }
-            ?: cache.posterUrl?.takeIf { it.isNotBlank() },
+        title = if (includeDisplayMetadata) freshRussian ?: freshName ?: title else title,
+        subtitle = if (includeDisplayMetadata) freshName ?: subtitle else subtitle,
+        posterUrl = if (includeDisplayMetadata) {
+            freshPoster ?: posterUrl
+        } else {
+            posterUrl?.takeIf { it.isNotBlank() } ?: freshPoster
+        },
         totalEpisodes = total,
         episodesAired = aired,
         animeKind = cache.kind?.trim()?.takeIf { it.isNotEmpty() } ?: animeKind,
@@ -335,6 +379,257 @@ fun LibraryUiItem.mergeAnimeCache(
             ratingText
         }
     )
+}
+
+/**
+ * План ручного обновления метаданных библиотеки: kp-id аниме (с Shikimori offset)
+ * и kp-id кино/сериалов (без offset). [animeShikimoriIds] — сырые id Shikimori.
+ */
+data class LibraryRefreshPlan(
+    val animeKpIds: List<Int> = emptyList(),
+    val filmKpIds: List<Int> = emptyList()
+) {
+    val animeShikimoriIds: List<Int>
+        get() = animeKpIds.mapNotNull { kpId ->
+            (kpId - ANIME_ID_OFFSET).takeIf { it > 0 }
+        }
+
+    val isEmpty: Boolean
+        get() = animeKpIds.isEmpty() && filmKpIds.isEmpty()
+}
+
+/**
+ * Разбивает id библиотеки по источникам (история, профили, Shikimori-рейты) на
+ * аниме (>= ANIME_ID_OFFSET) и кино/сериалы (0 < id < ANIME_ID_OFFSET). Сырые
+ * Shikimori id (targetId / anime.id) переводятся в kp-id offset'ом. Дубли и
+ * невалидные id (<=0) отбрасываются, результат отсортирован.
+ */
+fun splitLibraryRefreshIds(
+    historyIds: Collection<Int>,
+    profileIds: Collection<Int>,
+    shikimoriRateIds: Collection<Int>
+): LibraryRefreshPlan {
+    val anime = sortedSetOf<Int>()
+    val films = sortedSetOf<Int>()
+    fun addKpId(id: Int) {
+        when {
+            id <= 0 -> Unit
+            id >= ANIME_ID_OFFSET -> anime.add(id)
+            else -> films.add(id)
+        }
+    }
+    historyIds.forEach(::addKpId)
+    profileIds.forEach(::addKpId)
+    shikimoriRateIds.forEach { rawId ->
+        if (rawId > 0 && rawId < ANIME_ID_OFFSET) anime.add(rawId + ANIME_ID_OFFSET)
+    }
+    return LibraryRefreshPlan(animeKpIds = anime.toList(), filmKpIds = films.toList())
+}
+
+/**
+ * Свежие записи Shikimori-кэша из краткого батча для ручного refresh библиотеки.
+ * Поля берутся из свежего item с fallback на prev (null/пустые/0-семантика не
+ * затирают старые значения). Adult/genre-флаги не выдумываются: isAdult строго
+ * наследуется из prev (как в ensureLibraryAnimeMeta), genreChecked — из prev
+ * (дефолт false), metaChecked=true, savedAtMs=nowMs.
+ */
+fun buildAnimeCacheRefreshEntries(
+    briefById: Map<Int, ShikimoriAnimeItem>,
+    prevCache: Map<Int, ShikimoriAnimeCache>,
+    nowMs: Long = System.currentTimeMillis()
+): List<ShikimoriAnimeCache> {
+    val result = ArrayList<ShikimoriAnimeCache>(briefById.size)
+    for ((id, item) in briefById) {
+        if (id <= 0) continue
+        val prev = prevCache[id]
+        val baseEntry = item.toAnimeCacheEntry(prev = prev, nowMs = nowMs)
+        val normalized = if (baseEntry.shikimoriId == id) baseEntry else baseEntry.copy(shikimoriId = id)
+        val freshName = item.name?.takeIf { it.isNotBlank() }
+        val freshRussian = item.russian?.takeIf { it.isNotBlank() }
+        val freshKind = item.kind?.takeIf { it.isNotBlank() }
+        val freshStatus = item.status?.takeIf { it.isNotBlank() }
+        val freshScore = item.score?.trim()?.takeIf { raw ->
+            raw.isNotEmpty() && (raw.toDoubleOrNull() ?: 1.0) > 0.0
+        }
+        val freshEpisodes = item.episodes?.takeIf { it > 0 }
+        val freshAired = when {
+            item.episodesAired == null -> null
+            item.episodesAired == 0 && (prev?.episodesAired ?: 0) > 0 -> null
+            item.episodesAired >= 0 -> item.episodesAired
+            else -> null
+        }
+        val entry = normalized.copy(
+            name = freshName ?: prev?.name ?: normalized.name,
+            russian = freshRussian ?: prev?.russian ?: normalized.russian,
+            posterUrl = normalized.posterUrl?.takeIf { it.isNotBlank() } ?: prev?.posterUrl,
+            episodes = freshEpisodes ?: prev?.episodes ?: normalized.episodes,
+            episodesAired = freshAired ?: prev?.episodesAired ?: normalized.episodesAired,
+            kind = freshKind ?: prev?.kind ?: normalized.kind,
+            score = freshScore ?: prev?.score ?: normalized.score,
+            status = freshStatus ?: prev?.status ?: normalized.status,
+            year = normalized.year?.takeIf { it > 0 } ?: prev?.year,
+            isAdult = prev?.isAdult,
+            genreChecked = prev?.genreChecked ?: false,
+            savedAtMs = nowMs,
+            metaChecked = true
+        )
+        result.add(entry)
+    }
+    return result
+}
+
+/**
+ * Обновления метаданных профилей из свежих записей Shikimori-кэша. Пользовательские
+ * поля не входят; type/subtitle/season-totals не задаются (null не затирает старые).
+ */
+fun buildAnimeProfileMetadataUpdates(
+    entries: Collection<ShikimoriAnimeCache>
+): List<ProfileMetadataUpdate> {
+    val result = ArrayList<ProfileMetadataUpdate>(entries.size)
+    for (entry in entries) {
+        if (entry.shikimoriId <= 0) continue
+        val title = entry.russian?.takeIf { it.isNotBlank() }
+            ?: entry.name?.takeIf { it.isNotBlank() }
+        val posterUrl = entry.posterUrl?.takeIf { it.isNotBlank() }
+        val ratingText = entry.score?.trim()?.takeIf { it.isNotEmpty() }
+        val totalEpisodes = resolveAnimeTotalEpisodes(entry.episodes, entry.episodesAired)
+        if (title == null && posterUrl == null && ratingText == null && totalEpisodes == null) continue
+        result.add(
+            ProfileMetadataUpdate(
+                kinopoiskId = entry.shikimoriId + ANIME_ID_OFFSET,
+                ratingText = ratingText,
+                posterUrl = posterUrl,
+                title = title,
+                totalEpisodes = totalEpisodes
+            )
+        )
+    }
+    return result
+}
+
+/**
+ * Обновление метаданных профиля кино/сериала из свежих деталей КП и сводки сезонов.
+ * null — невалидный id. Null-поля не затирают существующие значения (семантика store).
+ */
+fun buildFilmProfileMetadataUpdate(
+    kinopoiskId: Int,
+    details: FilmDetails,
+    seasonSummary: SeasonSummary?
+): ProfileMetadataUpdate? {
+    if (kinopoiskId <= 0) return null
+    val title = details.nameRu?.takeIf { it.isNotBlank() }
+        ?: details.nameOriginal?.takeIf { it.isNotBlank() }
+        ?: details.nameEn?.takeIf { it.isNotBlank() }
+    val posterUrl = details.posterUrl?.takeIf { it.isNotBlank() }
+        ?: details.posterUrlPreview?.takeIf { it.isNotBlank() }
+    val ratingText = details.ratingKinopoisk
+        ?.takeIf { it.isFinite() && it > 0.0 }
+        ?.let { "%.1f".format(Locale.US, it) }
+    return ProfileMetadataUpdate(
+        kinopoiskId = kinopoiskId,
+        ratingText = ratingText,
+        posterUrl = posterUrl,
+        title = title,
+        type = details.normalizedLibraryType(),
+        subtitle = details.libraryYear()?.toString(),
+        totalEpisodesInSeason = seasonSummary?.totalEpisodesInSeason?.takeIf { it > 0 },
+        totalSeasons = seasonSummary?.totalSeasons?.takeIf { it > 0 },
+        totalEpisodes = seasonSummary?.totalEpisodes?.takeIf { it > 0 }
+    )
+}
+
+/**
+ * Нужно ли тянуть сезоны КП для тайтла: сериал по свежим деталям, либо существующая
+ * плитка/профиль явно сериальные (legacy type=null с сезонами/сериями тоже сериал).
+ */
+fun shouldRefreshSeasons(
+    details: FilmDetails,
+    existingItem: LibraryUiItem?,
+    existingProfile: UserFilmProfile?
+): Boolean {
+    if (details.isSeriesDetails()) return true
+    if (existingItem?.isSeriesLibraryItem() == true) return true
+    if (existingProfile != null) {
+        val profileType = existingProfile.type.normalizedFilmType()
+        if (profileType in LIBRARY_SERIES_TYPES) return true
+        if (profileType.isNullOrBlank() &&
+            ((existingProfile.totalSeasons ?: 0) > 0 || (existingProfile.totalEpisodes ?: 0) > 1)
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
+/**
+ * Освежает старый detailsCache аниме свежим Shikimori-кэшем (перед buildLibraryItems,
+ * чтобы details не перебивал свежие поля кэша). Остальные поля и старые значения при
+ * пустом/неизвестном кэше сохраняются. Для не-аниме id — no-op.
+ */
+fun FilmDetails.mergeFreshAnimeCache(cache: ShikimoriAnimeCache): FilmDetails {
+    if (kinopoiskId < ANIME_ID_OFFSET) return this
+    val freshRussian = cache.russian?.takeIf { it.isNotBlank() }
+    val freshName = cache.name?.takeIf { it.isNotBlank() }
+    val freshTitle = freshRussian ?: freshName
+    val freshPoster = cache.posterUrl?.takeIf { it.isNotBlank() }
+    val freshRating = cache.score?.trim()?.toDoubleOrNull()
+        ?.takeIf { it.isFinite() && it > 0.0 }
+    val freshYear = cache.year?.takeIf { it > 0 }
+    val freshStatus = cache.status?.trim()?.lowercase(Locale.US)
+        ?.takeIf { it == "anons" || it == "ongoing" || it == "released" }
+    val mappedType = when (cache.kind?.trim()?.lowercase(Locale.US)) {
+        "movie" -> "FILM"
+        "tv", "ova", "ona", "special", "tv_special", "music" -> "TV_SERIES"
+        else -> null
+    }
+    return copy(
+        nameRu = freshTitle ?: nameRu,
+        nameOriginal = freshName ?: nameOriginal,
+        posterUrl = freshPoster ?: posterUrl,
+        posterUrlPreview = freshPoster ?: posterUrlPreview,
+        ratingKinopoisk = freshRating ?: ratingKinopoisk,
+        year = freshYear ?: year,
+        startYear = freshYear ?: startYear,
+        productionStatus = freshStatus ?: productionStatus,
+        type = mappedType ?: type,
+        serial = mappedType?.let { it == "TV_SERIES" } ?: serial,
+        completed = when (freshStatus) {
+            "released" -> true
+            "ongoing", "anons" -> false
+            else -> completed
+        }
+    )
+}
+
+/** Исчерпан дневной лимит запросов Кинопоиска (HTTP 402). */
+fun isKinopoiskDailyLimitError(error: Throwable): Boolean =
+    (error as? HttpException)?.code() == 402
+
+/** Временная сетевая/серверная ошибка Кинопоиска: IOException, 408, 429 или 5xx. */
+fun isTransientKinopoiskError(error: Throwable): Boolean {
+    if (error is IOException) return true
+    val code = (error as? HttpException)?.code() ?: return false
+    return code == 408 || code == 429 || code >= 500
+}
+
+/** Потокобезопасный гейт одного активного refreshLibrary(). */
+class LibraryRefreshGate {
+    private var active = false
+
+    @Synchronized
+    fun tryEnter(): Boolean {
+        if (active) return false
+        active = true
+        return true
+    }
+
+    @Synchronized
+    fun leave() {
+        active = false
+    }
+
+    @Synchronized
+    fun isActive(): Boolean = active
 }
 
 /** Свежий календарь Shikimori: nextEpisodeAt/episodesAired/total поверх кэша. */

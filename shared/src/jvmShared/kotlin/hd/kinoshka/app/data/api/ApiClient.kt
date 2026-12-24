@@ -11,6 +11,39 @@ import retrofit2.converter.gson.GsonConverterFactory
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+/**
+ * GET-пути Shikimori, которые безопасно кэшировать на диск (публичный каталог).
+ * Пользовательские данные (rates, whoami) и oauth — только сеть, иначе повторный
+ * старт показывал бы чужие/протухшие списки. Без этих заголовков OkHttp-выдача
+ * Shikimori не кэшировалась вообще — каждый рестарт бил ~16 запросами заново.
+ */
+private fun shikimoriCacheMaxAge(path: String): Long? {
+    val p = path.trimStart('/')
+    return when {
+        p.startsWith("api/animes") || p == "api/genres" -> 24L * 60L * 60L
+        p == "api/calendar" || p == "api/topics" -> 15L * 60L
+        p.startsWith("api/comments") -> 2L * 60L
+        p.startsWith("api/characters") -> 24L * 60L * 60L
+        else -> null
+    }
+}
+
+/**
+ * Cache-Control для GET-запроса Shikimori [path] (encodedPath).
+ *
+ * Явный Cache-Control вызывающей стороны (например `no-cache` у
+ * [ShikimoriApi.getByIdsFresh] для ручного refresh) уважается и возвращается как
+ * есть — иначе интерцептор перезаписал бы его на `public, max-age=...` и свежий
+ * запрос ушёл бы в дисковый кэш вместо сети. Если заголовка нет — для кэшируемых
+ * путей выставляем прежний `public, max-age=<age>`, для остальных null (запрос
+ * идёт без изменений и без кэширования).
+ */
+fun shikimoriRequestCacheControl(path: String, incomingCacheControl: String?): String? {
+    if (!incomingCacheControl.isNullOrBlank()) return incomingCacheControl
+    val maxAge = shikimoriCacheMaxAge(path) ?: return null
+    return "public, max-age=$maxAge"
+}
+
 object ApiClient {
     @Volatile
     private var kinopoiskApiInstance: KinopoiskApi? = null
@@ -258,23 +291,6 @@ object ApiClient {
             .create(KinopoiskApi::class.java)
     }
 
-    /**
-     * GET-пути Shikimori, которые безопасно кэшировать на диск (публичный каталог).
-     * Пользовательские данные (rates, whoami) и oauth — только сеть, иначе повторный
-     * старт показывал бы чужие/протухшие списки. Без этих заголовков OkHttp-выдача
-     * Shikimori не кэшировалась вообще — каждый рестарт бил ~16 запросами заново.
-     */
-    private fun shikimoriCacheMaxAge(path: String): Long? {
-        val p = path.trimStart('/')
-        return when {
-            p.startsWith("api/animes") || p == "api/genres" -> 24L * 60L * 60L
-            p == "api/calendar" || p == "api/topics" -> 15L * 60L
-            p.startsWith("api/comments") -> 2L * 60L
-            p.startsWith("api/characters") -> 24L * 60L * 60L
-            else -> null
-        }
-    }
-
     private fun buildShikimoriApi(cacheDir: File): ShikimoriApi {
         val cacheSizeBytes = 50L * 1024L * 1024L
         val cache = Cache(cacheDir.resolve("http_shikimori_cache"), cacheSizeBytes)
@@ -284,9 +300,12 @@ object ApiClient {
             if (!request.method.equals("GET", ignoreCase = true)) {
                 return@Interceptor chain.proceed(request)
             }
-            val maxAge = shikimoriCacheMaxAge(request.url.encodedPath) ?: return@Interceptor chain.proceed(request)
+            val cacheControl = shikimoriRequestCacheControl(
+                path = request.url.encodedPath,
+                incomingCacheControl = request.header("Cache-Control")
+            ) ?: return@Interceptor chain.proceed(request)
             val cachedRequest: Request = request.newBuilder()
-                .header("Cache-Control", "public, max-age=$maxAge")
+                .header("Cache-Control", cacheControl)
                 .build()
             chain.proceed(cachedRequest)
         }
@@ -294,6 +313,8 @@ object ApiClient {
         val shikimoriCacheResponseInterceptor = Interceptor { chain ->
             val request = chain.request()
             val response = chain.proceed(request)
+            // Ответ всегда сохраняем с public max-age (даже на no-cache запрос
+            // getByIdsFresh): иначе свежий ответ не попал бы в HTTP-кэш.
             val maxAge = if (request.method.equals("GET", ignoreCase = true)) {
                 shikimoriCacheMaxAge(request.url.encodedPath)
             } else null

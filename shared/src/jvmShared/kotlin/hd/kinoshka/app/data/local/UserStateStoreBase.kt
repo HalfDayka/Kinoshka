@@ -592,6 +592,8 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
      * метаданные после открытия карточки. Нет профиля — молча ничего не делаем.
      * Null/пустые строки и неположительные totals — «нет мнения»: существующие значения
      * сохраняются. Возвращает true, если что-то реально изменилось.
+     *
+     * Делегирует в пакетный [updateProfilesMetadata] одним элементом.
      */
     fun updateProfileMetadata(
         kinopoiskId: Int,
@@ -603,45 +605,75 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         totalEpisodesInSeason: Int? = null,
         totalSeasons: Int? = null,
         totalEpisodes: Int? = null
-    ): Boolean = synchronized(BLOB_LOCK) {
-        if (kinopoiskId <= 0) return@synchronized false
-        val current = readProfilesOrNull() ?: return@synchronized false
-        val index = current.indexOfFirst { it.kinopoiskId == kinopoiskId }
-        if (index < 0) return@synchronized false
-        val existing = current[index]
-        val newTitle = title?.takeIf { it.isNotBlank() } ?: existing.title
-        val newPoster = posterUrl?.takeIf { it.isNotBlank() } ?: existing.posterUrl
-        val newRating = ratingText?.takeIf { it.isNotBlank() } ?: existing.ratingText
-        val newType = type?.takeIf { it.isNotBlank() } ?: existing.type
-        val newSubtitle = subtitle?.takeIf { it.isNotBlank() } ?: existing.subtitle
-        val newTotalInSeason = totalEpisodesInSeason?.takeIf { it > 0 } ?: existing.totalEpisodesInSeason
-        val newTotalSeasons = totalSeasons?.takeIf { it > 0 } ?: existing.totalSeasons
-        val newTotalEpisodes = totalEpisodes?.takeIf { it > 0 } ?: existing.totalEpisodes
-        if (newTitle == existing.title &&
-            newPoster == existing.posterUrl &&
-            newRating == existing.ratingText &&
-            newType == existing.type &&
-            newSubtitle == existing.subtitle &&
-            newTotalInSeason == existing.totalEpisodesInSeason &&
-            newTotalSeasons == existing.totalSeasons &&
-            newTotalEpisodes == existing.totalEpisodes
-        ) {
-            return@synchronized false
-        }
-        val updated = current.toMutableList()
-        updated[index] = existing.copy(
-            title = newTitle,
-            posterUrl = newPoster,
-            ratingText = newRating,
-            type = newType,
-            subtitle = newSubtitle,
-            totalEpisodesInSeason = newTotalInSeason,
-            totalSeasons = newTotalSeasons,
-            totalEpisodes = newTotalEpisodes
-            // updatedAt/status/userRating/note/watched*/isRussian/importSource — намеренно не трогаем.
+    ): Boolean = updateProfilesMetadata(
+        listOf(
+            ProfileMetadataUpdate(
+                kinopoiskId = kinopoiskId,
+                ratingText = ratingText,
+                posterUrl = posterUrl,
+                title = title,
+                type = type,
+                subtitle = subtitle,
+                totalEpisodesInSeason = totalEpisodesInSeason,
+                totalSeasons = totalSeasons,
+                totalEpisodes = totalEpisodes
+            )
         )
-        writeProfiles(updated)
-        true
+    ) > 0
+
+    /**
+     * Пакетное обновление метаданных существующих профилей (см. [updateProfileMetadata]):
+     * одно чтение и не более одной записи блоба на весь батч. Отсутствующие профили не
+     * создаются, невалидные id (<= 0) игнорируются, при дублях id побеждает последний.
+     * Null/пустые строки и неположительные totals не затирают существующие значения;
+     * updatedAt, status, watched*, userRating, note, isRussian и importSource не трогаются.
+     * Возвращает число реально изменённых профилей. Битый блоб не перезаписывается.
+     */
+    fun updateProfilesMetadata(updates: Collection<ProfileMetadataUpdate>): Int = synchronized(BLOB_LOCK) {
+        if (updates.isEmpty()) return@synchronized 0
+        val updatesById = LinkedHashMap<Int, ProfileMetadataUpdate>()
+        for (update in updates) {
+            if (update.kinopoiskId > 0) updatesById[update.kinopoiskId] = update
+        }
+        if (updatesById.isEmpty()) return@synchronized 0
+        val current = readProfilesOrNull() ?: return@synchronized 0
+        var changed = 0
+        val updated = current.map { existing ->
+            val update = updatesById[existing.kinopoiskId] ?: return@map existing
+            val newTitle = update.title?.takeIf { it.isNotBlank() } ?: existing.title
+            val newPoster = update.posterUrl?.takeIf { it.isNotBlank() } ?: existing.posterUrl
+            val newRating = update.ratingText?.takeIf { it.isNotBlank() } ?: existing.ratingText
+            val newType = update.type?.takeIf { it.isNotBlank() } ?: existing.type
+            val newSubtitle = update.subtitle?.takeIf { it.isNotBlank() } ?: existing.subtitle
+            val newTotalInSeason = update.totalEpisodesInSeason?.takeIf { it > 0 } ?: existing.totalEpisodesInSeason
+            val newTotalSeasons = update.totalSeasons?.takeIf { it > 0 } ?: existing.totalSeasons
+            val newTotalEpisodes = update.totalEpisodes?.takeIf { it > 0 } ?: existing.totalEpisodes
+            if (newTitle == existing.title &&
+                newPoster == existing.posterUrl &&
+                newRating == existing.ratingText &&
+                newType == existing.type &&
+                newSubtitle == existing.subtitle &&
+                newTotalInSeason == existing.totalEpisodesInSeason &&
+                newTotalSeasons == existing.totalSeasons &&
+                newTotalEpisodes == existing.totalEpisodes
+            ) {
+                return@map existing
+            }
+            changed++
+            existing.copy(
+                title = newTitle,
+                posterUrl = newPoster,
+                ratingText = newRating,
+                type = newType,
+                subtitle = newSubtitle,
+                totalEpisodesInSeason = newTotalInSeason,
+                totalSeasons = newTotalSeasons,
+                totalEpisodes = newTotalEpisodes
+                // updatedAt/status/userRating/note/watched*/isRussian/importSource — намеренно не трогаем.
+            )
+        }
+        if (changed > 0) writeProfiles(updated)
+        changed
     }
 
     fun getLibrarySortType(): LibrarySortType {
@@ -2427,6 +2459,22 @@ open class UserStateStoreBase(private val prefs: KinoPrefs) {
         if (id <= 0) return
         synchronized(BLOB_LOCK) {
             prefs.putString(detailsCacheKeyPrefix + id, gson.toJson(details)).apply()
+        }
+    }
+
+    /**
+     * Пакетное сохранение дискового кэша карточек: одна синхронизация и один apply()
+     * на все валидные записи (id > 0). Невалидные id игнорируются; если валидных нет —
+     * ничего не пишем.
+     */
+    fun saveDetailsCaches(entries: Map<Int, FilmDetails>) {
+        val valid = entries.filterKeys { it > 0 }
+        if (valid.isEmpty()) return
+        synchronized(BLOB_LOCK) {
+            for ((id, details) in valid) {
+                prefs.putString(detailsCacheKeyPrefix + id, gson.toJson(details))
+            }
+            prefs.apply()
         }
     }
 

@@ -195,15 +195,25 @@ class AnimeRepository(
      * Батч кратких объектов (до 50 id одним запросом) для фоновых проходов.
      * Пустой ответ / несовпадение — не ошибка парсинга, а сигнал вызывающей стороне
      * добить поштучно: сервер может порезать ids или ответить обобщённым списком.
+     *
+     * [forceRefresh] = true (ручной pull-to-refresh библиотеки) идёт через
+     * [ShikimoriApi.getByIdsFresh] с Cache-Control: no-cache — мимо дискового
+     * HTTP-кэша, чтобы получить свежие метаданные с сервера.
      */
     suspend fun animesByIds(
         ids: List<Int>,
-        genre: Int? = null
+        genre: Int? = null,
+        forceRefresh: Boolean = false
     ): List<hd.kinoshka.app.data.model.ShikimoriAnimeItem> {
         val chunk = ids.distinct().take(50)
         if (chunk.isEmpty()) return emptyList()
         return runCatching {
-            api.getByIds(ids = chunk.joinToString(","), limit = chunk.size, censored = false, genre = genre)
+            val idsParam = chunk.joinToString(",")
+            if (forceRefresh) {
+                api.getByIdsFresh(ids = idsParam, limit = chunk.size, censored = false, genre = genre)
+            } else {
+                api.getByIds(ids = idsParam, limit = chunk.size, censored = false, genre = genre)
+            }
         }.getOrDefault(emptyList())
     }
 

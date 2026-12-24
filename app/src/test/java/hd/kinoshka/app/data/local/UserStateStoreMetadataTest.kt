@@ -1,6 +1,7 @@
 package hd.kinoshka.app.data.local
 
 import android.content.SharedPreferences
+import hd.kinoshka.app.data.model.FilmDetails
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -223,6 +224,178 @@ class UserStateStoreMetadataTest {
         assertFalse(store.updateProfileMetadata(999, ratingText = "8.0"))
         assertFalse(store.updateProfileMetadata(0, ratingText = "8.0"))
         assertNull(store.getProfile(999))
+    }
+
+    @Test
+    fun `updateProfilesMetadata updates several existing profiles in one batch`() {
+        val store = newStore()
+        store.addProfilesIfAbsent(
+            listOf(
+                profile(43).copy(importSource = "anixart", updatedAt = 111L),
+                profile(44).copy(updatedAt = 222L),
+                profile(45).copy(updatedAt = 333L)
+            )
+        )
+
+        val batch = listOf(
+            ProfileMetadataUpdate(
+                kinopoiskId = 43,
+                ratingText = "8.1",
+                posterUrl = "https://kp/43.jpg",
+                title = "Новое 43",
+                type = "TV_SERIES",
+                subtitle = "2022",
+                totalEpisodesInSeason = 12,
+                totalSeasons = 2,
+                totalEpisodes = 24
+            ),
+            ProfileMetadataUpdate(
+                kinopoiskId = 44,
+                subtitle = "2020",
+                posterUrl = "https://kp/44.jpg"
+            ),
+            // Отсутствующий профиль не создаётся и не считается изменённым.
+            ProfileMetadataUpdate(kinopoiskId = 999, title = "Призрак")
+        )
+        assertEquals(2, store.updateProfilesMetadata(batch))
+        // Повтор того же батча — ничего не изменилось.
+        assertEquals(0, store.updateProfilesMetadata(batch))
+
+        val p43 = store.getProfile(43)!!
+        assertEquals("Новое 43", p43.title)
+        assertEquals("8.1", p43.ratingText)
+        assertEquals("https://kp/43.jpg", p43.posterUrl)
+        assertEquals("TV_SERIES", p43.type)
+        assertEquals("2022", p43.subtitle)
+        assertEquals(12, p43.totalEpisodesInSeason)
+        assertEquals(2, p43.totalSeasons)
+        assertEquals(24, p43.totalEpisodes)
+        // Пользовательские поля/время/провенанс не тронуты.
+        assertEquals(111L, p43.updatedAt)
+        assertEquals(UserFilmStatus.WATCHING, p43.status)
+        assertEquals(8, p43.userRating)
+        assertEquals("заметка пользователя", p43.note)
+        assertEquals(1, p43.watchedSeasons)
+        assertEquals(3, p43.watchedEpisodes)
+        assertEquals(true, p43.isRussian)
+        assertEquals("anixart", p43.importSource)
+
+        val p44 = store.getProfile(44)!!
+        assertEquals("Старое название", p44.title)
+        assertEquals("2020", p44.subtitle)
+        assertEquals("https://kp/44.jpg", p44.posterUrl)
+        assertEquals("5.0", p44.ratingText)
+        assertEquals(222L, p44.updatedAt)
+        assertEquals(8, p44.userRating)
+
+        val p45 = store.getProfile(45)!!
+        assertEquals("Старое название", p45.title)
+        assertEquals(333L, p45.updatedAt)
+
+        assertNull(store.getProfile(999))
+    }
+
+    @Test
+    fun `updateProfilesMetadata ignores blank null non-positive values and last duplicate wins`() {
+        val store = newStore()
+        store.addProfilesIfAbsent(listOf(profile(43)))
+        assertEquals(
+            1,
+            store.updateProfilesMetadata(
+                listOf(
+                    ProfileMetadataUpdate(
+                        kinopoiskId = 43,
+                        ratingText = "8.4",
+                        posterUrl = "https://kp/43.jpg",
+                        title = "Новое",
+                        type = "TV_SERIES",
+                        subtitle = "2021",
+                        totalEpisodesInSeason = 10,
+                        totalSeasons = 2,
+                        totalEpisodes = 20
+                    )
+                )
+            )
+        )
+        assertEquals(
+            0,
+            store.updateProfilesMetadata(
+                listOf(
+                    ProfileMetadataUpdate(
+                        kinopoiskId = 43,
+                        ratingText = "   ",
+                        posterUrl = "",
+                        title = null,
+                        type = " ",
+                        subtitle = null,
+                        totalEpisodesInSeason = 0,
+                        totalSeasons = -1,
+                        totalEpisodes = 0
+                    ),
+                    ProfileMetadataUpdate(kinopoiskId = 0, title = "Ноль"),
+                    ProfileMetadataUpdate(kinopoiskId = -7, title = "Минус")
+                )
+            )
+        )
+        val preserved = store.getProfile(43)!!
+        assertEquals("Новое", preserved.title)
+        assertEquals("8.4", preserved.ratingText)
+        assertEquals("https://kp/43.jpg", preserved.posterUrl)
+        assertEquals("TV_SERIES", preserved.type)
+        assertEquals("2021", preserved.subtitle)
+        assertEquals(10, preserved.totalEpisodesInSeason)
+        assertEquals(2, preserved.totalSeasons)
+        assertEquals(20, preserved.totalEpisodes)
+
+        // Дубли id: побеждает последний.
+        assertEquals(
+            1,
+            store.updateProfilesMetadata(
+                listOf(
+                    ProfileMetadataUpdate(kinopoiskId = 43, title = "Первый", ratingText = "1.0"),
+                    ProfileMetadataUpdate(kinopoiskId = 43, title = "Последний", ratingText = "9.9")
+                )
+            )
+        )
+        val last = store.getProfile(43)!!
+        assertEquals("Последний", last.title)
+        assertEquals("9.9", last.ratingText)
+        assertEquals("2021", last.subtitle)
+    }
+
+    @Test
+    fun `updateProfilesMetadata does not overwrite corrupted profiles blob`() {
+        val prefs = InMemorySharedPreferences()
+        val store = UserStateStoreBase(KinoPrefs(prefs))
+        prefs.edit().putString("profiles_json", "{broken").commit()
+
+        val changed = store.updateProfilesMetadata(
+            listOf(ProfileMetadataUpdate(kinopoiskId = 43, title = "Новое"))
+        )
+
+        assertEquals(0, changed)
+        assertEquals("{broken", prefs.getString("profiles_json", null))
+    }
+
+    @Test
+    fun `saveDetailsCaches saves valid cards and ignores non-positive ids`() {
+        val store = newStore()
+        val first = FilmDetails(kinopoiskId = 10, nameRu = "Первый")
+        val second = FilmDetails(kinopoiskId = 20, nameRu = "Второй")
+
+        store.saveDetailsCaches(
+            mapOf(
+                10 to first,
+                20 to second,
+                0 to FilmDetails(kinopoiskId = 0, nameRu = "Ноль"),
+                -5 to FilmDetails(kinopoiskId = -5, nameRu = "Минус")
+            )
+        )
+
+        assertEquals(first, store.getDetailsCache(10))
+        assertEquals(second, store.getDetailsCache(20))
+        assertNull(store.getDetailsCache(0))
+        assertNull(store.getDetailsCache(-5))
     }
 
     @Test
