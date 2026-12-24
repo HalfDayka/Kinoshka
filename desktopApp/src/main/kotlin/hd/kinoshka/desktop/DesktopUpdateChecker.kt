@@ -1,5 +1,6 @@
 package hd.kinoshka.desktop
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import hd.kinoshka.app.data.download.ParallelDownloader
@@ -18,16 +19,107 @@ data class DesktopRelease(
     val prerelease: Boolean,
 )
 
+/** Outcome of selecting a desktop release from a GitHub Releases API payload. */
+internal sealed interface GitHubReleaseLookup {
+    data class Update(val release: DesktopRelease) : GitHubReleaseLookup
+    data object UpToDate : GitHubReleaseLookup
+    data class Fallback(val reason: String) : GitHubReleaseLookup
+}
+
 /**
- * Server-driven updater for the PC build. Reads the same updates.json as the
- * Android client, but from the `desktop` / `desktopBeta` sections and downloads
- * the MSI installer.
+ * Updater for the PC build. Checks GitHub Releases first (primary source) and
+ * falls back to the updates.json server manifest (`desktop` / `desktopBeta`
+ * sections) when GitHub is unavailable. Downloads the MSI installer.
  */
 object DesktopUpdateChecker {
     fun check(
         beta: Boolean,
         currentVersion: String = DesktopBuildInfo.versionName,
     ): Result<DesktopRelease?> = runCatching {
+        var githubError: String? = null
+        when (val github = checkGitHub(beta, currentVersion)) {
+            is GitHubAttempt.Resolved -> return@runCatching github.release
+            is GitHubAttempt.Unavailable -> githubError = github.error
+        }
+        checkServer(beta, currentVersion, githubError)
+    }
+
+    /**
+     * Parses a GitHub Releases API response (`/releases` array or `/releases/latest`
+     * object) and picks the newest installable desktop release. Pure and network-free
+     * so it can be unit-tested directly.
+     */
+    internal fun selectGitHubRelease(
+        json: String,
+        beta: Boolean,
+        currentVersion: String,
+    ): GitHubReleaseLookup {
+        val entries = when (val payload = JsonParser.parseString(json)) {
+            is JsonObject -> listOf(payload)
+            is JsonArray -> payload.mapNotNull { it as? JsonObject }
+            else -> error("Некорректный ответ GitHub")
+        }
+        return if (beta) {
+            selectBetaRelease(entries, currentVersion)
+        } else {
+            selectStableRelease(entries, currentVersion)
+        }
+    }
+
+    /** Extracts owner/repo from a GitHub releases URL such as .../owner/repo/releases. */
+    internal fun parseGitHubRepository(releasesUrl: String): Pair<String, String>? {
+        val uri = runCatching { URI(releasesUrl.trim()) }.getOrNull() ?: return null
+        val segments = uri.path.orEmpty().split('/').filter { it.isNotBlank() }
+        val repository = when (uri.host?.lowercase()) {
+            "github.com", "www.github.com" -> {
+                if (segments.size < 2) return null
+                segments[0] to segments[1].removeSuffix(".git")
+            }
+            "api.github.com" -> {
+                val reposIndex = segments.indexOf("repos")
+                if (reposIndex < 0 || segments.size <= reposIndex + 2) return null
+                segments[reposIndex + 1] to segments[reposIndex + 2].removeSuffix(".git")
+            }
+            else -> return null
+        }
+        return repository.takeIf { it.first.isNotBlank() && it.second.isNotBlank() }
+    }
+
+    private sealed interface GitHubAttempt {
+        data class Resolved(val release: DesktopRelease?) : GitHubAttempt
+        data class Unavailable(val error: String) : GitHubAttempt
+    }
+
+    private fun checkGitHub(beta: Boolean, currentVersion: String): GitHubAttempt {
+        val repository = parseGitHubRepository(DesktopBuildInfo.releasesUrl)
+            ?: return GitHubAttempt.Unavailable("GitHub: не удалось разобрать URL релизов")
+        val url = if (beta) {
+            "https://api.github.com/repos/${repository.first}/${repository.second}/releases?per_page=30"
+        } else {
+            "https://api.github.com/repos/${repository.first}/${repository.second}/releases/latest"
+        }
+        val body = try {
+            fetchGitHubJson(url)
+        } catch (e: Exception) {
+            return GitHubAttempt.Unavailable("GitHub: ${e.message ?: e.javaClass.simpleName}")
+        }
+        val lookup = try {
+            selectGitHubRelease(body, beta, currentVersion)
+        } catch (e: Exception) {
+            return GitHubAttempt.Unavailable("GitHub: ${e.message ?: e.javaClass.simpleName}")
+        }
+        return when (lookup) {
+            is GitHubReleaseLookup.Update -> GitHubAttempt.Resolved(lookup.release)
+            GitHubReleaseLookup.UpToDate -> GitHubAttempt.Resolved(null)
+            is GitHubReleaseLookup.Fallback -> GitHubAttempt.Unavailable("GitHub: ${lookup.reason}")
+        }
+    }
+
+    private fun checkServer(
+        beta: Boolean,
+        currentVersion: String,
+        githubError: String?,
+    ): DesktopRelease? {
         val keys = buildList {
             if (beta) {
                 add("desktopBeta")
@@ -36,14 +128,14 @@ object DesktopUpdateChecker {
                 add("desktop")
             }
         }
-        val errors = mutableListOf<String>()
+        val serverErrors = mutableListOf<String>()
         var sawEntry = false
         for (manifestUrl in listOf(
             DesktopBuildInfo.updateServerUrl,
             DesktopBuildInfo.updateServerFallbackUrl,
         )) {
             val manifest = runCatching { fetchJson(manifestUrl) }.getOrElse {
-                errors += "${it.message}"
+                serverErrors += "${it.message}"
                 continue
             }
             for (key in keys) {
@@ -57,7 +149,7 @@ object DesktopUpdateChecker {
                 val absoluteMsi = URI(manifestUrl).resolve(rawMsi).toString()
                 val page = obj.string("pageUrl")
                     ?.let { URI(manifestUrl).resolve(it).toString() }
-                return@runCatching DesktopRelease(
+                return DesktopRelease(
                     versionName = version,
                     msiUrl = absoluteMsi,
                     pageUrl = page,
@@ -68,8 +160,123 @@ object DesktopUpdateChecker {
                 )
             }
         }
-        if (sawEntry) return@runCatching null
-        error(if (errors.isEmpty()) "В манифесте нет desktop-обновления" else errors.joinToString())
+        if (sawEntry) return null
+        val errors = buildList {
+            if (githubError != null) add(githubError)
+            addAll(serverErrors)
+            if (serverErrors.isEmpty()) add("В манифесте нет desktop-обновления")
+        }
+        error(errors.joinToString())
+    }
+
+    private fun selectBetaRelease(
+        entries: List<JsonObject>,
+        currentVersion: String,
+    ): GitHubReleaseLookup {
+        var best: Triple<JsonObject, String, MsiAsset>? = null
+        for (obj in entries) {
+            if (obj.bool("draft")) continue
+            val tag = releaseTag(obj) ?: continue
+            val asset = pickMsiAsset(obj) ?: continue
+            val currentBest = best
+            if (currentBest == null || compareVersions(tag, currentBest.second) > 0) {
+                best = Triple(obj, tag, asset)
+            }
+        }
+        val selected = best ?: return GitHubReleaseLookup.UpToDate
+        if (!isNewer(selected.second, currentVersion)) return GitHubReleaseLookup.UpToDate
+        return GitHubReleaseLookup.Update(
+            desktopRelease(selected.first, selected.second, selected.third)
+        )
+    }
+
+    private fun selectStableRelease(
+        entries: List<JsonObject>,
+        currentVersion: String,
+    ): GitHubReleaseLookup {
+        var best: Pair<JsonObject, String>? = null
+        for (obj in entries) {
+            if (obj.bool("draft") || obj.bool("prerelease")) continue
+            val tag = releaseTag(obj) ?: continue
+            val currentBest = best
+            if (currentBest == null || compareVersions(tag, currentBest.second) > 0) {
+                best = obj to tag
+            }
+        }
+        val (obj, tag) = best
+            ?: return GitHubReleaseLookup.Fallback("нет стабильного релиза")
+        val asset = pickMsiAsset(obj)
+            ?: return GitHubReleaseLookup.Fallback("в релизе $tag нет MSI-установщика")
+        if (!isNewer(tag, currentVersion)) return GitHubReleaseLookup.UpToDate
+        return GitHubReleaseLookup.Update(desktopRelease(obj, tag, asset))
+    }
+
+    private fun releaseTag(obj: JsonObject): String? =
+        obj.string("tag_name")?.let { raw ->
+            val trimmed = raw.trim()
+            if (
+                trimmed.length > 1 &&
+                (trimmed[0] == 'v' || trimmed[0] == 'V') &&
+                trimmed[1].isDigit()
+            ) {
+                trimmed.substring(1)
+            } else {
+                trimmed
+            }
+        }?.takeIf { it.isNotBlank() }
+
+    private fun desktopRelease(
+        obj: JsonObject,
+        tag: String,
+        asset: MsiAsset,
+    ): DesktopRelease = DesktopRelease(
+        versionName = tag,
+        msiUrl = asset.downloadUrl,
+        pageUrl = obj.string("html_url"),
+        changelog = obj.string("body").orEmpty(),
+        sha256 = asset.sha256,
+        sizeBytes = asset.sizeBytes,
+        prerelease = obj.bool("prerelease"),
+    )
+
+    private data class MsiAsset(
+        val downloadUrl: String,
+        val sizeBytes: Long,
+        val sha256: String?,
+    )
+
+    private fun pickMsiAsset(release: JsonObject): MsiAsset? {
+        val assets = release.get("assets")
+            ?.takeIf { it.isJsonArray }
+            ?.asJsonArray
+            ?: return null
+        var best: MsiAsset? = null
+        var bestScore = Int.MIN_VALUE
+        for (element in assets) {
+            val asset = element as? JsonObject ?: continue
+            val name = asset.string("name")?.trim().orEmpty()
+            if (!name.endsWith(".msi", ignoreCase = true)) continue
+            val downloadUrl = asset.string("browser_download_url")?.trim().orEmpty()
+            if (downloadUrl.isEmpty()) continue
+            val score = if (name.contains("Kinoshka", ignoreCase = true)) 2 else 1
+            if (score > bestScore) {
+                bestScore = score
+                best = MsiAsset(
+                    downloadUrl = downloadUrl,
+                    sizeBytes = asset.get("size")
+                        ?.takeIf { it.isJsonPrimitive }
+                        ?.let { runCatching { it.asLong }.getOrNull() }
+                        ?: 0L,
+                    sha256 = asset.string("digest")
+                        ?.trim()
+                        ?.takeIf { it.startsWith("sha256:", ignoreCase = true) }
+                        ?.substringAfter(':')
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() },
+                )
+            }
+        }
+        return best
     }
 
     /** Downloads the MSI to [dir], verifies SHA-256 when present, returns the file. */
@@ -156,8 +363,26 @@ object DesktopUpdateChecker {
         }
     }
 
+    private fun fetchGitHubJson(url: String): String {
+        val connection = URI(url).toURL().openConnection() as HttpURLConnection
+        connection.connectTimeout = 10_000
+        connection.readTimeout = 15_000
+        connection.setRequestProperty("Accept", "application/vnd.github+json")
+        connection.setRequestProperty("Cache-Control", "no-cache")
+        connection.setRequestProperty("User-Agent", "Kinoshka-Desktop/${DesktopBuildInfo.versionName}")
+        try {
+            if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
+            return connection.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     private fun JsonObject.string(name: String): String? =
-        get(name)?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+        get(name)?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+
+    private fun JsonObject.bool(name: String): Boolean =
+        get(name)?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
 
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -173,9 +398,9 @@ object DesktopUpdateChecker {
     }
 
     /** Compares 1.1.10[-beta.N] versions; stable is newer than its beta. */
-    fun isNewer(candidate: String, current: String): Boolean = compare(candidate, current) > 0
+    fun isNewer(candidate: String, current: String): Boolean = compareVersions(candidate, current) > 0
 
-    private fun compare(a: String, b: String): Int {
+    internal fun compareVersions(a: String, b: String): Int {
         fun parse(v: String): Pair<List<Int>, List<Int>?> {
             val clean = v.substringBefore(' ')
             val core = clean.substringBefore('-')

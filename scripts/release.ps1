@@ -38,6 +38,11 @@ try {
         throw "Could not read versionName/versionCode/packageVersion from Gradle files"
     }
 
+    $isPrerelease = $versionName -match '(?i)-(alpha|beta|rc)(?:[.\-]|$|\d)'
+    $channel = if ($isPrerelease) { "prerelease" } else { "stable" }
+    $repo = if ($env:KINO_GITHUB_REPO) { $env:KINO_GITHUB_REPO.Trim() } else { "HalfDayka/Kinoshka" }
+    if (-not $repo) { $repo = "HalfDayka/Kinoshka" }
+
     $dist = Join-Path $root "dist\$versionName"
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
     $gradleArgs = @("--console=plain")
@@ -60,9 +65,13 @@ try {
     )
 
     if (-not $SkipBuild) {
-        Write-Host "== Release APK + MSI =="
-        & .\gradlew.bat ":app:assembleRelease" ":desktopApp:packageMsi" @gradleArgs
-        if ($LASTEXITCODE -ne 0) { throw "Release build failed" }
+        Write-Host "== Release APK =="
+        & .\gradlew.bat ":app:assembleRelease" @gradleArgs
+        if ($LASTEXITCODE -ne 0) { throw "Release APK build failed" }
+
+        Write-Host "== Release MSI (desktop version $versionName) =="
+        & .\gradlew.bat ":desktopApp:packageMsi" @gradleArgs "-Pkino.desktop.version=$versionName"
+        if ($LASTEXITCODE -ne 0) { throw "Release MSI build failed" }
     }
     $apkItem = Resolve-NewestArtifact -Candidates $apkCandidates -Label "release APK"
     $msiItem = Resolve-NewestArtifact -Candidates $msiCandidates -Label "release MSI"
@@ -76,52 +85,63 @@ try {
     Copy-Item -LiteralPath $apkSource -Destination $apk -Force
     Copy-Item -LiteralPath $msiSource -Destination $msi -Force
 
-    $manifestUrl = if ($env:KINO_UPDATE_MANIFEST_URL) {
-        $env:KINO_UPDATE_MANIFEST_URL
+    if ($NotesPath) {
+        if (-not (Test-Path -LiteralPath $NotesPath)) {
+            throw "Release notes file not found: $NotesPath"
+        }
+        $notesFile = (Resolve-Path -LiteralPath $NotesPath).Path
     } else {
-        "https://kinoshka.tw1.su/kinoshka/updates.json"
-    }
-    $currentManifest = Join-Path $dist "updates-current.json"
-    & curl.exe -sL --max-time 30 "$manifestUrl`?ts=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" -o $currentManifest
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $currentManifest)) {
-        throw "Could not download current updates.json"
-    }
-
-    if (-not $NotesPath) {
-        $NotesPath = Join-Path $dist "release-notes.md"
-        if (-not (Test-Path $NotesPath)) {
-            "Киношка $versionName`n`n- " | Set-Content -Path $NotesPath -Encoding UTF8
-            Write-Warning "No notes supplied; wrote a stub to $NotesPath. Edit it and re-run with -SkipBuild -SkipTests."
+        $notesFile = Join-Path $dist "release-notes.md"
+        if (-not (Test-Path -LiteralPath $notesFile)) {
+            "Киношка $versionName`n`n- " | Set-Content -Path $notesFile -Encoding UTF8
+            Write-Warning "No notes supplied; wrote a stub to $notesFile. Edit it and re-run with -SkipBuild -SkipTests."
         }
     }
-    $updates = Join-Path $dist "updates.json"
-    & python (Join-Path $PSScriptRoot "publish_update.py") `
-        --version $versionName `
-        --apk $apk `
-        --msi $msi `
-        --notes $NotesPath `
-        --manifest $currentManifest `
-        --out $updates
-    if ($LASTEXITCODE -ne 0) { throw "publish_update.py failed" }
 
     Write-Host ""
     Write-Host "Artifacts: $dist"
     Get-FileHash -Algorithm SHA256 $apk, $msi | Format-Table -AutoSize
 
     if ($Publish) {
-        $hostName = $env:KINO_UPDATE_HOST
-        $key = $env:KINO_UPDATE_KEY
-        $remoteDir = $env:KINO_UPDATE_DIR
-        if (-not $hostName -or -not $key -or -not $remoteDir) {
-            throw "Set KINO_UPDATE_HOST, KINO_UPDATE_KEY and KINO_UPDATE_DIR to publish"
+        $gh = Get-Command gh -ErrorAction SilentlyContinue
+        if (-not $gh) {
+            throw "GitHub CLI (gh) is not installed or not on PATH. Install it from https://cli.github.com/ and run 'gh auth login'."
         }
-        foreach ($file in @($apk, $msi, $updates)) {
-            & scp -i $key -o BatchMode=yes -o StrictHostKeyChecking=no $file "${hostName}:$remoteDir/"
-            if ($LASTEXITCODE -ne 0) { throw "scp failed for $file" }
+
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & gh auth status 2>$null | Out-Null
+        $authExit = $LASTEXITCODE
+        $targetRaw = & git rev-parse --verify HEAD 2>$null | Select-Object -First 1
+        $gitExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevEap
+        if ($authExit -ne 0) {
+            throw "GitHub CLI (gh) is not authenticated. Run 'gh auth login' first."
         }
-        Write-Host "Published $versionName ($versionCode) to $hostName`:$remoteDir"
+        if ($gitExit -ne 0 -or -not $targetRaw) {
+            throw "Could not resolve current git HEAD (git rev-parse HEAD failed)"
+        }
+        $target = $targetRaw.Trim()
+
+        $ghArgs = @(
+            "release", "create", $versionName, $apk, $msi,
+            "--repo", $repo,
+            "--target", $target,
+            "--title", $versionName,
+            "--notes-file", $notesFile
+        )
+        if ($isPrerelease) { $ghArgs += "--prerelease" }
+
+        Write-Host "== GitHub Release =="
+        Write-Host "Repository: $repo; tag: $versionName; target: $target; channel: $channel"
+        & gh @ghArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "gh release create failed for $versionName in $repo. Check that the release/tag does not already exist and that gh has write access."
+        }
+        Write-Host "Published $versionName ($versionCode) to GitHub Releases: https://github.com/$repo/releases/tag/$versionName"
     } else {
-        Write-Host "Dry run: pass -Publish to upload APK/MSI/updates.json."
+        Write-Host "Dry run: pass -Publish to create a GitHub Release '$versionName' ($channel) in $repo with assets $apkName and $msiName."
+        Write-Host "Release notes: $notesFile"
     }
 }
 finally {

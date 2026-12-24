@@ -27,9 +27,11 @@ class AppUpdateManager(private val appContext: Context) {
     }
 
     /**
-     * Prefers the project update server (GitHub is unreachable on some ISPs) and falls back to
-     * GitHub Releases only when the server check itself fails. [includePrereleases] selects the
-     * beta channel; otherwise the stable channel is used.
+     * Checks GitHub Releases first as the primary update source. If GitHub fails (for example,
+     * the API is unreachable on some ISPs, rate-limited, or returns an error), falls back to the
+     * project update server ([serverUpdatesUrl], then [serverFallbackUrl]). [includePrereleases]
+     * selects the beta channel; otherwise the stable channel is used. When every source fails,
+     * returns the last server error if one was attempted, otherwise the GitHub error.
      */
     suspend fun checkForUpdate(
         releasesUrl: String,
@@ -38,6 +40,9 @@ class AppUpdateManager(private val appContext: Context) {
         serverUpdatesUrl: String? = null,
         serverFallbackUrl: String? = null,
     ): UpdateCheckResult {
+        val github = checkGitHubUpdate(releasesUrl, currentVersionName, includePrereleases)
+        if (github !is UpdateCheckResult.Error) return github
+
         var serverFailure: UpdateCheckResult.Error? = null
         val serverUrls = listOfNotNull(
             serverUpdatesUrl?.takeIf { it.isNotBlank() },
@@ -49,8 +54,7 @@ class AppUpdateManager(private val appContext: Context) {
                 else -> return server
             }
         }
-        val github = checkGitHubUpdate(releasesUrl, currentVersionName, includePrereleases)
-        return if (github is UpdateCheckResult.Error && serverFailure != null) serverFailure else github
+        return serverFailure ?: github
     }
 
     private suspend fun checkServerUpdate(

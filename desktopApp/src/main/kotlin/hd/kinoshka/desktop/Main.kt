@@ -285,7 +285,7 @@ fun main(args: Array<String>) = application {
     var updateDownloading by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableIntStateOf(0) }
     var updateStatus by remember {
-        mutableStateOf("Версия ${DesktopBuildInfo.versionName}. Обновления с сервера «Киношка».")
+        mutableStateOf("Версия ${DesktopBuildInfo.versionName}. Обновления с GitHub.")
     }
     var betaUpdates by remember {
         mutableStateOf(desktopPrefs.getBoolean("desktop_beta_updates", DesktopBuildInfo.isBeta))
@@ -334,7 +334,7 @@ fun main(args: Array<String>) = application {
     fun checkDesktopUpdate(manual: Boolean) {
         if (updateChecking || updateDownloading) return
         updateChecking = true
-        if (manual) updateStatus = "Проверяю обновления на сервере…"
+        if (manual) updateStatus = "Проверяю обновления…"
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 DesktopUpdateChecker.check(betaUpdates)
