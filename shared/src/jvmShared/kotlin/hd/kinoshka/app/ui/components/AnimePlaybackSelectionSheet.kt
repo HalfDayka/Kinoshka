@@ -1329,6 +1329,12 @@ fun AnimePlaybackSelectionSheet(
     // UI title is the localized one (Attack on Titan, Frieren, A Silent Voice).
     var shikimoriName by remember(shikimoriId) { mutableStateOf<String?>(null) }
     var shikimoriRussian by remember(shikimoriId) { mutableStateOf<String?>(null) }
+    // Sources must not start before cached Shikimori aliases are read: AniLib/AniStar/Anixart/
+    // AniLiberty need the romaji/English title to avoid matching a base series by the Russian
+    // title. Missing store / missing cache entry still completes (aliases simply stay empty).
+    var shikimoriAliasesLoaded by remember(shikimoriId, userStateStore) {
+        mutableStateOf(shikimoriId <= 0 || userStateStore == null)
+    }
 
     LaunchedEffect(shikimoriId, kinopoiskId, animeTitle) {
         DebugState.screen("anime_picker", mapOf("title" to animeTitle))
@@ -1446,8 +1452,8 @@ fun AnimePlaybackSelectionSheet(
         pickerSources.forEach { source -> startSource(source) }
     }
 
-    LaunchedEffect(shikimoriId, animeTitle, kinopoiskId, imdbId, prefsReady, pickerSources) {
-        if (!prefsReady) return@LaunchedEffect
+    LaunchedEffect(shikimoriId, animeTitle, kinopoiskId, imdbId, prefsReady, pickerSources, shikimoriAliasesLoaded) {
+        if (!prefsReady || !shikimoriAliasesLoaded) return@LaunchedEffect
         pickerSources.forEach { source -> startSource(source) }
     }
 
@@ -1485,21 +1491,28 @@ fun AnimePlaybackSelectionSheet(
         mutableStateOf<Map<Int, EpisodeRating>>(emptyMap())
     }
     LaunchedEffect(profileKey, shikimoriId, userStateStore) {
-        val store = userStateStore ?: return@LaunchedEffect
+        val store = userStateStore
+        if (store == null) {
+            shikimoriAliasesLoaded = true
+            return@LaunchedEffect
+        }
         if (profileKey > 0) {
-            ratingHistory = withContext(Dispatchers.IO) { store.getAnimeRatingHistory(profileKey) }
+            ratingHistory = withContext(Dispatchers.IO) {
+                runCatching { store.getAnimeRatingHistory(profileKey) }.getOrDefault(emptyList())
+            }
         }
         if (shikimoriId > 0) {
             val info = withContext(Dispatchers.IO) {
-                store.getShikimoriAnimeInfo(shikimoriId)
+                runCatching { store.getShikimoriAnimeInfo(shikimoriId) }.getOrNull()
             }
             currentScore = info?.score
                 ?.toDoubleOrNull()
                 ?.takeIf { it.isFinite() && it > 0.0 }
-            shikimoriName = info?.name
-            shikimoriRussian = info?.russian
+            shikimoriName = info?.name?.trim()?.takeIf { it.isNotEmpty() }
+            shikimoriRussian = info?.russian?.trim()?.takeIf { it.isNotEmpty() }
             shikimoriYear = info?.year
         }
+        shikimoriAliasesLoaded = true
     }
 
     // Все готовые озвучки всех источников: дубли по (source, translationId, sourceLabel)
@@ -1571,11 +1584,11 @@ fun AnimePlaybackSelectionSheet(
             state is AnimeSourceLoadState.Empty ||
             state is AnimeSourceLoadState.Failed
 
-    val isLoadingSources = !prefsReady || pickerSources.any { source ->
+    val isLoadingSources = !prefsReady || !shikimoriAliasesLoaded || pickerSources.any { source ->
         val state = sourceStates[source.key]
         state == null || state is AnimeSourceLoadState.Loading
     }
-    val allSourcesSettled = prefsReady && pickerSources.all { source ->
+    val allSourcesSettled = prefsReady && shikimoriAliasesLoaded && pickerSources.all { source ->
         isTerminal(sourceStates[source.key])
     }
     val settledCount = pickerSources.count { source ->

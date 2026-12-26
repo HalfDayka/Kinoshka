@@ -293,4 +293,51 @@ class AniLibertyFixtureTest {
         assertFalse(AnimeStreamResolver.isAniLibertyResponseUsable("{}"))
         assertFalse(AnimeStreamResolver.isAniLibertyResponseUsable("<html>blocked</html>"))
     }
+
+    @Test
+    fun `beerus sequel matching rejects old base id and subtitle containment across ids`() {
+        val oldDbSuper = JSONObject()
+            .put("id", 10443)
+            .put("alias", "dragon-ball-super")
+            .put("type", JSONObject().put("value", "TV"))
+            .put("name", JSONObject().put("main", "Драконий жемчуг: Супер").put("english", "Dragon Ball Super"))
+            .put("shikimori", JSONObject().put("id", 30694))
+            .put("episodes", JSONArray())
+        val newBeerus = JSONObject()
+            .put("id", 26806)
+            .put("alias", "dragon-ball-super-beerus")
+            .put("type", JSONObject().put("value", "TV"))
+            .put("name", JSONObject().put("main", "Драконий жемчуг Супер: Бирус").put("english", "Dragon Ball Super: Beerus"))
+            .put("shikimori", JSONObject().put("id", 63367))
+            .put("episodes", JSONArray())
+        val expected = "Драконий жемчуг: Супер — Бирус"
+
+        val oldOnly = JSONArray().put(oldDbSuper).toString()
+        assertNull(AnimeStreamResolver.parseAniLibertyRelease(oldOnly, "драконий-жемчуг-супер", expected, 63367))
+
+        val both = JSONArray().put(oldDbSuper).put(newBeerus).toString()
+        assertEquals(
+            "dragon-ball-super-beerus",
+            AnimeStreamResolver.parseAniLibertyRelease(both, null, expected, 63367)?.optString("alias")
+        )
+
+        // Legacy release without shikimori block must not match a longer subtitle title.
+        val legacyOld = JSONObject(oldDbSuper.toString()).apply { remove("shikimori") }
+        val legacyOnly = JSONArray().put(legacyOld).toString()
+        assertNull(AnimeStreamResolver.parseAniLibertyRelease(legacyOnly, null, expected, 63367))
+    }
+
+    @Test
+    fun `search aliases include latin alias before russian derived prefixes`() {
+        val aliases = AnimeStreamResolver.buildAniLibertySearchAliases(
+            "Драконий жемчуг: Супер — Бирус",
+            listOf("Драконий жемчуг: Супер — Бирус", "Dragon Ball Super: Beerus")
+        )
+        val englishIndex = aliases.indexOf("Dragon Ball Super: Beerus")
+        assertTrue(englishIndex >= 0)
+        assertTrue(aliases.indexOf("dragon-ball-super-beerus") in 0 until englishIndex)
+        val oldPrefixIndex = aliases.indexOf("Драконий жемчуг: Супер")
+        assertTrue(oldPrefixIndex < 0 || englishIndex < oldPrefixIndex)
+        assertTrue(aliases.any { it.equals("Бирус", ignoreCase = true) })
+    }
 }

@@ -182,6 +182,9 @@ private data class LastPlaybackPref(
 /** Hard cap for one source's prefetch: OkHttp timeouts bound each request, the cascade must stay bounded overall. */
 private const val SOURCE_LOAD_TIMEOUT_MS = 25_000L
 
+/** Bounded wait for Shikimori romaji/English details when the local metadata cache is missing. */
+private const val SHIKIMORI_ALIASES_TIMEOUT_MS = 8_000L
+
 /** Доля просмотра серии, после которой она считается просмотренной — линия прогресса не рисуется. */
 private const val WATCHED_FRACTION_THRESHOLD = 0.8f
 
@@ -399,6 +402,19 @@ fun AnimePlaybackSelectionScreen(
     }
     val queriedCustoms = animeCustoms.orEmpty()
 
+    // Shikimori aliases (romaji/English + Russian) must be loaded before sources start:
+    // AniLib/AniStar/Anixart/AniLiberty need the English alias to avoid matching the base
+    // series by the localized title. If cache/network is unavailable, sources still start.
+    var animeShikimoriName by remember(shikimoriId) { mutableStateOf<String?>(null) }
+    var animeShikimoriRussian by remember(shikimoriId) { mutableStateOf<String?>(null) }
+    var shikimoriAliasesLoaded by remember(shikimoriId) { mutableStateOf(shikimoriId <= 0) }
+    val titleAliases = remember(animeShikimoriRussian, animeShikimoriName) {
+        listOfNotNull(animeShikimoriRussian, animeShikimoriName)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
     // Офлайн-озвучки: скачанные серии видны в пикере всегда, даже когда сеть недоступна.
     // Дубликаты по (source, translationId) прячутся за сетевой строкой — local-first резолв
     // всё равно играет локальный файл.
@@ -489,7 +505,7 @@ fun AnimePlaybackSelectionScreen(
         sourceStatesFlow.update { it + (source to SourceLoadState.Loading) }
         scope.launch {
             val deferred = scope.async(Dispatchers.IO) {
-                AnimeStreamResolver.fetchSourceMedia(shikimoriId, animeTitle, source)
+                AnimeStreamResolver.fetchSourceMedia(shikimoriId, animeTitle, source, titleAliases)
                     .filter { it.episodes.isNotEmpty() }
             }
             // Timeout must not cancel the fetch itself: resolver's runCatching blocks swallow
@@ -542,6 +558,7 @@ fun AnimePlaybackSelectionScreen(
         // Настройки ещё не прочитаны — ждём, иначе выключенные источники успеют запроситься.
         val disabled = sourcePrefs?.first ?: return
         val customs = animeCustoms ?: return
+        if (!shikimoriAliasesLoaded) return
         ANIME_PICKER_SOURCES.filter { it.name !in disabled }.forEach { src ->
             val state = sourceStatesFlow.value[src]
             if (state !is SourceLoadState.Loading && state !is SourceLoadState.Ready) {
@@ -556,8 +573,8 @@ fun AnimePlaybackSelectionScreen(
         }
     }
 
-    LaunchedEffect(shikimoriId, pickerPrefsReady, animeCustoms) {
-        if (pickerPrefsReady && animeCustoms != null) startPendingSources()
+    LaunchedEffect(shikimoriId, pickerPrefsReady, animeCustoms, shikimoriAliasesLoaded) {
+        if (pickerPrefsReady && animeCustoms != null && shikimoriAliasesLoaded) startPendingSources()
     }
 
     // Global preference memory: which sources/dubs the user launches most recently and often.
@@ -599,13 +616,13 @@ fun AnimePlaybackSelectionScreen(
     }
 
     // Full error state only when every source has settled and none produced usable content.
-    val allSourcesSettled = pickerPrefsReady && animeCustoms != null &&
+    val allSourcesSettled = shikimoriAliasesLoaded && pickerPrefsReady && animeCustoms != null &&
         queriedPickerSources.all {
             sourceStates[it] is SourceLoadState.Ready || sourceStates[it] is SourceLoadState.Empty || sourceStates[it] is SourceLoadState.Failed
         } && queriedCustoms.all {
             customStates[it.id] is SourceLoadState.Ready || customStates[it.id] is SourceLoadState.Empty || customStates[it.id] is SourceLoadState.Failed
         }
-    val isLoadingSources = !pickerPrefsReady || animeCustoms == null ||
+    val isLoadingSources = !shikimoriAliasesLoaded || !pickerPrefsReady || animeCustoms == null ||
         sourceStates.values.any { it is SourceLoadState.Loading } ||
         customStates.values.any { it is SourceLoadState.Loading } ||
         (pickerPrefsReady && queriedPickerSources.any { sourceStates[it] == null }) ||
@@ -692,21 +709,41 @@ fun AnimePlaybackSelectionScreen(
     var ratingHistory by remember(profileKey) { mutableStateOf<List<AnimeRatingPoint>>(emptyList()) }
     var currentShikimoriScore by remember { mutableStateOf<Double?>(null) }
     var animeAiredOn by remember { mutableStateOf<String?>(null) }
-    var animeShikimoriName by remember(shikimoriId) { mutableStateOf<String?>(null) }
-    var animeShikimoriRussian by remember(shikimoriId) { mutableStateOf<String?>(null) }
     var tmdbRatings by remember(shikimoriId) { mutableStateOf<Map<Int, EpisodeRating>>(emptyMap()) }
     LaunchedEffect(profileKey, shikimoriId) {
-        if (profileKey <= 0) return@LaunchedEffect
         val store = hd.kinoshka.app.data.local.UserStateStore(context)
-        ratingHistory = withContext(Dispatchers.IO) { store.getAnimeRatingHistory(profileKey) }
-        if (shikimoriId <= 0) return@LaunchedEffect
+        if (shikimoriId > 0) {
+            // Fast path: disk cache already carries both titles for almost every opened anime.
+            val cachedInfo = withContext(Dispatchers.IO) {
+                runCatching { store.getShikimoriAnimeInfo(shikimoriId) }.getOrNull()
+            }
+            animeShikimoriName = cachedInfo?.name?.trim()?.takeIf { it.isNotEmpty() }
+            animeShikimoriRussian = cachedInfo?.russian?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        if (profileKey <= 0) {
+            shikimoriAliasesLoaded = true
+            return@LaunchedEffect
+        }
+        ratingHistory = withContext(Dispatchers.IO) {
+            runCatching { store.getAnimeRatingHistory(profileKey) }.getOrDefault(emptyList())
+        }
+        if (shikimoriId <= 0) {
+            shikimoriAliasesLoaded = true
+            return@LaunchedEffect
+        }
+        // Sources may start as soon as both aliases are cached. When the cache is incomplete,
+        // wait for the bounded network refresh below (then start even if it failed).
+        val hasCachedAliases = !animeShikimoriName.isNullOrBlank() && !animeShikimoriRussian.isNullOrBlank()
+        if (hasCachedAliases) shikimoriAliasesLoaded = true
         val cachedScore = withContext(Dispatchers.IO) {
-            store.getShikimoriAnimeInfo(shikimoriId)?.score?.toDoubleOrNull()
+            runCatching { store.getShikimoriAnimeInfo(shikimoriId)?.score?.toDoubleOrNull() }.getOrNull()
         }
         currentShikimoriScore = cachedScore?.takeIf { it.isFinite() && it > 0.0 }
         val details = withContext(Dispatchers.IO) {
             runCatching {
-                hd.kinoshka.app.data.api.ApiClient.shikimoriApi(context.cacheDir).details(shikimoriId)
+                withTimeoutOrNull(SHIKIMORI_ALIASES_TIMEOUT_MS) {
+                    hd.kinoshka.app.data.api.ApiClient.shikimoriApi(context.cacheDir).details(shikimoriId)
+                }
             }.getOrNull()
         }
         if (details != null) {
@@ -714,9 +751,10 @@ fun AnimePlaybackSelectionScreen(
                 ?.takeIf { it.isFinite() && it > 0.0 }
                 ?: currentShikimoriScore
             animeAiredOn = details.airedOn
-            animeShikimoriName = details.name
-            animeShikimoriRussian = details.russian
+            details.name?.trim()?.takeIf { it.isNotEmpty() }?.let { animeShikimoriName = it }
+            details.russian?.trim()?.takeIf { it.isNotEmpty() }?.let { animeShikimoriRussian = it }
         }
+        shikimoriAliasesLoaded = true
     }
     val animeYear = remember(animeAiredOn) { animeAiredOn?.trim()?.take(4)?.toIntOrNull() }
 

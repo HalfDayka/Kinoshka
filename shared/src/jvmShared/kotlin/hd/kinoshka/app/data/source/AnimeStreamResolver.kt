@@ -12,6 +12,7 @@ import hd.kinoshka.app.data.model.QUALITY_PREFERENCE_DESC
 import hd.kinoshka.app.data.model.SkipRange
 import hd.kinoshka.app.data.model.qualityRank
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -98,6 +99,11 @@ object AnimeStreamResolver {
         "https://api.cdnlibs.org/api"
     )
 
+    private const val ANILIB_SEARCH_QUERY_LIMIT = 4
+    private const val ANILIB_MAX_EPISODE_DETAILS = 120
+    private const val ANILIB_EPISODE_DETAIL_PARALLELISM = 8
+    private const val ANILIB_EPISODE_DETAILS_BUDGET_MS = 12_000L
+
     private val ANILIB_HEADERS = mapOf(
         "Site-Id" to "5",
         "Accept" to "application/json",
@@ -166,6 +172,10 @@ object AnimeStreamResolver {
     // SAME cached json, so "v<i>|<label>"/"s<i>|<label>" translation ids stay aligned with the
     // players array that produced them.
     private val anilibEpisodeCache = java.util.concurrent.ConcurrentHashMap<Int, CacheEntry<JSONObject>>()
+    // Concurrent KODIK (cdnlibs fallback) + ANILIB picks share one in-flight team build so
+    // episode details are not requested twice with two independent semaphore pools.
+    private val anilibTeamBuildsInFlight =
+        java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<List<FlatTranslation>>>()
     // Resolved Kodik HLS link sets keyed by episode link: re-picking an episode previously cost
     // the whole 3-25 request scrape again.
     private val kodikHlsCache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry<Map<String, String>>>()
@@ -419,7 +429,7 @@ object AnimeStreamResolver {
         val loaded = when (source) {
             AnimeSourceType.KODIK -> fetchKodikFlatTranslations(shikimoriId, animeTitle, titleAliases)
             AnimeSourceType.SHIKIMORI -> fetchShikimoriFlatTranslations(shikimoriId, animeTitle)
-            AnimeSourceType.ANILIBERTY -> fetchAniLibertyFlatTranslations(shikimoriId, animeTitle)
+            AnimeSourceType.ANILIBERTY -> fetchAniLibertyFlatTranslations(shikimoriId, animeTitle, titleAliases)
             AnimeSourceType.ANILIB -> fetchAniLibFlatTranslations(shikimoriId, animeTitle, titleAliases)
             AnimeSourceType.ANISTAR -> fetchAniStarFlatTranslations(animeTitle, titleAliases)
             AnimeSourceType.ANIXART -> fetchAnixartFlatTranslations(shikimoriId, animeTitle, titleAliases)
@@ -571,10 +581,14 @@ object AnimeStreamResolver {
     fun isCdnlibsTranslationId(id: String): Boolean =
         id.contains('|') && (id.startsWith("v") || id.startsWith("s"))
 
-    private suspend fun fetchAniLibertyFlatTranslations(shikimoriId: Int, animeTitle: String): List<FlatTranslation> = withContext(Dispatchers.IO) {
+    private suspend fun fetchAniLibertyFlatTranslations(
+        shikimoriId: Int,
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): List<FlatTranslation> = withContext(Dispatchers.IO) {
         runCatching {
             KLog.i(TAG, "[Aniliberty] Starting search...")
-            val release = findAniLibertyRelease(shikimoriId, animeTitle)
+            val release = findAniLibertyRelease(shikimoriId, animeTitle, titleAliases = titleAliases)
             if (release != null) {
                 cacheAnilibSkips(shikimoriId, release)
                 val episodes = parseAniLibertyEpisodes(release)
@@ -2196,7 +2210,12 @@ object AnimeStreamResolver {
         }.getOrDefault(emptyMap())
     }
 
-    private suspend fun findAniLibertyRelease(shikimoriId: Int, animeTitle: String, knownIdOrAlias: String? = null): JSONObject? {
+    private suspend fun findAniLibertyRelease(
+        shikimoriId: Int,
+        animeTitle: String,
+        knownIdOrAlias: String? = null,
+        titleAliases: List<String> = emptyList(),
+    ): JSONObject? {
         KLog.i(TAG, "[Aniliberty] findRelease: id=$shikimoriId, title=\"$animeTitle\", knownId=$knownIdOrAlias")
         val cacheKey = if (!knownIdOrAlias.isNullOrBlank() && knownIdOrAlias != "default") knownIdOrAlias else "$shikimoriId:$animeTitle"
         aniLibertyReleaseCache[cacheKey]?.let {
@@ -2215,14 +2234,8 @@ object AnimeStreamResolver {
             }
         }
 
-        val candidateAliases = buildAnimeSearchQueries(animeTitle)
-            .flatMap { query ->
-                listOfNotNull(
-                    slugifyAnimeTitle(query).takeIf { it.isNotBlank() },
-                    query.takeIf { it.isNotBlank() }
-                )
-            }
-            .distinct()
+        val searchTitles = aniLibertySearchTitles(animeTitle, titleAliases)
+        val candidateAliases = buildAniLibertySearchAliases(animeTitle, titleAliases)
         KLog.d(TAG, "[Aniliberty] findRelease: ${candidateAliases.size} candidate aliases: ${candidateAliases.take(5)}")
         for (base in ANILIBERTY_API) {
             // A usable response from this mirror (even an empty catalog) is authoritative for the
@@ -2249,19 +2262,19 @@ object AnimeStreamResolver {
             }
             if (byAlias != null) return byAlias
 
-            if (animeTitle.isNotBlank()) {
-                KLog.d(TAG, "[Aniliberty] findRelease: free-text search \"$animeTitle\" on $base")
-                val searchBody = get("$base/api/v1/app/search/releases?query=${enc(animeTitle)}", referer = ANILIBERTY_REFERER)
+            for (searchTitle in searchTitles) {
+                KLog.d(TAG, "[Aniliberty] findRelease: free-text search \"$searchTitle\" on $base")
+                val searchBody = get("$base/api/v1/app/search/releases?query=${enc(searchTitle)}", referer = ANILIBERTY_REFERER)
                 if (isAniLibertyResponseUsable(searchBody)) hostUsable.set(true)
                 val summary = searchBody?.let {
-                    parseAniLibertyRelease(it, slugifyAnimeTitle(animeTitle), animeTitle, shikimoriId)
+                    parseAniLibertyRelease(it, slugifyAnimeTitle(searchTitle), searchTitle, shikimoriId)
                 }
                 if (summary == null) {
-                    KLog.d(TAG, "[Aniliberty] findRelease: free-text search returned nothing on $base")
+                    KLog.d(TAG, "[Aniliberty] findRelease: free-text search returned nothing for \"$searchTitle\" on $base")
                 } else {
                     val detail = fetchAniLibertyReleaseDetail(base, summary.optString("alias").ifBlank { summary.optInt("id").toString() })
                     if (detail != null) {
-                        KLog.i(TAG, "[Aniliberty] findRelease: FOUND by free-text on $base, title=${getAniLibertyTitle(detail)}")
+                        KLog.i(TAG, "[Aniliberty] findRelease: FOUND by free-text \"$searchTitle\" on $base, title=${getAniLibertyTitle(detail)}")
                         aniLibertyReleaseCache[cacheKey] = detail
                         return detail
                     }
@@ -2274,6 +2287,44 @@ object AnimeStreamResolver {
         }
         KLog.w(TAG, "[Aniliberty] findRelease: no release found for id=$shikimoriId, title=\"$animeTitle\"")
         return null
+    }
+
+    /** Distinct full titles to try for AniLiberty: primary title, then Latin aliases first. */
+    private fun aniLibertySearchTitles(animeTitle: String, titleAliases: List<String>): List<String> =
+        buildList {
+            animeTitle.trim().takeIf { it.isNotEmpty() }?.let(::add)
+            titleAliases.map { it.trim() }.filter { it.isNotEmpty() }
+                .sortedBy { alias -> if (alias.any { it in 'A'..'Z' || it in 'a'..'z' }) 0 else 1 }
+                .forEach(::add)
+        }.distinctBy { it.lowercase() }
+
+    /**
+     * Alias candidates for AniLiberty's `releases/list?aliases=…` lookup. Includes full
+     * titles, derived search queries and their slugs, with Latin aliases tried before the
+     * Russian title's generic prefixes so an English/romaji alias is never pushed out.
+     */
+    fun buildAniLibertySearchAliases(
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): List<String> {
+        val titles = aniLibertySearchTitles(animeTitle, titleAliases)
+        val fullTitles = titles.flatMap { title ->
+            listOfNotNull(
+                slugifyAnimeTitle(title).takeIf { it.isNotBlank() && it.length >= 3 },
+                title.takeIf { it.length >= 3 }
+            )
+        }
+        val derived = titles.flatMap { title ->
+            buildAnimeSearchQueries(title)
+                .filterNot { it.equals(title, ignoreCase = true) }
+                .flatMap { query ->
+                    listOfNotNull(
+                        slugifyAnimeTitle(query).takeIf { it.isNotBlank() && it.length >= 3 },
+                        query.takeIf { it.isNotBlank() && it.length >= 3 }
+                    )
+                }
+        }
+        return (fullTitles + derived).distinctBy { it.lowercase() }.take(16)
     }
 
     private suspend fun fetchAniLibertyReleaseDetail(base: String, idOrAlias: String): JSONObject? {
@@ -2768,12 +2819,43 @@ object AnimeStreamResolver {
             .trim('-')
     }
 
-    private fun titlesMatch(expected: String, actual: String): Boolean {
-        val normalize = { s: String ->
-            s.lowercase().replace(Regex("""[^\p{L}\p{Nd}]+"""), " ").trim()
+    private fun normalizeTitleForFuzzyMatch(value: String): String =
+        value.lowercase().replace(Regex("""[^\p{L}\p{Nd}]+"""), " ").trim()
+
+    private val TITLE_SUBTITLE_SEPARATOR_REGEX = Regex("""\s*[:—–]\s*|\s+-\s+""")
+
+    private fun titleSubtitleSegments(value: String): List<String> =
+        value.split(TITLE_SUBTITLE_SEPARATOR_REGEX)
+            .map(::normalizeTitleForFuzzyMatch)
+            .filter { it.isNotEmpty() }
+
+    /**
+     * True when the shorter title is just the base part of a longer subtitle-style title
+     * ("Драконий жемчуг: Супер" vs "Драконий жемчуг: Супер — Бирус", "Naruto" vs
+     * "Naruto: Shippuuden"). Such containment is a different entry, not a match.
+     */
+    private fun hasExtraSubtitleSegment(expected: String, actual: String): Boolean {
+        val expectedSegments = titleSubtitleSegments(expected)
+        val actualSegments = titleSubtitleSegments(actual)
+        if (expectedSegments.size <= 1 && actualSegments.size <= 1) return false
+        val expectedNorm = normalizeTitleForFuzzyMatch(expected)
+        val actualNorm = normalizeTitleForFuzzyMatch(actual)
+        if (expectedNorm.isEmpty() || actualNorm.isEmpty()) return false
+        val (shorterNorm, longerSegments) = if (expectedNorm.length <= actualNorm.length) {
+            expectedNorm to actualSegments
+        } else {
+            actualNorm to expectedSegments
         }
-        val nExpected = normalize(expected)
-        val nActual = normalize(actual)
+        if (longerSegments.size <= 1) return false
+        for (count in 1 until longerSegments.size) {
+            if (longerSegments.take(count).joinToString(" ") == shorterNorm) return true
+        }
+        return false
+    }
+
+    private fun titlesMatch(expected: String, actual: String): Boolean {
+        val nExpected = normalizeTitleForFuzzyMatch(expected)
+        val nActual = normalizeTitleForFuzzyMatch(actual)
         if (nExpected.isEmpty() || nActual.isEmpty()) return false
         val expectedSeasonKind = TitleMatching.parseSeasonKind(nExpected)
         val actualSeasonKind = TitleMatching.parseSeasonKind(nActual)
@@ -2784,9 +2866,9 @@ object AnimeStreamResolver {
                 candKind = actualSeasonKind.kind
             )
         ) return false
-        return nExpected == nActual ||
-            nExpected.contains(nActual) ||
-            nActual.contains(nExpected)
+        if (nExpected == nActual) return true
+        if (hasExtraSubtitleSegment(expected, actual)) return false
+        return nExpected.contains(nActual) || nActual.contains(nExpected)
     }
 
     private fun isAnimeRelease(release: JSONObject): Boolean {
@@ -3178,6 +3260,27 @@ object AnimeStreamResolver {
         Regex("""/animes/(\d+)""").find(item.optString("shikimori_href"))
             ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 
+    /**
+     * Search queries for cdnlibs `GET /anime?q=`: full UI title first, then aliases
+     * (Latin/English first so a localized UI title never hides them), then derived queries.
+     * The old order spent the first four slots on a generic prefix of the Russian title,
+     * which resolved a sequel request to the base series.
+     */
+    fun buildAniLibSearchQueries(
+        animeTitle: String,
+        titleAliases: List<String> = emptyList(),
+    ): List<String> {
+        val title = animeTitle.trim()
+        val aliases = titleAliases.map { it.trim() }.filter { it.length >= 3 }
+            .sortedBy { alias -> if (alias.any { it in 'A'..'Z' || it in 'a'..'z' }) 0 else 1 }
+        return buildList {
+            if (title.length >= 3) add(title)
+            addAll(aliases)
+            addAll(buildAnimeSearchQueries(animeTitle))
+        }.distinctBy { it.lowercase() }
+            .take(ANILIB_SEARCH_QUERY_LIMIT)
+    }
+
     private suspend fun findAniLibRelease(
         shikimoriId: Int,
         animeTitle: String,
@@ -3188,12 +3291,8 @@ object AnimeStreamResolver {
         anilibReleaseCache[cacheKey]?.let { return it }
 
         // The UI title is often the Russian localization while cdnlibs indexes romaji/English
-        // names. Try the localized title first, then aliases, then the slug cascade.
-        val queries = buildList {
-            add(animeTitle)
-            titleAliases.map { it.trim() }.filter { it.isNotEmpty() }.forEach(::add)
-            addAll(buildAnimeSearchQueries(animeTitle))
-        }.distinct().filter { it.length >= 3 }.take(4)
+        // names. Try the localized title, then aliases (English first), then derived queries.
+        val queries = buildAniLibSearchQueries(animeTitle, titleAliases)
         for (base in ANILIB_API) {
             // Concurrent query probes (see findAniLibertyRelease): sequential misses dominated
             // the episode sheet's wall time.
@@ -3245,10 +3344,19 @@ object AnimeStreamResolver {
         if (shikimoriId > 0) {
             titles.firstOrNull { aniLibShikiId(it) == shikimoriId }?.let { return it }
         }
-        // Fuzzy fallback by name. Never take an arbitrary first row: for sequels/specials the
-        // search returns the base season first, and that is exactly how S2/specials used to
-        // play S1 episodes.
-        return titles.firstOrNull { t ->
+        // Fuzzy fallback by name. Never take an arbitrary first row, and never cross a known
+        // shikimori id: the Russian query for a sequel can return only its base series, whose
+        // row carries the base series' id. Releases without an id (older payloads) may still
+        // participate, guarded by titlesMatch's subtitle/season checks.
+        val candidates = if (shikimoriId > 0) {
+            titles.filter { title ->
+                val id = aniLibShikiId(title)
+                id == 0 || id == shikimoriId
+            }
+        } else {
+            titles
+        }
+        return candidates.firstOrNull { t ->
             titlesMatch(expectedTitle, t.optString("rus_name")) ||
                 titlesMatch(expectedTitle, t.optString("eng_name")) ||
                 titlesMatch(expectedTitle, t.optString("name"))
@@ -3330,16 +3438,53 @@ object AnimeStreamResolver {
     }
 
     /**
+     * Episodes whose detail should be fetched for prebuilding team rows. Every episode of a
+     * normal 11–100 episode show is covered; long-running shows are capped so the picker does
+     * not fire hundreds of detail requests (remaining episodes become fallback coverage).
+     */
+    fun aniLibEpisodesForDetailFetch(episodes: List<AnimeEpisode>): List<AnimeEpisode> =
+        episodes.asSequence()
+            .filter { it.id != null }
+            .distinctBy { it.number }
+            .take(ANILIB_MAX_EPISODE_DETAILS)
+            .toList()
+
+    /**
      * One FlatTranslation per AniLib voice/sub team (like Kodik dubs). Episode details are fetched
      * once here and land in [anilibEpisodeCache]; resolveStream reads the same cached json, so
      * "v<i>|<label>" ids keep matching the players arrays they were built from. A label is embedded
      * in the id because player ordering can shift between refetches — matching goes by label first,
      * index second. If no details expose players, fall back to a single row with all episodes.
+     * Concurrent KODIK (cdnlibs fallback) and ANILIB loads share one in-flight build.
      */
     private suspend fun buildAniLibTeamTranslations(
         shikimoriId: Int,
         animeTitle: String,
         titleAliases: List<String> = emptyList(),
+    ): List<FlatTranslation> = withContext(Dispatchers.IO) {
+        val buildKey = "$shikimoriId:${animeTitle.trim().lowercase()}"
+        val pending = CompletableDeferred<List<FlatTranslation>>()
+        val existing = anilibTeamBuildsInFlight.putIfAbsent(buildKey, pending)
+        if (existing != null) return@withContext existing.await()
+        try {
+            val result = buildAniLibTeamTranslationsInternal(shikimoriId, animeTitle, titleAliases)
+            pending.complete(result)
+            result
+        } catch (e: CancellationException) {
+            pending.complete(emptyList())
+            throw e
+        } catch (e: Throwable) {
+            pending.complete(emptyList())
+            throw e
+        } finally {
+            anilibTeamBuildsInFlight.remove(buildKey, pending)
+        }
+    }
+
+    private suspend fun buildAniLibTeamTranslationsInternal(
+        shikimoriId: Int,
+        animeTitle: String,
+        titleAliases: List<String>,
     ): List<FlatTranslation> = withContext(Dispatchers.IO) {
         KLog.i(TAG, "[AniLib] buildTeamTranslations: id=$shikimoriId, title=\"$animeTitle\"")
         // Легаси anilib.me первым: прямые HLS команд до 4K. Недоступен (нет VPN/блок) — тихий
@@ -3354,17 +3499,31 @@ object AnimeStreamResolver {
         KLog.i(TAG, "[AniLib] Found: \"${getAniLibTitle(release)}\" (${episodes.size} episodes)")
         if (episodes.isEmpty()) return@withContext emptyList()
 
-        // Team lists are stable across episodes. Reading every episode detail (28 requests for a
-        // 28-episode show) before the picker could render was the main AniLib delay. Sample the
-        // first few episodes instead, then resolve the exact player lazily in resolveAniLibStream.
-        val sampleDetails = kotlinx.coroutines.coroutineScope {
-            episodes.take(3).mapNotNull { it.id }.map { id ->
-                async { fetchAniLibEpisodeDetail(base, id) }
-            }.awaitAll()
-        }.filterNotNull()
-        if (sampleDetails.isEmpty()) return@withContext emptyList()
-
-        val translations = buildAniLibTeamRows(getAniLibTitle(release), episodes, sampleDetails)
+        // Team availability differs per episode (e.g. ep1–10 have 5 teams, ep11 only 2).
+        // Load every episode detail (bounded parallelism + overall budget) so each team row
+        // lists exactly the episodes it can actually play instead of copying the first sample
+        // onto all episodes. Cached details make repeat prefetch/resolve calls network-free.
+        val detailTargets = aniLibEpisodesForDetailFetch(episodes)
+        val detailsByNumber = java.util.concurrent.ConcurrentHashMap<Int, JSONObject>()
+        if (detailTargets.isNotEmpty()) {
+            kotlinx.coroutines.coroutineScope {
+                val semaphore = Semaphore(ANILIB_EPISODE_DETAIL_PARALLELISM)
+                val jobs = detailTargets.mapNotNull { episode ->
+                    val episodeId = episode.id ?: return@mapNotNull null
+                    async {
+                        val detail = semaphore.withPermit { fetchAniLibEpisodeDetail(base, episodeId) }
+                        if (detail != null) detailsByNumber[episode.number] = detail
+                    }
+                }
+                withTimeoutOrNull(ANILIB_EPISODE_DETAILS_BUDGET_MS) { jobs.awaitAll() }
+                jobs.forEach { it.cancel() }
+            }
+        }
+        if (detailsByNumber.isEmpty()) {
+            KLog.w(TAG, "[AniLib] no episode details resolved (${episodes.size} episodes)")
+            return@withContext emptyList()
+        }
+        val translations = buildAniLibTeamRows(getAniLibTitle(release), episodes, detailsByNumber.toMap())
         if (translations.size == 1 && translations.single().translationId == "default") {
             KLog.i(TAG, "[AniLib] no team players resolved, falling back to single row")
             return@withContext translations
@@ -3374,22 +3533,32 @@ object AnimeStreamResolver {
     }
 
     /**
-     * Чистая сборка рядов команд AnimeLib из уже разобранных серий и деталей эпизодов:
-     * одна FlatTranslation на команду (озвучка/субтитры), id "v<i>|<метка>"/"s<i>|<метка>",
-     * качество берётся из ссылки Kodik-плеера. Если Kodik-плееров нет — один fallback-ряд
-     * "default" с [releaseTitle] и исходными сериями.
+     * Чистая сборка рядов команд AnimeLib из уже разобранных серий и деталей эпизодов
+     * (ключ карты — номер серии). Одна FlatTranslation на команду (озвучка/субтитры),
+     * id "v<i>|<метка>"/"s<i>|<метка>", качество берётся из ссылки Kodik-плеера именно
+     * этой команды на этой серии. Серии без детали/без Kodik-плеера добавляются во все
+     * найденные ряды как fallback, чтобы список серий не пропускал их. Если Kodik-плееров
+     * нет вообще (но детали переданы) — один fallback-ряд "default" с [releaseTitle].
      */
     fun buildAniLibTeamRows(
         releaseTitle: String,
         episodes: List<AnimeEpisode>,
-        details: List<JSONObject>
+        detailsByEpisode: Map<Int, JSONObject>,
     ): List<FlatTranslation> {
-        if (episodes.isEmpty() || details.isEmpty()) return emptyList()
+        if (episodes.isEmpty() || detailsByEpisode.isEmpty()) return emptyList()
 
-        data class TeamRow(val kind: String, val label: String, val eps: MutableList<AnimeEpisode>)
+        data class TeamRow(
+            val kind: String,
+            val label: String,
+            val eps: LinkedHashMap<Int, AnimeEpisode>
+        )
+        val episodesByNumber = episodes.distinctBy { it.number }.sortedBy { it.number }.associateBy { it.number }
         val rows = LinkedHashMap<String, TeamRow>()
+        val resolvedNumbers = mutableSetOf<Int>()
 
-        for (detail in details) {
+        for ((number, baseEpisode) in episodesByNumber) {
+            val detail = detailsByEpisode[number] ?: continue
+            var hasKodikPlayer = false
             for (player in aniLibPlayers(detail)) {
                 val src = aniLibPlayerSrc(player) ?: continue
                 // cdnlibs currently returns Kodik embeds for public (logged-out) traffic. Direct
@@ -3402,12 +3571,17 @@ object AnimeStreamResolver {
                 val key = "${if (voice) 'v' else 's'}|${label.lowercase()}"
                 val quality = qualityFromLink(src, fallback = KODIK_DEFAULT_QUALITY)
                 val row = rows.getOrPut(key) {
-                    TeamRow(if (voice) "voice" else "sub", label, mutableListOf())
+                    TeamRow(if (voice) "voice" else "sub", label, LinkedHashMap())
                 }
-                if (row.eps.isEmpty()) {
-                    row.eps.addAll(episodes.map { it.copy(maxQuality = quality) })
+                val existing = row.eps[number]
+                if (existing == null ||
+                    qualityRank(quality) > qualityRank(existing.maxQuality)
+                ) {
+                    row.eps[number] = baseEpisode.copy(maxQuality = quality)
                 }
+                hasKodikPlayer = true
             }
+            if (hasKodikPlayer) resolvedNumbers.add(number)
         }
 
         if (rows.isEmpty()) {
@@ -3422,13 +3596,27 @@ object AnimeStreamResolver {
             )
         }
 
+        val unresolved = episodesByNumber.values.filter { it.number !in resolvedNumbers }
+        if (unresolved.isNotEmpty()) {
+            KLog.w(
+                TAG,
+                "[AniLib] ${unresolved.size}/${episodesByNumber.size} episodes unresolved for " +
+                    "\"$releaseTitle\"; adding them as fallback to all ${rows.size} team rows"
+            )
+            rows.values.forEach { row ->
+                unresolved.forEach { episode ->
+                    row.eps.putIfAbsent(episode.number, episode.copy(maxQuality = null))
+                }
+            }
+        }
+
         return rows.values.mapIndexed { i, row ->
             FlatTranslation(
                 source = AnimeSourceType.ANILIB,
                 translationId = "${if (row.kind == "voice") 'v' else 's'}$i|${row.label.replace('|', ' ')}",
                 title = row.label,
                 type = row.kind,
-                episodes = row.eps.distinctBy { it.number }.sortedBy { it.number }
+                episodes = row.eps.values.sortedBy { it.number }
             )
         }
     }
